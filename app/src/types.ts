@@ -39,8 +39,7 @@ export type StreamSettings = Partial<Pick<ClientSettings, "vsync" | "framePacing
 
 /** What the PC runs machines with (Get-GpuVMPlatform). */
 export interface Platform {
-  backend: "hyperv-gpup" | "hcs";
-  hyperV: boolean;
+  backend: "hcs";
   platform: "Enabled" | "Disabled" | "Unknown";
   ready: boolean;
   restartPending: boolean;
@@ -50,8 +49,7 @@ export interface Platform {
 export interface VmOverview {
   id: string;
   name: string;
-  /** "hcs" for machines run by the Host Compute Service (no Hyper-V console). */
-  backend?: "hyperv-gpup" | "hcs" | string;
+  backend?: string;
   state: VmState;
   managed: boolean;
   profile: string | null;

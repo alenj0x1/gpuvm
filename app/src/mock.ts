@@ -105,9 +105,9 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
   if (scenario === "loading") return new Promise(() => {});
   switch (cmd) {
     case "Get-GpuVMPlatform":
-      if (scenario === "noplatform") return [{ backend: "hcs", hyperV: false, platform: "Disabled", ready: false, restartPending: false, canEnable: true }];
-      if (scenario === "restartpending") return [{ backend: "hcs", hyperV: false, platform: "Enabled", ready: false, restartPending: true, canEnable: false }];
-      return [{ backend: "hyperv-gpup", hyperV: true, platform: "Enabled", ready: true, restartPending: false, canEnable: false }];
+      if (scenario === "noplatform") return [{ backend: "hcs", platform: "Disabled", ready: false, restartPending: false, canEnable: true }];
+      if (scenario === "restartpending") return [{ backend: "hcs", platform: "Enabled", ready: false, restartPending: true, canEnable: false }];
+      return [{ backend: "hcs", platform: "Enabled", ready: true, restartPending: false, canEnable: false }];
     case "Enable-GpuVMPlatform":
       return [{ enabled: true, restartNeeded: true }];
     case "Get-GpuVMOverview":
@@ -322,11 +322,11 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
       `Installing ${APP_NAMES[id] ?? id}`, `${APP_NAMES[id] ?? id} installed`])]
     : cmd === "Uninstall-GpuVMApp" ? ["Waiting for Windows", ...((args.App as string[]) ?? []).flatMap((id) => [`Uninstalling ${APP_NAMES[id] ?? id}`, `${APP_NAMES[id] ?? id} uninstalled`])]
     : cmd === "Invoke-GpuVMPower" ? ["Installing updates"]
-    : cmd === "Rename-GpuVM" ? [`Renaming it in Hyper-V to '${args.NewName}'`, "Moving the VM's settings to its new folder", "Renaming the disk", `The VM is now called '${args.NewName}'.`]
+    : cmd === "Rename-GpuVM" ? [`Renaming the machine to '${args.NewName}'`, `The VM is now called '${args.NewName}'.`]
     : cmd === "Connect-GpuVM" && args.MemoryGB ? [`Memory: ${args.MemoryGB} GB`, "Starting", "Waiting for Windows", "Waiting for Sunshine", "Opening at 1920x1080 and 60 FPS"]
     : cmd === "New-GpuVM" && args.Template ? [`Creating the disk on top of the template '${args.Template}'`, "Giving the copy its own streaming identity", "Starting", "Waiting for Windows"]
     : cmd === "New-GpuVM"
-    ? ["Edition: Windows 10 Pro (es-MX)", "Reading the files of driver 32.0.15.8180 for NVIDIA GeForce RTX 4060", "Creating a fixed 96 GB disk (it writes the whole disk; takes a few minutes)", "Copying Windows to the machine's disk", "Copying the GPU driver to the guest", `Registering the VM '${args.Name}' in Hyper-V`]
+    ? ["Edition: Windows 10 Pro (es-MX)", "Reading the files of driver 32.0.15.8180 for NVIDIA GeForce RTX 4060", "Creating a fixed 96 GB disk (it writes the whole disk; takes a few minutes)", "Copying Windows to the machine's disk", "Copying the GPU driver to the guest", `Installing GpuVM's agent (how GpuVM reaches Windows in the machine)`]
     : ["Starting", "Waiting for Windows", "Signing in to Windows", "Waiting for Sunshine", "Sunshine will capture the virtual display (Virtual Display)", "Opening at 1920x1080 and 60 FPS", "Connecting the picture"];
   for (const message of steps) {
     emit({ type: "progress", message });

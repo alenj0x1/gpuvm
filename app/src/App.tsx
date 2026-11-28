@@ -69,6 +69,20 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const [platformStep, setPlatformStep] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   // Read again once the service answers (it may be stopped or missing when the app opens).
   useEffect(() => { if (!blocked) api.platform().then(setPlatform).catch(() => {}); }, [blocked]);
+  // Machines made with Hyper-V before 1.2 move to GpuVM's engine once the platform is ready (each only once).
+  const movedChecked = useRef(false);
+  useEffect(() => {
+    if (!platform?.ready || movedChecked.current || !inTauri) return;
+    movedChecked.current = true;
+    api.moveHyperVMachines().then((list) => {
+      for (const m of list) {
+        if (m.moved) push("ok", t("{name} now runs on GpuVM's engine, without Hyper-V.", { name: m.name }));
+        else if (m.reason) push("warning", t("{name} couldn't move from Hyper-V yet: {reason}", { name: m.name, reason: humanError(m.reason) }));
+        for (const note of m.notes ?? []) push("warning", `${m.name}: ${humanError(note)}`);
+      }
+      if (list.some((m) => m.moved)) void refresh();
+    }).catch(() => {});
+  }, [platform?.ready]);
   // "Restart now" takes the place of "Turn on": it waits a moment, so a second click meant for "Turn on" can't restart.
   const [restartReady, setRestartReady] = useState(false);
   useEffect(() => {
@@ -424,7 +438,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     );
   }
 
-  // Without Hyper-V, machines run on Windows' Virtual Machine Platform: turned on here, finished by a restart.
+  // Machines run on Windows' Virtual Machine Platform: turned on here, finished by a restart.
   if (!blocked && platform && !platform.ready) {
     const restart = platform.restartPending;
     const act = async () => {
@@ -451,7 +465,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           <p>{restart
             ? t("Windows turns on Virtual Machine Platform when the PC starts again. Save your work first.")
             : platform.canEnable
-              ? t("This edition of Windows has no Hyper-V. GpuVM runs machines on Windows' Virtual Machine Platform, which finishes turning on when the PC restarts.")
+              ? t("GpuVM runs machines on Windows' Virtual Machine Platform, which finishes turning on when the PC restarts.")
               : t("This version of Windows can't run virtual machines. GpuVM needs Windows 10 or 11 with virtualization on in the BIOS.")}</p>
           {(restart || platform.canEnable) && (
             <button className="primary" onClick={act} disabled={platformStep.busy || (restart && !restartReady)}>

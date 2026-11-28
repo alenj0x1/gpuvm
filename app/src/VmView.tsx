@@ -20,7 +20,7 @@ import { Sparkline, series } from "./Chart";
 import { CheckMark, Dropdown, Segmented, Slider, formatUptime, portalRoot, scrollToSection, stateText, useScrollFade } from "./ui";
 import { MachineAgent } from "./Agents";
 import { useAgents } from "./agentStore";
-import { api, openConsole, pickExportFile, vmNameError } from "./api";
+import { api, pickExportFile, vmNameError } from "./api";
 import { locale, t, tn, translateModule } from "./i18n";
 
 export interface JobInfo {
@@ -206,9 +206,8 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
       {tabs.includes("machine") && (
         <section className="vm-section" ref={(el) => { sectionRefs.current.machine = el; }}>
           <Options part="machine" vm={vm} host={host} busy={busy} startJob={startJob} run={run} onPreview={(r) => setPreview((p) => ({ ...p, ...r }))} />
-          {/* Machines without Hyper-V don't have shared disks or restore points yet. */}
-          {vm.backend !== "hcs" && <SharedDisks vm={vm} busy={busy} startJob={startJob} />}
-          {vm.backend !== "hcs" && <RestorePoints vm={vm} busy={busy} startJob={startJob} run={run} />}
+          <SharedDisks vm={vm} busy={busy} startJob={startJob} />
+          <RestorePoints vm={vm} busy={busy} startJob={startJob} run={run} />
         </section>
       )}
       {tabs.includes("agent") && (
@@ -611,14 +610,11 @@ function Header({ vm, vms = [], busy, variant, startJob, run, onRemoved, onRenam
       ? { label: t("Open"), icon: <IconExternalLink size={17} />, onClick: () => job("Connect-GpuVM", { Name: vm.name }) }
       : { label: t("Start and open"), icon: <IconPlayerPlay size={17} />, onClick: () => job("Connect-GpuVM", { Name: vm.name }) };
   } else {
+    // Without a viewer there is nothing to open: the main action of a running machine is shutting it down.
     primary = running
-      // A machine without Hyper-V has no console: its main action is shutting it down.
-      ? (vm.backend === "hcs"
-        ? { label: t("Shut down"), icon: <IconPower size={17} />, onClick: () => job("Invoke-GpuVMPower", { Name: vm.name, Action: "Shutdown" }) }
-        : { label: t("View console"), icon: <IconDeviceDesktop size={17} />, onClick: () => openConsole(vm.name) })
+      ? { label: t("Shut down"), icon: <IconPower size={17} />, onClick: () => job("Invoke-GpuVMPower", { Name: vm.name, Action: "Shutdown" }) }
       : { label: t("Start"), icon: <IconPlayerPlay size={17} />, onClick: () => power("Start", t("Starting")) };
   }
-  const consoleIsPrimary = !vm.streaming && running && vm.backend !== "hcs";
   const locked = !!working;
 
   return (
@@ -667,7 +663,7 @@ function Header({ vm, vms = [], busy, variant, startJob, run, onRemoved, onRenam
             )}
             {!locked && !off && (
               <>
-                {!(vm.backend === "hcs" && !vm.streaming) && (
+                {vm.streaming && (
                   <button role="menuitem" onClick={() => job("Invoke-GpuVMPower", { Name: vm.name, Action: "Shutdown" })}><IconPower size={16} />{t("Shut down")}</button>
                 )}
                 <button role="menuitem" className={confirmOff ? "danger" : ""}
@@ -675,7 +671,7 @@ function Header({ vm, vms = [], busy, variant, startJob, run, onRemoved, onRenam
                   <IconPlugOff size={16} />{confirmOff ? t("Force: unsaved work is lost") : t("Force shutdown")}
                 </button>
                 <button role="menuitem" onClick={() => power("Restart", t("Restarting"))}><IconRefresh size={16} />{t("Restart")}</button>
-                {vm.backend === "hcs" ? null : paused
+                {paused
                   ? <button role="menuitem" onClick={() => power("Resume", t("Resuming"))}><IconPlayerPlay size={16} />{t("Resume")}</button>
                   : <button role="menuitem" onClick={() => power("Pause", t("Pausing"))}><IconPlayerPause size={16} />{t("Pause")}</button>}
               </>
@@ -685,9 +681,6 @@ function Header({ vm, vms = [], busy, variant, startJob, run, onRemoved, onRenam
                 onClick={() => confirmOff ? power("TurnOff", t("Forcing shutdown")) : setConfirmOff(true)}>
                 <IconPlugOff size={16} />{confirmOff ? t("Force: unsaved work is lost") : t("Force shutdown")}
               </button>
-            )}
-            {!consoleIsPrimary && vm.backend !== "hcs" && (
-              <button role="menuitem" onClick={() => { setMenu(false); openConsole(vm.name); }}><IconDeviceDesktop size={16} />{t("View Hyper-V console")}</button>
             )}
             {!locked && vm.managed && vm.streaming && (
               <button role="menuitem" onClick={() => job("Connect-GpuVM", { Name: vm.name, Pair: true })}><IconLink size={16} />{t("Pair the viewer again")}</button>
@@ -712,7 +705,7 @@ function Header({ vm, vms = [], busy, variant, startJob, run, onRemoved, onRenam
                 <IconFileExport size={16} />{off ? t("Export to a file") : t("Shut down and export")}
               </button>
             )}
-            {!locked && vm.managed && off && vm.backend !== "hcs" && (
+            {!locked && vm.managed && off && (
               <button role="menuitem" onClick={() => { setMenu(false); setRenaming(true); onRenameDraft(vm.name); }}><IconPencil size={16} />{t("Rename")}</button>
             )}
             <button role="menuitem" onClick={() => { setMenu(false); onPattern(); }}><IconPalette size={16} />{t("Another icon")}</button>

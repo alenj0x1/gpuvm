@@ -13,6 +13,7 @@ async function ps<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T
 export const api = {
   overview: () => ps<VmOverview>("Get-GpuVMOverview"),
   platform: () => ps<Platform>("Get-GpuVMPlatform").then((r) => r[0]),
+  moveHyperVMachines: () => ps<{ name: string; moved: boolean; reason: string | null; notes: string[] }>("Move-GpuVMHyperVMachine", { Confirm: false }),
   enablePlatform: () => ps<{ enabled: boolean; restartNeeded: boolean }>("Enable-GpuVMPlatform", { Confirm: false }).then((r) => r[0]),
   restartHost: () => ps("Restart-GpuVMHost", { Confirm: false }),
   adminPrompts: () => adminPromptsNow(),
@@ -132,11 +133,6 @@ export async function adminPromptsNow(): Promise<AdminPrompt[]> {
   return invoke<AdminPrompt[]>("admin_prompts");
 }
 
-export async function openConsole(name: string) {
-  if (!inTauri) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("open_console", { name });
-}
 
 export async function repairService() {
   if (!inTauri) return;
