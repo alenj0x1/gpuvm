@@ -101,10 +101,17 @@ fn open_info(path: &Path) -> Result<Handle, String> {
     params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
     params.Anonymous.Version2.GetInfoOnly = 1;
     let path_w = wide_path(path);
-    let mut handle: HANDLE = std::ptr::null_mut();
-    let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_NONE, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, &params, &mut handle) };
-    win32(code, "open disk", path)?;
-    Ok(Handle(handle))
+    // A machine opening its disk (or one just made) holds it alone for a moment.
+    let until = Instant::now() + Duration::from_secs(3);
+    loop {
+        let mut handle: HANDLE = std::ptr::null_mut();
+        let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_NONE, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, &params, &mut handle) };
+        match win32(code, "open disk", path) {
+            Ok(()) => return Ok(Handle(handle)),
+            Err(e) if Instant::now() < until && e.contains("error 32)") => std::thread::sleep(Duration::from_millis(200)),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// The file a differencing disk builds on, as recorded in it (None for a disk without a parent). A disk that has a
