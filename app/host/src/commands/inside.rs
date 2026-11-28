@@ -1,0 +1,460 @@
+// Work inside a running machine through GpuVM's agent: catalog apps, the administrator prompt and the machine's
+// Windows account. What runs in the machine is the guest\run scripts, embedded here.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+
+use super::power::{self, power_state};
+use crate::core::{broker, gb, guest, json as js, paths, state};
+use crate::hcs::machine::{self, Machine};
+use crate::worker::{only, Args, Ctx, PASS};
+
+const READY: &str = include_str!("../../../../guest/run/ready.ps1");
+const RUN_AS_USER: &str = include_str!("../../../../guest/run/run-as-user.ps1");
+const APPS_INSTALLED: &str = include_str!("../../../../guest/run/app-installed.ps1");
+const APP_INSTALL: &str = include_str!("../../../../guest/run/app-install.ps1");
+const APP_UNINSTALL: &str = include_str!("../../../../guest/run/app-uninstall.ps1");
+const PROMPT_ANSWER: &str = include_str!("../../../../guest/run/admin-prompt-answer.ps1");
+const ADMIN_PROMPT_DIR: &str = r"C:\Program Files\GpuVM\AdminPrompt";
+// Invoke-Guest's own limit: the longest a guest script may run.
+const GUEST_TIMEOUT: u64 = 585;
+
+pub fn name_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str, String> {
+    args.get(key).and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| format!("Cannot bind argument to parameter '{key}' because it is an empty string."))
+}
+
+pub fn not_found(name: &str) -> String {
+    format!("GpuVM was unable to find a virtual machine with name \"{name}\".")
+}
+
+pub fn load_vm(root: &Path, name: &str) -> Result<Machine, String> {
+    if !paths::valid_name(name) {
+        return Err(not_found(name));
+    }
+    machine::load(root, name).map_err(|_| not_found(name))
+}
+
+// The module's Get-GpuVMState: the machine must exist before its state file is read.
+pub fn load_state(root: &Path, name: &str) -> Result<Value, String> {
+    load_vm(root, name)?;
+    state::load(root, name)
+}
+
+// PowerShell's [string] of a value that came from JSON.
+pub fn ps_string(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => if *b { "True".into() } else { "False".into() },
+        Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
+}
+
+// A [string[]] parameter: one text or a list of them.
+pub fn strings(v: Option<&Value>) -> Vec<String> {
+    match v {
+        Some(Value::Array(a)) => a.iter().map(ps_string).collect(),
+        Some(Value::Null) | None => Vec::new(),
+        Some(one) => vec![ps_string(one)],
+    }
+}
+
+fn list_of(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(a) => a.clone(),
+        Value::Null => Vec::new(),
+        one => vec![one.clone()],
+    }
+}
+
+// Test-GuestHeartbeat: the agent answers.
+pub fn agent_up(name: &str) -> bool {
+    broker::agent(name, "sys.info", json!({}), 10).is_ok()
+}
+
+fn announce(ctx: &mut Ctx, last: &mut Option<String>, message: &str) {
+    if last.as_deref() != Some(message) {
+        ctx.progress(message);
+        *last = Some(message.to_string());
+    }
+}
+
+// Wait-GuestReady: Windows answers and its first-time setup is done.
+pub fn wait_ready(root: &Path, name: &str, ctx: &mut Ctx, timeout_sec: u64, boot_message: &str) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let mut announced = None;
+    while Instant::now() < deadline {
+        if !agent_up(name) {
+            if machine::load(root, name).is_err() {
+                return Err(format!("The VM '{name}' no longer exists."));
+            }
+            announce(ctx, &mut announced, boot_message);
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
+        let answer = guest::run(name, READY, &[], GUEST_TIMEOUT).unwrap_or_default();
+        if answer.len() == 1 && answer[0] == json!(true) {
+            return Ok(());
+        }
+        if answer.len() == 1 && answer[0].as_str().is_some_and(|a| a.eq_ignore_ascii_case("agent")) {
+            ctx.warning("GpuVM's agent signs in to this machine, but its first-time setup never finished (the agent took over the sign-in before it did); carrying on without it.");
+            return Ok(());
+        }
+        let message = if answer.is_empty() { boot_message } else { "Windows is finishing its setup (first time only)" };
+        announce(ctx, &mut announced, message);
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    ctx.warning("The VM's first-time setup is taking longer than usual; carrying on anyway.");
+    Ok(())
+}
+
+// Assert-VMCanStart and Start-VM: the memory it needs, its network, and the GPU's power turn until Windows answers.
+pub fn start(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
+    let m = load_vm(root, name)?;
+    if power_state(&m) == "Off" {
+        power::assert_free_memory(gb(m.memory_mb << 20), 0.0)?;
+    }
+    if let Ok(saved) = state::load(root, name) {
+        power::sync_isolation(root, name, Some(&saved), ctx)?;
+    }
+    ctx.progress("Starting");
+    power::transition(&m, true, ctx, |ctx| power::start_machine(root, name, ctx))
+}
+
+fn start_for_app(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
+    let saved = load_state(root, name)?;
+    if !js::truthy(&saved["guest"]) {
+        return Err("Save the VM's Windows password so GpuVM can install apps.".into());
+    }
+    if power_state(&load_vm(root, name)?) == "Off" {
+        start(root, name, ctx)?;
+    }
+    wait_ready(root, name, ctx, 1800, "Waiting for Windows")
+}
+
+fn catalog() -> Result<Map<String, Value>, String> {
+    let c = js::read(&paths::repo_root().join("apps").join("catalog.json"))?;
+    Ok(c["apps"].as_object().cloned().unwrap_or_default())
+}
+
+// The catalog read with ConvertFrom-Json -AsHashtable matches ids exactly, case included.
+fn lookup<'a>(catalog: &'a Map<String, Value>, id: &str) -> Option<&'a Value> {
+    catalog.get(id)
+}
+
+fn has(list: &[String], id: &str) -> bool {
+    list.iter().any(|x| x.eq_ignore_ascii_case(id))
+}
+
+fn update_installed(root: &Path, name: &str, installed: &[String], removed: &[String], replace: bool) -> Result<(), String> {
+    let mut saved = load_state(root, name)?;
+    let next: Vec<String> = if replace {
+        installed.to_vec()
+    } else {
+        let current = list_of(&saved["installedApps"]).into_iter().filter(js::truthy).map(|v| ps_string(&v));
+        current.chain(installed.iter().cloned()).filter(|id| !has(removed, id)).collect()
+    };
+    let mut unique: Vec<String> = Vec::new();
+    for id in next {
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+    }
+    saved["installedApps"] = json!(unique);
+    state::save(root, name, &saved)
+}
+
+fn guest_installed(name: &str, catalog: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let places: Map<String, Value> = catalog.iter().map(|(id, e)| (id.clone(), json!(list_of(&e["installed"])))).collect();
+    let found = guest::run(name, APPS_INSTALLED, &[Value::Object(places)], GUEST_TIMEOUT)?;
+    Ok(found.iter().map(ps_string).filter(|id| catalog.keys().any(|k| k.eq_ignore_ascii_case(id))).collect())
+}
+
+fn detail_of(result: &Value) -> String {
+    ps_string(&result["detail"]).chars().take(200).collect()
+}
+
+fn install_apps(root: &Path, name: &str, apps: &[String], ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    let catalog = catalog()?;
+    let mut out = Vec::new();
+    for id in apps {
+        let entry = lookup(&catalog, id).ok_or_else(|| format!("The app '{id}' isn't in the catalog."))?;
+        if !js::truthy(&entry["signer"]) && !js::truthy(&entry["sha256"]) {
+            return Err(format!("The app '{id}' has no signer or hash: it can't be verified."));
+        }
+        let app = ps_string(&entry["name"]);
+        ctx.progress(&format!("Installing {app}"));
+        let result = guest::run(name, APP_INSTALL, &[entry.clone(), json!(RUN_AS_USER)], GUEST_TIMEOUT)?.pop().unwrap_or(Value::Null);
+        let status = ps_string(&result["status"]);
+        let detail = detail_of(&result);
+        match status.to_lowercase().as_str() {
+            "present" => ctx.progress(&format!("{app} was already installed")),
+            "installed" => ctx.progress(&format!("{app} installed")),
+            "unsigned" => ctx.warning(&format!("{app} wasn't installed: the installer isn't signed by {} ({detail}).", ps_string(&entry["signer"]))),
+            _ => ctx.warning(&format!("Installing {app} didn't go well ({detail}).")),
+        }
+        if status.eq_ignore_ascii_case("installed") || status.eq_ignore_ascii_case("present") {
+            update_installed(root, name, std::slice::from_ref(id), &[], false)?;
+        }
+        out.push(json!({ "app": id, "name": entry["name"], "status": status }));
+    }
+    Ok(out)
+}
+
+fn uninstall_apps(root: &Path, name: &str, apps: &[String], ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    let catalog = catalog()?;
+    let mut out = Vec::new();
+    for id in apps {
+        let entry = lookup(&catalog, id).ok_or_else(|| format!("The app '{id}' isn't in the catalog."))?;
+        if !js::truthy(&entry["uninstall"]) {
+            return Err(format!("The app '{id}' doesn't know how to uninstall itself."));
+        }
+        let app = ps_string(&entry["name"]);
+        ctx.progress(&if js::truthy(&entry["uninstall"]["interactive"]) { format!("Finish uninstalling {app} in the VM's window") } else { format!("Uninstalling {app}") });
+        let result = guest::run(name, APP_UNINSTALL, &[entry.clone(), json!(RUN_AS_USER)], GUEST_TIMEOUT)?.pop().unwrap_or(Value::Null);
+        let status = ps_string(&result["status"]);
+        let detail = detail_of(&result);
+        match status.to_lowercase().as_str() {
+            "absent" => ctx.progress(&format!("{app} wasn't installed")),
+            "uninstalled" => ctx.progress(&format!("{app} uninstalled")),
+            _ => ctx.warning(&format!("Couldn't uninstall {app} ({detail}).")),
+        }
+        if status.eq_ignore_ascii_case("uninstalled") || status.eq_ignore_ascii_case("absent") {
+            update_installed(root, name, &[], std::slice::from_ref(id), false)?;
+        }
+        out.push(json!({ "app": id, "name": entry["name"], "status": status }));
+    }
+    Ok(out)
+}
+
+fn apps_arg(args: &Args) -> Result<Vec<String>, String> {
+    let apps = strings(args.get("App"));
+    if apps.is_empty() {
+        return Err("Cannot bind argument to parameter 'App' because it is an empty array.".into());
+    }
+    Ok(apps)
+}
+
+fn whatif(args: &Args) -> bool {
+    args.get("WhatIf").is_some_and(js::truthy)
+}
+
+pub fn installed_apps(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name"])?;
+    let name = name_arg(args, "Name")?;
+    let root = paths::default_root()?;
+    let saved = load_state(&root, name)?;
+    let catalog = catalog()?;
+    let mut installed: Vec<String> = list_of(&saved["installedApps"]).iter().filter(|v| js::truthy(v)).map(ps_string).collect();
+    if js::truthy(&saved["guest"]) && power_state(&load_vm(&root, name)?) == "Running" && agent_up(name) {
+        if let Ok(found) = guest_installed(name, &catalog) {
+            installed = found;
+            let _ = update_installed(&root, name, &installed, &[], true);
+        }
+    }
+    Ok(installed.iter().filter_map(|id| lookup(&catalog, id).map(|e| json!({ "id": id, "name": e["name"] }))).collect())
+}
+
+pub fn install_app(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "App", "Reinstall"])?;
+    let name = name_arg(args, "Name")?;
+    let mut apps = apps_arg(args)?;
+    let root = paths::default_root()?;
+    start_for_app(&root, name, ctx)?;
+    let mut out = Vec::new();
+    if args.get("Reinstall").is_some_and(js::truthy) {
+        let removed = uninstall_apps(&root, name, &apps, ctx)?;
+        let gone = |r: &Value| ["uninstalled", "absent"].iter().any(|s| ps_string(&r["status"]).eq_ignore_ascii_case(s));
+        apps = removed.iter().filter(|r| gone(r)).map(|r| ps_string(&r["app"])).collect();
+        out.extend(removed.into_iter().filter(|r| !gone(r)));
+        if apps.is_empty() {
+            return Ok(out);
+        }
+    }
+    out.extend(install_apps(&root, name, &apps, ctx)?);
+    Ok(out)
+}
+
+pub fn uninstall_app(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "App", "Confirm", "WhatIf"])?;
+    if whatif(args) {
+        return Err(PASS.into());
+    }
+    let name = name_arg(args, "Name")?;
+    let apps = apps_arg(args)?;
+    let root = paths::default_root()?;
+    start_for_app(&root, name, ctx)?;
+    uninstall_apps(&root, name, &apps, ctx)
+}
+
+// The guest's GpuVM items (sys.kvp), as the module's Get-GuestKvpJson reads them: short JSON, or nothing.
+fn kvp_json(name: &str, key: &str) -> Value {
+    let Ok(reply) = broker::agent(name, "sys.kvp", json!({ "op": "get", "key": key }), 5) else { return Value::Null };
+    let text = ps_string(&reply["value"]);
+    if text.is_empty() || text.encode_utf16().count() > 2048 {
+        return Value::Null;
+    }
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+struct Prompt {
+    id: i64,
+    nonce: Option<String>,
+}
+
+fn prompt_state(root: &Path, name: &str) -> Result<Option<Prompt>, String> {
+    if power_state(&load_vm(root, name)?) != "Running" {
+        return Ok(None);
+    }
+    let field = kvp_json(name, "GpuVMAdminPrompt");
+    if !field.is_object() || field["open"] != json!(true) {
+        return Ok(None);
+    }
+    let Some(id) = ps_string(&field["id"]).trim().parse::<i32>().ok().filter(|&i| i > 0) else { return Ok(None) };
+    let nonce = field["nonce"].as_str().filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(str::to_string);
+    Ok(Some(Prompt { id: id as i64, nonce }))
+}
+
+fn send_prompt_answer(name: &str, answer: &str, id: i64, nonce: &str) -> Result<Option<String>, String> {
+    let value = json!({ "id": id, "nonce": nonce, "answer": answer }).to_string();
+    broker::agent(name, "sys.kvp", json!({ "op": "set", "key": "GpuVMAdminPromptAnswer", "value": value }), 10)?;
+    let deadline = Instant::now() + Duration::from_millis(6000);
+    let mut result = None;
+    while Instant::now() < deadline {
+        let ack = kvp_json(name, "GpuVMAdminPromptAnswered");
+        if let Some(o) = ack.as_object() {
+            if o.contains_key("nonce") && o.contains_key("result") && ps_string(&ack["nonce"]) == nonce {
+                result = Some(guest::text(&ack["result"], 120));
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = broker::agent(name, "sys.kvp", json!({ "op": "remove", "key": "GpuVMAdminPromptAnswer" }), 10);
+    Ok(result)
+}
+
+pub fn resolve_admin_prompt(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Answer", "PromptId"])?;
+    let name = name_arg(args, "Name")?;
+    let answer = name_arg(args, "Answer")?;
+    if !["Allow", "Deny"].iter().any(|a| a.eq_ignore_ascii_case(answer)) {
+        return Err(format!("Cannot validate argument on parameter 'Answer'. The argument \"{answer}\" does not belong to the set \"Allow,Deny\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again."));
+    }
+    let prompt_id = match args.get("PromptId") {
+        Some(Value::Number(n)) if n.as_i64().is_some() => n.as_i64().unwrap_or_default(),
+        Some(Value::String(s)) if s.trim().parse::<i64>().is_ok() => s.trim().parse().unwrap_or_default(),
+        _ => return Err(PASS.into()),
+    };
+    if prompt_id < 1 {
+        return Err(format!("Cannot validate argument on parameter 'PromptId'. The {prompt_id} argument is less than the minimum allowed range of 1. Supply an argument that is greater than or equal to 1 and then try the command again."));
+    }
+    if prompt_id > i32::MAX as i64 {
+        return Err(PASS.into());
+    }
+    let reply = if answer.eq_ignore_ascii_case("Allow") { "yes" } else { "no" };
+    let changed = || "The prompt changed or closed. Check the new one before answering.".to_string();
+    let root = paths::default_root()?;
+    let open = prompt_state(&root, name)?.filter(|p| p.id == prompt_id).ok_or_else(changed)?;
+    let mut result = match &open.nonce {
+        Some(nonce) => send_prompt_answer(name, reply, prompt_id, nonce)?.filter(|r| !r.is_empty()),
+        None => None,
+    };
+    if result.is_none() {
+        let saved = load_state(&root, name)?;
+        if !js::truthy(&saved["guest"]) {
+            return Err(format!("GpuVM doesn't have the Windows password for '{name}'."));
+        }
+        let out = guest::run(name, PROMPT_ANSWER, &[json!(reply), json!(prompt_id), json!(ADMIN_PROMPT_DIR)], GUEST_TIMEOUT)?;
+        result = Some(guest::text(out.last().unwrap_or(&Value::Null), 120));
+    }
+    let result = result.unwrap_or_default();
+    if result.eq_ignore_ascii_case("changed") {
+        return Err(changed());
+    }
+    if !result.eq_ignore_ascii_case("done") {
+        return Err(format!("Couldn't answer the prompt: {result}"));
+    }
+    Ok(vec![json!({ "name": name, "answer": answer })])
+}
+
+// ConvertFrom-SecureString without a key: the text's UTF-16 bytes under the user's DPAPI key, as hex.
+fn protect(text: &str) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+    let mut bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
+    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let description = crate::win::wide("");
+    let ok = unsafe { CryptProtectData(&input, description.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
+    bytes.iter_mut().for_each(|b| *b = 0);
+    if ok == 0 {
+        return Err(crate::win::last_error("CryptProtectData"));
+    }
+    let hex = crate::wire::hex(unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) });
+    unsafe { LocalFree(output.pbData.cast()) };
+    Ok(hex)
+}
+
+pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Credential"])?;
+    let name = name_arg(args, "Name")?;
+    let credential = args.get("Credential").and_then(Value::as_object);
+    let (Some(user), Some(password)) = (credential.and_then(|c| c.get("user")).and_then(Value::as_str), credential.and_then(|c| c.get("password")).and_then(Value::as_str)) else {
+        return Err(PASS.into());
+    };
+    let root = paths::default_root()?;
+    let mut saved = load_state(&root, name)?;
+    if power_state(&load_vm(&root, name)?) == "Running" {
+        if let Err(message) = guest::run(name, "$true", &[], GUEST_TIMEOUT) {
+            let lower = message.to_lowercase();
+            if ["password", "contraseña", "credential", "credencial", "logon", "inicio de sesión"].iter().any(|w| lower.contains(w)) {
+                return Err("The password isn't right for the VM's account.".into());
+            }
+            return Err(format!("Couldn't check the password inside the VM (is it still starting?): {message}"));
+        }
+    }
+    saved["guest"] = json!({ "user": user, "password": protect(password)? });
+    state::save(&root, name, &saved)?;
+    Ok(vec![json!({ "name": name, "guestCredential": true })])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_lists_take_one_or_many() {
+        assert_eq!(strings(Some(&json!("steam"))), ["steam"]);
+        assert_eq!(strings(Some(&json!(["a", "b"]))), ["a", "b"]);
+        assert!(strings(None).is_empty());
+        assert_eq!(ps_string(&json!(true)), "True");
+        assert_eq!(ps_string(&Value::Null), "");
+    }
+
+    #[test]
+    fn catalog_ids_match_exactly_and_lists_ignore_case() {
+        let c: Map<String, Value> = serde_json::from_value(json!({ "steam": { "name": "Steam" } })).unwrap();
+        assert_eq!(lookup(&c, "steam").unwrap()["name"], "Steam");
+        assert!(lookup(&c, "Steam").is_none());
+        assert!(lookup(&c, "discord").is_none());
+        assert!(has(&["Steam".to_string()], "steam"));
+    }
+
+    #[test]
+    fn protects_text_the_way_convertfrom_securestring_does() {
+        let hex = protect("pässword").unwrap();
+        assert!(hex.starts_with("01000000d08c9ddf0115d1118c7a00c04fc297eb"), "{hex}");
+        assert!(hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    }
+
+    #[test]
+    fn the_guest_scripts_are_embedded() {
+        for s in [READY, RUN_AS_USER, APPS_INSTALLED, APP_INSTALL, APP_UNINSTALL, PROMPT_ANSWER] {
+            assert!(s.contains("param(") || s.contains("$path"));
+        }
+    }
+}

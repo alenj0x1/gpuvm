@@ -2,6 +2,7 @@
 
 mod housekeeping;
 mod info;
+mod inside;
 mod lifecycle;
 mod machines;
 mod points;
@@ -23,6 +24,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMDisk", machines::disks),
     ("Get-GpuVMHome", machines::home),
     ("Get-GpuVMHostInfo", machines::host_info),
+    ("Get-GpuVMInstalledApp", inside::installed_apps),
     ("Get-GpuVMIsoList", info::isos),
     ("Get-GpuVMMonitor", info::monitors),
     ("Get-GpuVMOverview", machines::overview),
@@ -31,6 +33,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMRestorePoint", points::view),
     ("Get-GpuVMSharedDisk", machines::shared_disks),
     ("Get-GpuVMTemplate", templates::list),
+    ("Install-GpuVMApp", inside::install_app),
     ("Invoke-GpuVMPower", power::invoke),
     ("Move-GpuVMHyperVMachine", machines::move_hyperv),
     ("New-GpuVMRestorePoint", points::create),
@@ -42,11 +45,14 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Remove-GpuVMSharedDisk", shared::remove),
     ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
+    ("Resolve-GpuVMAdminPrompt", inside::resolve_admin_prompt),
     ("Restore-GpuVMRestorePoint", points::restore),
     ("Set-GpuVM", settings::set),
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
+    ("Set-GpuVMGuestCredential", inside::set_guest_credential),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
     ("Stop-GpuVMAll", housekeeping::stop_all),
+    ("Uninstall-GpuVMApp", inside::uninstall_app),
     ("Update-GpuVMSettings", settings::update),
 ];
 
