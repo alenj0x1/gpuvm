@@ -182,7 +182,7 @@ function Profiles({ tabs, host, notify }: { tabs: React.ReactNode; host: HostInf
       {profiles === null && [0, 1, 2].map((i) => <div key={i} className="card skeleton profile-skeleton" />)}
       {profiles?.map((p) => (
         <div className="card profile-card" key={p.Name}>
-          {p.Settings && <MiniCube className="profile-cube" machine={{ cores: p.Settings.cpu, memoryGB: p.Settings.memoryGB, gpuPercent: p.Settings.gpuPercent, diskGB: p.Settings.diskGB, apps: p.Settings.apps?.length ?? 0 }} />}
+          {p.Settings && <MiniCube className="profile-cube" machine={{ cores: p.Settings.cpu, memoryGB: p.Settings.memoryGB, hasGpu: true, diskGB: p.Settings.diskGB, apps: p.Settings.apps?.length ?? 0 }} />}
           <div className="profile-text">
             <strong>{profileLabel(p.Name)}{p.BuiltIn && <span className="tag">{t("Built-in")}</span>}</strong>
             {(BUILT_IN_DESC[p.Name] && p.BuiltIn ? BUILT_IN_DESC[p.Name]() : p.Description) && <span className="profile-desc">{BUILT_IN_DESC[p.Name] && p.BuiltIn ? BUILT_IN_DESC[p.Name]() : p.Description}</span>}
@@ -207,7 +207,7 @@ function Profiles({ tabs, host, notify }: { tabs: React.ReactNode; host: HostInf
       ))}
       {profiles && (
         <div className="card profile-card profile-new">
-          <MiniCube className="profile-cube" ghost machine={{ cores: 8, memoryGB: 16, gpuPercent: 60, diskGB: 256, apps: 2 }} />
+          <MiniCube className="profile-cube" ghost machine={{ cores: 8, memoryGB: 16, hasGpu: true, diskGB: 256, apps: 2 }} />
           <div className="profile-new-text">
             <strong>{t("Create your own profile")}</strong>
             <span className="profile-desc">{t("Pick processor, memory, GPU, disk, apps and cleanup once, and use it to create machines.")}</span>
@@ -322,10 +322,6 @@ function ProfileEditor({ initial, host, apps, existing, onCancel, onSaved, notif
               <Slider label={t("Memory")} value={Math.min(s.memoryGB, maxMem)} min={4} max={maxMem} onChange={(memoryGB) => set({ memoryGB })} />
             </div>
             <div className="field">
-              <div className="field-top"><span>{t("GPU for the VM")}</span><strong>{s.gpuPercent} %</strong></div>
-              <Slider label="GPU" value={s.gpuPercent} min={10} max={100} step={10} onChange={(gpuPercent) => set({ gpuPercent })} />
-            </div>
-            <div className="field">
               <div className="field-top"><span>{t("Disk")}</span><strong>{s.diskGB} GB</strong></div>
               <Slider label={t("Disk")} value={Math.min(s.diskGB, diskMax)} min={64} max={diskMax} step={16} onChange={(diskGB) => set({ diskGB })} />
               {host?.disk && <span className="hint">{t("{gb} GB left on {drive} for a new machine, counting what's reserved for the others", { gb: diskLeft, drive: host.disk.drive })}</span>}
@@ -382,7 +378,7 @@ function ProfileEditor({ initial, host, apps, existing, onCancel, onSaved, notif
         </div>
         <aside className="profile-editor-cube">
           <MachineCube name={draft.name} machine={{
-            power: "on", cores: s.cpu, memoryGB: s.memoryGB, gpuPercent: s.gpuPercent, diskGB: s.diskGB,
+            power: "on", cores: s.cpu, memoryGB: s.memoryGB, hasGpu: true, diskGB: s.diskGB,
             usage: { cpu: 12, gpu: 18, mem: 30, disk: 8 }, apps: s.apps ?? [], removed: CLEANUP_REMOVED[s.cleanup ?? "none"] ?? 0,
           }} />
         </aside>
@@ -521,7 +517,7 @@ function Templates({ tabs, notify, onOpenVm, onCreate, startJob }: { tabs: React
         const levelShown = level ? translateModule(level) : null;
         return (
           <div className="card profile-card" key={tpl.name}>
-            <MiniCube className="profile-cube" kind="template" machine={{ cores: 0, memoryGB: 0, gpuPercent: 0, diskGB: 0, apps: 3 }} />
+            <MiniCube className="profile-cube" kind="template" machine={{ cores: 0, memoryGB: 0, hasGpu: false, diskGB: 0, apps: 3 }} />
             <div className="profile-text">
               <strong>{tpl.name}{tpl.usedBy.length > 0 && <span className="tag">{tpl.usedBy.length === 1 ? t("Base of {vm}", { vm: tpl.usedBy[0] }) : tn(tpl.usedBy.length, "Base of {n} machine", "Base of {n} machines")}</span>}</strong>
               <span className="profile-desc">{[t("From {vm}", { vm: tpl.fromVM }), tpl.edition, t("takes {gb} GB", { gb: tpl.fileGB }), levelShown && `Windows: ${levelShown.toLowerCase()}`].filter(Boolean).join(" · ")}</span>
@@ -539,7 +535,7 @@ function Templates({ tabs, notify, onOpenVm, onCreate, startJob }: { tabs: React
       })}
       {templates && (
         <div className="card profile-card profile-new">
-          <MiniCube className="profile-cube" kind="template" ghost machine={{ cores: 0, memoryGB: 0, gpuPercent: 0, diskGB: 0, apps: 3 }} />
+          <MiniCube className="profile-cube" kind="template" ghost machine={{ cores: 0, memoryGB: 0, hasGpu: false, diskGB: 0, apps: 3 }} />
           <div className="profile-new-text">
             <strong>{t("Save a ready Windows")}</strong>
             <span className="profile-desc">{t("Copy a machine's Windows, with its apps, to create others in seconds.")}</span>

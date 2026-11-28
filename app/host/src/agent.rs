@@ -2806,7 +2806,7 @@ pub(crate) mod tests {
         assert_eq!(gate_code("Send-GpuVMFile", json!({ "Name": "Test1", "Path": ["C:\\x"], "FromVM": "Test1" }), 100), "denied");
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Override": { "vm": { "memoryGB": 4, "cpu": { "count": 2 } } } }), 100), "ok");
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Override": { "vm": { "network": { "isolation": false } } } }), 100), "denied");
-        assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Override": { "gpu": { "allocationPercent": 100 } } }), 100), "denied");
+        assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Override": { "gpu": { "match": "Intel" } } }), 100), "denied");
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Use": "none" }), 100), "denied");
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Profile": "max-performance" }), 100), "denied");
         assert_eq!(gate_code("Invoke-GpuVMPower", json!({}), 100), "bad_request");

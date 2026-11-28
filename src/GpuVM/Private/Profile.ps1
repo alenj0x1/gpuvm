@@ -87,9 +87,6 @@ function Test-GpuVMProfileData {
     if ($vm['disk']['type'] -notin 'Dynamic', 'Fixed', 'Differencing') { $problems.Add('vm.disk.type must be "Dynamic" or "Fixed".') }
     if ($vm['disk']['sizeGB'] -lt 64) { $problems.Add('vm.disk.sizeGB must be at least 64.') }
 
-    $alloc = $Config['gpu']['allocationPercent']
-    if ($alloc -lt 1 -or $alloc -gt 100) { $problems.Add('gpu.allocationPercent goes from 1 to 100.') }
-
     $streaming = $Config['streaming']
     if ($streaming) {
         if ($streaming['provider'] -notin 'sunshine', 'none') { $problems.Add('streaming.provider must be "sunshine" or "none".') }

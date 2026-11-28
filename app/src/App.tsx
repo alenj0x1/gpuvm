@@ -683,7 +683,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           onCreate={({ name, iso, template, file, disposable, profile, user, password, apps, cleanup, resources, space, agents }) => {
             setCreateError(null);
             if (space) moveToSpace(name, space);
-            const hw = resources ? { vm: { cpu: { count: resources.cpu }, memoryGB: resources.memoryGB, disk: { sizeGB: resources.diskGB } }, gpu: { allocationPercent: resources.gpuPercent } } : {};
+            const hw = resources ? { vm: { cpu: { count: resources.cpu }, memoryGB: resources.memoryGB, disk: { sizeGB: resources.diskGB } } } : {};
             const args = file
               ? { Path: file, Name: name, Profile: profile, ...(resources ? { Override: hw } : {}), Credential: { user, password }, Start: true }
               : template

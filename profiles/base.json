@@ -16,8 +16,7 @@
     }
   },
   "gpu": {
-    "match": "NVIDIA",
-    "allocationPercent": 100
+    "match": "NVIDIA"
   },
   "streaming": {
     "provider": "sunshine",

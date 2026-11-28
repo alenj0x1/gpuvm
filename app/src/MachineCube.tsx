@@ -13,7 +13,7 @@ export interface CubeMachine {
   power: "on" | "starting" | "off";
   cores: number;
   memoryGB: number;
-  gpuPercent: number;
+  hasGpu: boolean;
   diskGB: number;
   usage: { cpu: number; gpu: number; mem: number; disk: number };
   apps: string[];
@@ -223,7 +223,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
     const parts: string[] = [];
     if (p.cores !== machine.cores) parts.push("cpu");
     if (p.memoryGB !== machine.memoryGB) parts.push("mem");
-    if (p.gpuPercent !== machine.gpuPercent) parts.push("gpu");
+    if (p.hasGpu !== machine.hasGpu) parts.push("gpu");
     if (p.diskGB !== machine.diskGB) parts.push("disk");
     for (const id of machine.apps) if (!p.apps.includes(id)) parts.push(`app:${machine.apps.indexOf(id)}`);
     if (p.removed !== machine.removed) parts.push("cleanup");
@@ -753,7 +753,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
             line3(pts, col, 0.55 + 0.45 * act, 1.2);
           }
         });
-        const lit = Math.round(m.gpuPercent / 10);
+        const lit = m.hasGpu ? 10 : 0;
         for (let i = 0; i < 10; i++) {
           const xx = x - 0.45 + i * 0.09, o = i < lit;
           quad([[xx, yy + 0.05, Z], [xx + 0.075, yy + 0.05, Z], [xx + 0.075, yy + 0.065, Z], [xx, yy + 0.065, Z]], o ? bright(col, 0.35) : col, o ? (on ? 0.6 + 0.4 * act : 0.3) : 0, o ? 1 : 0.35);
@@ -817,7 +817,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
       ctx.fillText("S/N " + (shown || "—") + caret, 14, 56, w * 1000 - 28);
       ctx.fillStyle = rgba(col, 0.6 * k);
       ctx.font = "500 11px ui-monospace, monospace";
-      ctx.fillText(t("{cores} THREADS · {ram} GB · GPU {gpu} % · {disk} GB", { cores: m.cores, ram: m.memoryGB, gpu: m.gpuPercent, disk: m.diskGB }), 14, 74);
+      ctx.fillText(t(m.hasGpu ? "{cores} THREADS · {ram} GB · GPU · {disk} GB" : "{cores} THREADS · {ram} GB · {disk} GB", { cores: m.cores, ram: m.memoryGB, disk: m.diskGB }), 14, 74);
       const code = [...(shown || "X")].map((c) => c.charCodeAt(0));
       let bx = 14;
       ctx.fillStyle = rgba(col, 0.85 * k);
@@ -904,7 +904,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
         list.push({ x: 0.2 + i * 0.088, y: 0.06, z: -0.36, w: 0.05, h: 0.44, d: 0.6, c: "#2b2f33" });
         list.push({ x: 0.2 + i * 0.088, y: 0.5, z: -0.36, w: 0.05, h: 0.06, d: 0.6, c: "#6b7278", studs: true });
       }
-      if (m.gpuPercent > 0) {
+      if (m.hasGpu) {
         list.push({ x: 0.05, y: 0.06, z: 0.32, w: 0.12, h: 0.06, d: 0.16, c: "#2b2f33" }, { x: 0.65, y: 0.06, z: 0.32, w: 0.12, h: 0.06, d: 0.16, c: "#2b2f33" });
         list.push({ x: 0.35, y: 0.12, z: 0.32, w: 1.0, h: 0.42, d: 0.16, c: "#3a3f45", studs: true, fan: m.usage.gpu / 100 });
         list.push({ x: 0.35, y: 0.54, z: 0.32, w: 1.0, h: 0.04, d: 0.16, c: "#5a6168" });
@@ -1567,7 +1567,7 @@ export function cubeOf(vm: VmOverview, apps: string[] = []): CubeMachine {
     power: vm.state === "Running" ? "on" : vm.state === "Starting" || vm.state === "Stopping" ? "starting" : "off",
     cores: vm.options?.cpu ?? vm.processorCount,
     memoryGB: vm.options?.memoryGB ?? vm.memoryStartupGB,
-    gpuPercent: vm.hasGpu ? vm.options?.gpuPercent ?? 0 : 0,
+    hasGpu: vm.hasGpu,
     diskGB: vm.options?.diskGB ?? 0,
     usage: { cpu: vm.cpuPercent, gpu: vm.gpuPercent, mem: (vm.memoryDemandGB / Math.max(vm.memoryAssignedGB, 0.1)) * 100, disk: 0 },
     apps,

@@ -247,7 +247,7 @@ function HeroCube() {
   const first = useRef(s.dice);
   useEffect(() => { if (s.dice !== first.current) setDecor(randomDecor()); }, [s.dice]);
   const usage = useLiveUsage({ cpu: 42, gpu: 66, mem: 58, disk: 12 }, reducedMotion());
-  const machine: CubeMachine = useMemo(() => ({ power: "on", cores: 12, memoryGB: 16, gpuPercent: 80, diskGB: 256, usage, apps: ["steam", "discord", "spotify", "obs", "chrome"], removed: 8 }), [usage]);
+  const machine: CubeMachine = useMemo(() => ({ power: "on", cores: 12, memoryGB: 16, hasGpu: true, diskGB: 256, usage, apps: ["steam", "discord", "spotify", "obs", "chrome"], removed: 8 }), [usage]);
   return <MachineCube machine={machine} name="win10" decorShown={decor} spin={s.dice} ambient={s.world} time={s.time} spaceName={t("My machines")} others={others} />;
 }
 
@@ -255,9 +255,9 @@ function MachineDemo() {
   const s = useSite();
   const vms = useVms();
   const others = useNeighbors(vms);
-  const [draft, setDraft] = useState({ cpu: 8, memoryGB: 8, gpuPercent: 80 });
+  const [draft, setDraft] = useState({ cpu: 8, memoryGB: 8 });
   const usage = useLiveUsage({ cpu: 34, gpu: 61, mem: 64, disk: 8 }, reducedMotion());
-  const machine: CubeMachine = useMemo(() => ({ power: "on", cores: draft.cpu, memoryGB: draft.memoryGB, gpuPercent: draft.gpuPercent, diskGB: 200, usage, apps: ["steam", "discord", "chrome"], removed: 0 }), [draft, usage]);
+  const machine: CubeMachine = useMemo(() => ({ power: "on", cores: draft.cpu, memoryGB: draft.memoryGB, hasGpu: true, diskGB: 200, usage, apps: ["steam", "discord", "chrome"], removed: 0 }), [draft, usage]);
   const hostCpu = 16, hostMem = 32;
   return (
     <div className="site-machine">
@@ -268,9 +268,6 @@ function MachineDemo() {
         </OptionRow>
         <OptionRow icon={<IconTopologyStar3 size={17} />} title={t("Memory")} value={`${draft.memoryGB} GB`} desc={t("{n} GB left for your PC, all reserved at start", { n: hostMem - draft.memoryGB })}>
           <Slider label={t("Memory")} value={draft.memoryGB} min={4} max={24} onChange={(memoryGB) => setDraft({ ...draft, memoryGB })} />
-        </OptionRow>
-        <OptionRow icon={<IconBolt size={17} />} title={t("GPU for the VM")} value={`${draft.gpuPercent} %`} desc={draft.gpuPercent === 100 ? t("Can use the whole GPU, shared with your PC") : t("Up to {n} % of the GPU", { n: draft.gpuPercent })}>
-          <Slider label="GPU" value={draft.gpuPercent} min={10} max={100} step={10} onChange={(gpuPercent) => setDraft({ ...draft, gpuPercent })} />
         </OptionRow>
       </div>
     </div>
@@ -286,7 +283,7 @@ function CustomizeDemo() {
   return (
     <div className="site-customize">
       <div className="card site-cube">
-        <MachineCube machine={{ power: "on", cores: 8, memoryGB: 16, gpuPercent: 80, diskGB: 256, usage: { cpu: 30, gpu: 50, mem: 50, disk: 5 }, apps: ["steam", "discord"], removed: 0 }}
+        <MachineCube machine={{ power: "on", cores: 8, memoryGB: 16, hasGpu: true, diskGB: 256, usage: { cpu: 30, gpu: 50, mem: 50, disk: 5 }, apps: ["steam", "discord"], removed: 0 }}
           name="win10" decorOf="win10" decorShown={decor} spin={d.spins} ambient={s.world} time={s.time} spaceName={t("My machines")}
           edit={{ ...d.edit, onMenu: noMenu, holdStill: true }} />
       </div>
@@ -303,7 +300,7 @@ function GamesDemo() {
   return (
     <div className="home-space site-games">
       <SpaceWithGames decorOf="win10" world={s.world} machines={["win10", ...NEIGHBORS]}>
-        <MachineCube machine={vms.length ? cubeOf(vms[0], ["steam", "discord"]) : { power: "on", cores: 8, memoryGB: 8, gpuPercent: 100, diskGB: 200, usage: { cpu: 30, gpu: 60, mem: 60, disk: 5 }, apps: [], removed: 0 }}
+        <MachineCube machine={vms.length ? cubeOf(vms[0], ["steam", "discord"]) : { power: "on", cores: 8, memoryGB: 8, hasGpu: true, diskGB: 200, usage: { cpu: 30, gpu: 60, mem: 60, disk: 5 }, apps: [], removed: 0 }}
           name="win10" ambient={s.world} time={s.time} spaceName={t("My machines")} others={others} />
       </SpaceWithGames>
     </div>

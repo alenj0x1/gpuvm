@@ -36,7 +36,6 @@ function ConvertTo-ProfileSettings {
     [ordered]@{
         cpu         = $Config['vm']['cpu']['count']
         memoryGB    = $Config['vm']['memoryGB']
-        gpuPercent  = $Config['gpu']['allocationPercent']
         diskGB      = $Config['vm']['disk']['sizeGB']
         diskType    = $Config['vm']['disk']['type']
         iso         = if ($Config.Contains('iso')) { $Config['iso'] } else { $null }

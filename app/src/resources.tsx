@@ -17,7 +17,6 @@ export function ResourceChips({ s, apps = [] }: { s: ProfileSettings; apps?: App
     <span className="res-chips">
       <Chip kind="cpu">{tn(s.cpu, "{n} thread", "{n} threads")}</Chip>
       <Chip kind="mem">{s.memoryGB} GB</Chip>
-      <Chip kind="gpu">GPU {s.gpuPercent} %</Chip>
       <Chip kind="disk">{s.diskType === "Fixed" ? t("{gb} GB fixed", { gb: s.diskGB }) : t("{gb} GB dynamic", { gb: s.diskGB })}</Chip>
       {chosen.length > 0 && <span className="res-chip"><IconApps size={13} />{chosen.length > 3 ? t("{names} and {n} more", { names: chosen.slice(0, 3).join(", "), n: chosen.length - 3 }) : chosen.join(", ")}</span>}
       {cleanupName(s.cleanup) && <span className="res-chip"><IconSparkles size={13} />{cleanupName(s.cleanup)}</span>}

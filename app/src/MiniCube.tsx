@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export interface MiniMachine { cores: number; memoryGB: number; gpuPercent: number; diskGB: number; apps: number }
+export interface MiniMachine { cores: number; memoryGB: number; hasGpu: boolean; diskGB: number; apps: number }
 
 type V3 = [number, number, number];
 const rgba = (c: string, a: number) => {
@@ -11,12 +11,12 @@ const rgba = (c: string, a: number) => {
 };
 
 export type PieceKind = "machine" | "disk" | "iso" | "template" | "windows";
-const NO_MACHINE: MiniMachine = { cores: 0, memoryGB: 0, gpuPercent: 0, diskGB: 0, apps: 0 };
+const NO_MACHINE: MiniMachine = { cores: 0, memoryGB: 0, hasGpu: false, diskGB: 0, apps: 0 };
 export function MiniCube({ machine = NO_MACHINE, className, ghost = false, kind = "machine", fill = 0 }: {
   machine?: MiniMachine; className?: string; ghost?: boolean; kind?: PieceKind; fill?: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const key = `${machine.cores}:${machine.memoryGB}:${machine.gpuPercent}:${machine.diskGB}:${machine.apps}:${ghost}:${kind}:${fill.toFixed(3)}`;
+  const key = `${machine.cores}:${machine.memoryGB}:${machine.hasGpu}:${machine.diskGB}:${machine.apps}:${ghost}:${kind}:${fill.toFixed(3)}`;
 
   useEffect(() => {
     const cv = ref.current;
@@ -112,7 +112,7 @@ export function MiniCube({ machine = NO_MACHINE, className, ghost = false, kind 
       const k = Math.max(1, Math.min(8, Math.round(machine.memoryGB / 4)));
       for (let i = 0; i < k; i++) box(0.2 + i * 0.088, 0.05, -0.36, 0.03, 0.5, 0.6, 0.85, 0.14);
       box(0.35, 0.05, 0.32, 1, 0.47, 0.16, 0.9, 0.1);
-      const lit = Math.round(machine.gpuPercent / 10);
+      const lit = machine.hasGpu ? 10 : 0;
       for (let i = 0; i < 10; i++) line([0.35 - 0.45 + i * 0.09, 0.1, 0.401], [0.35 - 0.45 + i * 0.09 + 0.07, 0.1, 0.401], i < lit ? 0.95 : 0.15);
       box(-0.55, 0.05, 0.6, 0.42, 0.1, 0.5, 0.9, 0.1);
       const ring: V3[] = [];

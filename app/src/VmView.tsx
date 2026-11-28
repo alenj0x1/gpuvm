@@ -52,7 +52,7 @@ const tabLabel = (tab: VmTab) => ({ machine: t("Machine"), agent: t("Agent"), di
 
 export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRemoved, onRenamed }: Props) {
   const [variant, setVariant] = useState(() => patternVariant(vm.name));
-  const [preview, setPreview] = useState<{ cpu?: number; memoryGB?: number; gpuPercent?: number; diskGB?: number; cleanup?: CleanupLevelId }>({});
+  const [preview, setPreview] = useState<{ cpu?: number; memoryGB?: number; diskGB?: number; cleanup?: CleanupLevelId }>({});
   const [previewApps, setPreviewApps] = useState<string[]>([]);
   const [draftName, setDraftName] = useState<string | null>(null);
   const [renameOpen, setRenameOpen] = useState(false);
@@ -172,7 +172,7 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
           sub={running ? t("{n} GB in use", { n: vm.memoryDemandGB }) : t("Fixed at start")}
           spark={running ? series(samples, (s) => (s.mem / Math.max(vm.memoryAssignedGB, 0.1)) * 100) : []} color="var(--chart-mem)" />
         <Stat icon={<IconBolt size={15} />} label="GPU"
-          value={vm.hasGpu ? (running ? `${vm.gpuPercent} %` : t("{n} % assigned", { n: vm.options?.gpuPercent ?? 100 })) : t("No GPU")}
+          value={vm.hasGpu ? (running ? `${vm.gpuPercent} %` : t("Shared with your PC")) : t("No GPU")}
           sub={vm.gpuName ?? t("Basic graphics only")} spark={running && vm.hasGpu ? series(samples, (s) => s.gpu) : []} color="var(--chart-gpu)" />
         <Stat icon={<IconClock size={15} />} label={t("Uptime")} value={running ? formatUptime(vm.uptimeSeconds) : "—"}
           sub={running ? (vm.address ?? t("Waiting for network")) : t("No network")}
@@ -251,7 +251,7 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
             power: running ? "on" : vm.state === "Starting" || vm.state === "Stopping" ? "starting" : "off",
             cores: preview.cpu ?? vm.options.cpu,
             memoryGB: preview.memoryGB ?? vm.options.memoryGB,
-            gpuPercent: vm.hasGpu ? preview.gpuPercent ?? vm.options.gpuPercent : 0,
+            hasGpu: vm.hasGpu,
             diskGB: preview.diskGB ?? vm.options.diskGB,
             usage: { cpu: vm.cpuPercent, gpu: vm.gpuPercent, mem: (vm.memoryDemandGB / Math.max(vm.memoryAssignedGB, 0.1)) * 100, disk: 0 },
             apps: previewApps,
@@ -949,10 +949,10 @@ function OptionRow({ icon, title, value, desc, wide, section, sub, below, childr
 
 function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props, "vm" | "host" | "busy" | "startJob" | "run"> & {
   part: "machine" | "display";
-  onPreview?: (r: { cpu: number; memoryGB: number; gpuPercent: number; diskGB: number }) => void;
+  onPreview?: (r: { cpu: number; memoryGB: number; diskGB: number }) => void;
 }) {
   const initial = {
-    cpu: vm.options!.cpu, memoryGB: vm.options!.memoryGB, gpuPercent: vm.options!.gpuPercent, diskGB: vm.options!.diskGB,
+    cpu: vm.options!.cpu, memoryGB: vm.options!.memoryGB, diskGB: vm.options!.diskGB,
     resolution: vm.client?.resolution ?? "1920x1080", fps: vm.client?.fps ?? 60,
     displayMode: (vm.client?.displayMode === "windowed" ? "windowed" : "fullscreen") as DisplayMode,
     // Unset = Moonlight's own defaults.
@@ -970,7 +970,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const [saved, setSaved] = useState(false);
   const key = JSON.stringify(initial);
   useEffect(() => setDraft(JSON.parse(key)), [key]);
-  useEffect(() => onPreview?.({ cpu: draft.cpu, memoryGB: draft.memoryGB, gpuPercent: draft.gpuPercent, diskGB: draft.diskGB }), [draft.cpu, draft.memoryGB, draft.gpuPercent, draft.diskGB]);
+  useEffect(() => onPreview?.({ cpu: draft.cpu, memoryGB: draft.memoryGB, diskGB: draft.diskGB }), [draft.cpu, draft.memoryGB, draft.diskGB]);
   useEffect(() => { if (!saved) return; const t = setTimeout(() => setSaved(false), 2500); return () => clearTimeout(t); }, [saved]);
 
   const hostCpu = host?.logicalProcessors ?? 12;
@@ -981,7 +981,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const budget = vm.options!.diskBudget ?? null;
   const maxDisk = budget ? Math.max(initial.diskGB, Math.floor(budget.maxGB / 8) * 8)
     : Math.max(initial.diskGB, Math.min(1024, initial.diskGB + (vm.options!.diskType === "Fixed" ? vm.options!.diskFreeGB - 10 : 1024)));
-  const vmDirty = draft.cpu !== initial.cpu || draft.memoryGB !== initial.memoryGB || draft.gpuPercent !== initial.gpuPercent || draft.diskGB !== initial.diskGB;
+  const vmDirty = draft.cpu !== initial.cpu || draft.memoryGB !== initial.memoryGB || draft.diskGB !== initial.diskGB;
   const streamKeys = ["vsync", "framePacing", "mouse", "codec", "bitrateKbps"] as const;
   const streamChanges: StreamSettings = Object.fromEntries(streamKeys.filter((k) => draft[k] !== initial[k]).map((k) => [k, draft[k]]));
   const clientDirty = draft.resolution !== initial.resolution || draft.fps !== initial.fps || draft.displayMode !== initial.displayMode
@@ -1011,7 +1011,6 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     if (!vmDirty) { setSaved(true); return; }
     const override = {
       vm: { cpu: { count: draft.cpu }, memoryGB: draft.memoryGB, disk: { sizeGB: draft.diskGB } },
-      gpu: { allocationPercent: draft.gpuPercent },
     };
     if (off) { if (await run(vm.name, t("Applying"), () => api.applyOptions(vm.name, override))) setSaved(true); }
     else startJob(vm.name, "Update-GpuVMSettings", { Name: vm.name, Override: override });
@@ -1027,9 +1026,6 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
         </OptionRow>
         <OptionRow icon={<IconTopologyStar3 size={17} />} title={t("Memory")} value={`${draft.memoryGB} GB`} desc={t("{n} GB left for your PC, all reserved at start", { n: hostMem - draft.memoryGB })}>
           <Slider label={t("Memory")} value={Math.min(draft.memoryGB, maxMem)} min={4} max={maxMem} onChange={(memoryGB) => setDraft({ ...draft, memoryGB })} />
-        </OptionRow>
-        <OptionRow icon={<IconBolt size={17} />} title={t("GPU for the VM")} value={`${draft.gpuPercent} %`} desc={draft.gpuPercent === 100 ? t("Can use the whole GPU, shared with your PC") : t("Up to {n} % of the GPU", { n: draft.gpuPercent })}>
-          <Slider label="GPU" value={draft.gpuPercent} min={10} max={100} step={10} onChange={(gpuPercent) => setDraft({ ...draft, gpuPercent })} />
         </OptionRow>
         <OptionRow icon={<IconDeviceFloppy size={17} />} title={t("Disk")} value={`${draft.diskGB} GB`}
           desc={vm.options!.diskType === "Differencing" ? t("Built on a template, same size as it")

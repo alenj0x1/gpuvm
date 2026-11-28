@@ -2,13 +2,13 @@ import { MiniCube, type MiniMachine } from "./MiniCube";
 import { Tips } from "./Tips";
 import type { VmOverview } from "./types";
 
-const SAMPLE: MiniMachine = { cores: 8, memoryGB: 16, gpuPercent: 60, diskGB: 256, apps: 2 };
+const SAMPLE: MiniMachine = { cores: 8, memoryGB: 16, hasGpu: true, diskGB: 256, apps: 2 };
 
 export function miniOf(vm: VmOverview): MiniMachine {
   return {
     cores: vm.options?.cpu ?? vm.processorCount,
     memoryGB: vm.options?.memoryGB ?? vm.memoryStartupGB,
-    gpuPercent: vm.hasGpu ? vm.options?.gpuPercent ?? 0 : 0,
+    hasGpu: vm.hasGpu,
     diskGB: vm.options?.diskGB ?? 0,
     apps: 0,
   };

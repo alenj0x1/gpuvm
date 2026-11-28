@@ -1,5 +1,6 @@
 export default {
-  "{cores} THREADS · {ram} GB · GPU {gpu} % · {disk} GB": "{cores} HILOS · {ram} GB · GPU {gpu} % · {disk} GB",
+  "{cores} THREADS · {ram} GB · GPU · {disk} GB": "{cores} HILOS · {ram} GB · GPU · {disk} GB",
+  "{cores} THREADS · {ram} GB · {disk} GB": "{cores} HILOS · {ram} GB · {disk} GB",
   "OFF": "APAGADA",
 
   "Turn left": "Girar a la izquierda",

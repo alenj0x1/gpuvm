@@ -79,7 +79,7 @@ export interface VmOverview {
   use?: string | null;
   agentUser?: "agent" | "own" | null;
   client: ClientSettings | null;
-  options: { cpu: number; memoryGB: number; gpuPercent: number; diskGB: number; diskType: string; diskFreeGB: number; networkIsolation: boolean; cleanup: CleanupLevelId; diskBudget?: DiskBudget | null } | null;
+  options: { cpu: number; memoryGB: number; diskGB: number; diskType: string; diskFreeGB: number; networkIsolation: boolean; cleanup: CleanupLevelId; diskBudget?: DiskBudget | null } | null;
 }
 
 export type DisplayMode = "fullscreen" | "windowed" | "borderless";
@@ -98,7 +98,6 @@ export interface IsoFile {
 export interface ProfileSettings {
   cpu: number;
   memoryGB: number;
-  gpuPercent: number;
   diskGB: number;
   diskType: "Dynamic" | "Fixed";
   iso: string | null;

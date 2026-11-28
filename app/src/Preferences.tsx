@@ -303,7 +303,7 @@ function CapturePrefs() {
   );
 }
 
-const PREVIEW: CubeMachine = { power: "on", cores: 8, memoryGB: 16, gpuPercent: 60, diskGB: 256, usage: { cpu: 35, gpu: 55, mem: 45, disk: 10 }, apps: ["steam", "discord", "chrome"], removed: 0 };
+const PREVIEW: CubeMachine = { power: "on", cores: 8, memoryGB: 16, hasGpu: true, diskGB: 256, usage: { cpu: 35, gpu: 55, mem: 45, disk: 10 }, apps: ["steam", "discord", "chrome"], removed: 0 };
 
 export function Preferences() {
   const prefs = usePrefs();

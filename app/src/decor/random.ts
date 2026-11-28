@@ -39,7 +39,7 @@ export function randomMachine(): CubeMachine {
     power: "on",
     cores: pick([4, 6, 8, 12, 16]),
     memoryGB: pick([8, 12, 16, 24, 32]),
-    gpuPercent: pick([40, 50, 60, 80, 100]),
+    hasGpu: true,
     diskGB: pick([128, 256, 512]),
     usage: { cpu: between(15, 70), gpu: between(20, 85), mem: between(30, 75), disk: between(0, 30) },
     apps: shuffle(APPS).slice(0, 2 + Math.floor(Math.random() * 4)),

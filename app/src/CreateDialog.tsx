@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconApps, IconBolt, IconBrandWindows, IconCheck, IconCpu, IconDatabase, IconDeviceFloppy, IconDisc, IconFileImport, IconFlask, IconLayoutGrid, IconLoader2, IconPalette, IconPlus, IconSparkles, IconTag, IconTemplate, IconTopologyStar3, IconUser, IconUserShield, IconRobot, IconX,
+  IconApps, IconBrandWindows, IconCheck, IconCpu, IconDatabase, IconDeviceFloppy, IconDisc, IconFileImport, IconFlask, IconLayoutGrid, IconLoader2, IconPalette, IconPlus, IconSparkles, IconTag, IconTemplate, IconTopologyStar3, IconUser, IconUserShield, IconRobot, IconX,
 } from "@tabler/icons-react";
 import type { AppInfo, CleanupLevelId, HostInfo, ImportInfo, IsoFile, ProfileInfo, ProfileSettings, TemplateInfo, VmOverview } from "./types";
 import { api, pickIso, pickMachineFile, vmNameError } from "./api";
@@ -19,7 +19,7 @@ import { createPortal } from "react-dom";
 import { SpaceDialog } from "./SpaceDialog";
 import { locale, t, tn, translateModule } from "./i18n";
 
-export interface Resources { cpu: number; memoryGB: number; gpuPercent: number; diskGB: number }
+export interface Resources { cpu: number; memoryGB: number; diskGB: number }
 
 interface Props {
   existing: VmOverview[];
@@ -89,7 +89,7 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
   const applyProfile = (p: ProfileInfo) => {
     setProfile(p.Name);
     if (!p.Settings) return;
-    setRes({ cpu: p.Settings.cpu, memoryGB: p.Settings.memoryGB, gpuPercent: p.Settings.gpuPercent, diskGB: p.Settings.diskGB });
+    setRes({ cpu: p.Settings.cpu, memoryGB: p.Settings.memoryGB, diskGB: p.Settings.diskGB });
     setApps(p.Settings.apps);
     setCleanup(p.Settings.cleanup ?? "none");
     const i = p.Settings.iso;
@@ -165,7 +165,7 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
     : !!iso && !userError && password.length >= MIN_PASSWORD && password === repeat);
 
   const base = chosen?.Settings;
-  const changed = !!base && !!res && (res.cpu !== base.cpu || res.memoryGB !== base.memoryGB || res.gpuPercent !== base.gpuPercent || res.diskGB !== base.diskGB
+  const changed = !!base && !!res && (res.cpu !== base.cpu || res.memoryGB !== base.memoryGB || res.diskGB !== base.diskGB
     || (!prebuilt && (cleanup !== (base.cleanup ?? "none") || apps.join(",") !== (base.apps ?? []).join(","))));
   const settings: ProfileSettings | null = base && res ? { ...base, ...res, apps, cleanup, iso: iso ?? base.iso } : null;
 
@@ -382,8 +382,6 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
                     <Slider label={t("Threads")} value={Math.min(res.cpu, maxCpu)} min={2} max={maxCpu} onChange={(cpu) => { setRes({ ...res, cpu }); touch(); }} /></div>
                   <div className="field"><div className="field-top"><span className="res-mem"><IconTopologyStar3 size={15} /> {t("Memory")}</span><strong>{res.memoryGB} GB</strong></div>
                     <Slider label={t("Memory")} value={Math.min(res.memoryGB, maxMem)} min={4} max={maxMem} onChange={(memoryGB) => { setRes({ ...res, memoryGB }); touch(); }} /></div>
-                  <div className="field"><div className="field-top"><span className="res-gpu"><IconBolt size={15} /> GPU</span><strong>{res.gpuPercent} %</strong></div>
-                    <Slider label="GPU" value={res.gpuPercent} min={10} max={100} step={10} onChange={(gpuPercent) => { setRes({ ...res, gpuPercent }); touch(); }} /></div>
                   <div className="field"><div className="field-top"><span className="res-disk"><IconDatabase size={15} /> {t("Disk")}</span><strong>{res.diskGB} GB</strong></div>
                     <Slider label={t("Disk")} value={res.diskGB} min={64} max={1024} step={16} onChange={(diskGB) => { setRes({ ...res, diskGB }); touch(); }} /></div>
                 </div>
@@ -447,7 +445,7 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
               {res && (
                 <div className="create-cube">
                   <DraftCube draft={draft} ambient={space.ambient} spaceName={space.name} time={space.time} machine={{
-                    power: "on", cores: res.cpu, memoryGB: res.memoryGB, gpuPercent: res.gpuPercent, diskGB: res.diskGB,
+                    power: "on", cores: res.cpu, memoryGB: res.memoryGB, hasGpu: true, diskGB: res.diskGB,
                     usage: { cpu: 12, gpu: 18, mem: 30, disk: 8 }, apps, removed: CLEANUP_REMOVED[cleanup] ?? 0,
                   }} name={name} decorOf="" spin={decorEdit.spins} edit={{ ...decorEdit.edit, holdStill: active === "custom" }}
                     others={existing.map((v) => ({ name: v.name, machine: cubeOf(v) }))} />
@@ -459,7 +457,6 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
                 <div className="create-summary-chips">
                   <Chip kind="cpu">{tn(res.cpu, "{n} thread", "{n} threads")}</Chip>
                   <Chip kind="mem">{res.memoryGB} GB</Chip>
-                  <Chip kind="gpu">GPU {res.gpuPercent} %</Chip>
                   <Chip kind="disk">{res.diskGB} GB</Chip>
                 </div>
               )}

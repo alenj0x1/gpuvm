@@ -163,7 +163,7 @@ export function Home({ vms, busyFor, startJob, onOpenVm, onRoute, onCreate }: Pr
     { cls: "res-cpu", icon: <IconCpu size={15} />, label: t("Processor"), value: running ? `${hero.cpuPercent} %` : tn(hero.options?.cpu ?? hero.processorCount, "{n} thread", "{n} threads"), pct: running ? hero.cpuPercent : 0 },
     { cls: "res-mem", icon: <IconTopologyStar3 size={15} />, label: t("Memory"), value: running ? t("{used} of {total}", { used: gb(hero.memoryDemandGB), total: gb(hero.memoryAssignedGB) }) : gb(hero.memoryStartupGB),
       pct: running ? (hero.memoryDemandGB / Math.max(hero.memoryAssignedGB, 0.1)) * 100 : 0 },
-    { cls: "res-gpu", icon: <IconBolt size={15} />, label: "GPU", value: !hero.hasGpu ? t("No GPU") : running ? `${hero.gpuPercent} %` : t("{pct} % assigned", { pct: hero.options?.gpuPercent ?? 100 }), pct: running && hero.hasGpu ? hero.gpuPercent : 0 },
+    { cls: "res-gpu", icon: <IconBolt size={15} />, label: "GPU", value: !hero.hasGpu ? t("No GPU") : running ? `${hero.gpuPercent} %` : t("Shared with your PC"), pct: running && hero.hasGpu ? hero.gpuPercent : 0 },
   ] : [];
 
   return (

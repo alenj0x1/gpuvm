@@ -53,7 +53,6 @@ Como `guest.optimizations` es una lista, reemplaza la del padre en lugar de suma
 | `vm.disk.sizeGB` / `vm.disk.type` | 128 / `Dynamic` | Al menos 64 GB; `Dynamic` o `Fixed`. |
 | `vm.network.isolation` | `true` | Solo internet: la VM no llega al equipo ni a la red local. Con `false`, la VM usa la red con NAT de GpuVM. Un cambio se aplica en el siguiente inicio de la máquina; las máquinas de agentes siempre están aisladas. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red). |
 | `gpu.match` | `NVIDIA` | Texto que debe contener el nombre de la GPU del host. La máquina recibe una GPU de ese fabricante (NVIDIA, Intel o AMD). |
-| `gpu.allocationPercent` | 100 | Parte de la GPU para la VM, de 1 a 100. |
 | `streaming` | Sunshine, pantalla virtual, altavoz USB | Consulta [Streaming](/docs/es/streaming/#ajustes-del-perfil). |
 | `guest.edition` | `Pro` | Edición de Windows que se aplica desde el ISO. |
 | `guest.userName` | `gpuvm` | Cuenta local. |
@@ -82,7 +81,7 @@ Cada optimización es una entrada en `guest/optimizations.ps1` con una descripci
 
 ```powershell
 Set-GpuVM -Name win11 -Override @{ vm = @{ cpu = @{ count = 10 }; memoryGB = 11 } }
-Get-GpuVMProfile -Name max-performance -Override @{ gpu = @{ allocationPercent = 50 } }   # ver el resultado ya resuelto
+Get-GpuVMProfile -Name max-performance -Override @{ vm = @{ memoryGB = 12 } }   # ver el resultado ya resuelto
 ```
 
 Cambiar de perfil o de ajustes requiere la VM apagada (`Set-GpuVM`). Sin `-Profile` parte de la configuración actual de la VM y solo cambia lo del override; con `-Profile` cambia de perfil pero conserva el disco, la carpeta y las preferencias de imagen. Las opciones de la página de la máquina usan el mismo mecanismo.

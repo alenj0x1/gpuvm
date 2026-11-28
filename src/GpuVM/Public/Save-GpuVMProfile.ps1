@@ -36,7 +36,6 @@ function Save-GpuVMProfile {
 
     $data = [ordered]@{ extends = $Extends; description = $Description }
     if ($vm.Count) { $data['vm'] = $vm }
-    if ($s.ContainsKey('gpuPercent')) { $data['gpu'] = [ordered]@{ allocationPercent = [int]$s['gpuPercent'] } }
     if ($client.Count) { $data['streaming'] = [ordered]@{ client = $client } }
     $guest = [ordered]@{}
     if ($s.ContainsKey('apps')) { $guest['apps'] = @($s['apps'] | Where-Object { $_ } | ForEach-Object { [string]$_ }) }

@@ -44,7 +44,6 @@ export default {
   "vm.memoryGB must be at least 4 (Windows 11 requires it).": "vm.memoryGB debe ser al menos 4 (Windows 11 lo exige).",
   "vm.disk.type must be \"Dynamic\" or \"Fixed\".": "vm.disk.type debe ser \"Dynamic\" o \"Fixed\".",
   "vm.disk.sizeGB must be at least 64.": "vm.disk.sizeGB debe ser al menos 64.",
-  "gpu.allocationPercent goes from 1 to 100.": "gpu.allocationPercent va de 1 a 100.",
   "streaming.provider must be \"sunshine\" or \"none\".": "streaming.provider debe ser \"sunshine\" o \"none\".",
   "streaming.audio must be \"usb\" or \"none\".": "streaming.audio debe ser \"usb\" o \"none\".",
   "streaming.client.resolution must look like 1920x1080.": "streaming.client.resolution debe tener la forma 1920x1080.",

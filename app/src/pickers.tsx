@@ -60,7 +60,7 @@ export function AppLogo({ id }: { id: string }) {
 
 export function profileSummary(s: ProfileSettings, apps: AppInfo[] = [], hardwareOnly = false) {
   const parts = [
-    tn(s.cpu, "{n} thread", "{n} threads"), `${s.memoryGB} GB`, `GPU ${s.gpuPercent} %`,
+    tn(s.cpu, "{n} thread", "{n} threads"), `${s.memoryGB} GB`,
     s.diskType === "Fixed" ? t("{gb} GB fixed disk", { gb: s.diskGB }) : t("{gb} GB dynamic disk", { gb: s.diskGB }),
   ];
   if (s.resolution) {

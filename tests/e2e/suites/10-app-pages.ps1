@@ -375,7 +375,7 @@ function Test-MachinePage([string]$Name) {
         $null = Invoke-Element $tab
         Start-Sleep -Milliseconds 900
         $mark = switch -Regex ($tn) {
-            '^(Machine|Máquina)$' { @('GPU for the VM', 'GPU para la VM') }
+            '^(Machine|Máquina)$' { @('Built on a template, same size as it', 'Can grow, not shrink', 'No free space on this PC to grow it', 'Sobre una plantilla, mide lo mismo que ella', 'Se puede ampliar, no reducir', 'Sin espacio libre en el equipo para ampliarlo') }
             '^(Agent|Agente)$' { @('History', 'Historial') }
             default { $null }
         }

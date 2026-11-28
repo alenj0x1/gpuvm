@@ -13,6 +13,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - **Machines made with Hyper-V move to GpuVM's engine by themselves** when the app opens: the same disk, restore points, settings and saved password. A machine that is on in Hyper-V waits until you shut it down there; its shared disks need to be connected again. New module command: `Move-GpuVMHyperVMachine`.
 - **The agent is installed without loading the machine's registry on your PC.** GpuVM reads and changes the machine's Windows registry (its SYSTEM hive, with its transaction logs) in its own process, so whatever the machine wrote is never parsed by your PC's registry. This matters most when importing a machine from a file.
 - Profiles no longer have the options only Hyper-V used (CPU reserve and weight, threads per core, switch, TPM, MMIO).
+- The **GPU for the VM** percentage is gone from the app and from profiles (`gpu.allocationPercent`): every machine shares the whole GPU with your PC, and the share had no effect.
 - The app's id no longer carries a personal name; saved preferences are copied over the first time.
 
 ### Added
