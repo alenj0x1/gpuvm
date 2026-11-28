@@ -46,6 +46,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - An isolated machine whose name is longer than nine letters didn't start ("no host adapter"): Windows cuts the adapter's name at 15 characters.
 - When an agent shut its machine down, the "Recording saved" notice flashed for a moment as the viewer closed; it no longer shows when the viewer closes with it.
 - **A new machine opens the first time even when a deleted one had its address.** Isolated machines reuse addresses, and the viewer took a saved host that once had the address for the new machine: pairing failed with "The viewer didn't ask to pair in time" and opening with "has not been paired". GpuVM now gives the viewer the id of the machine's Sunshine, the viewer only takes the host that answers with that id, and GpuVM pairs again when the viewer lost a machine's pairing.
+- Opening a machine for the first time no longer fails with "request failed (WinHTTP error 12152)" when Sunshine drops the connection while pairing: the pairing starts over.
 
 ## [1.1.0] - 2026-11-24
 

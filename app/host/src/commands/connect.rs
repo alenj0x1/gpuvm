@@ -259,15 +259,24 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id
 }
 
 // Register-MoonlightPairing: Sunshine refuses the PIN when the request it answers isn't this attempt's (one left
-// pending a moment earlier): the pairing starts over once, with a new viewer process and a new PIN.
+// pending a moment earlier), and on a machine's first open it can drop the connection while pairing: the pairing
+// starts over, with a new viewer process and a new PIN.
 pub fn pair(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(), String> {
-    match pair_once(api, viewer, client, host_address, host_id, ctx) {
-        Err(e) if e.contains("rejected the pairing PIN") => {
-            ctx.warning("Sunshine refused the pairing; trying once more.");
-            std::thread::sleep(Duration::from_secs(2));
-            pair_once(api, viewer, client, host_address, host_id, ctx)
+    let mut attempt = 1;
+    loop {
+        match pair_once(api, viewer, client, host_address, host_id, ctx) {
+            Err(e) if attempt < 3 && e.contains("rejected the pairing PIN") => {
+                ctx.warning("Sunshine refused the pairing; trying once more.");
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Err(e) if attempt < 3 && e.contains("WinHTTP error") => {
+                ctx.warning("Sunshine dropped the connection while pairing; trying once more.");
+                std::thread::sleep(Duration::from_secs(2));
+                wait_sunshine(api, 120, "Waiting for Sunshine", None, ctx)?;
+            }
+            other => return other,
         }
-        other => other,
+        attempt += 1;
     }
 }
 

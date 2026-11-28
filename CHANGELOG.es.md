@@ -46,6 +46,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Una máquina aislada con un nombre de más de nueve letras no arrancaba ("no host adapter"): Windows recorta el nombre del adaptador a 15 caracteres.
 - Cuando un agente apagaba su máquina, el aviso "Grabación guardada" destellaba un instante mientras se cerraba el visor; ya no aparece cuando el visor se cierra junto con él.
 - **Una máquina nueva abre a la primera aunque una borrada tuviera su dirección.** Las máquinas aisladas reutilizan direcciones, y el visor tomaba por la máquina nueva un equipo guardado que alguna vez tuvo esa dirección: el emparejamiento fallaba con "The viewer didn't ask to pair in time" y la apertura con "has not been paired". Ahora GpuVM le da al visor el identificador del Sunshine de la máquina, el visor solo toma el equipo que responde con ese identificador, y GpuVM vuelve a emparejar cuando el visor perdió el emparejamiento de una máquina.
+- Abrir una máquina por primera vez ya no falla con "request failed (WinHTTP error 12152)" cuando Sunshine corta la conexión mientras se empareja: el emparejamiento empieza de nuevo.
 
 ## [1.1.0] - 2026-11-24
 
