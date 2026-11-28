@@ -189,68 +189,122 @@ pub fn rename(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
 const MARGIN_GB: f64 = 20.0;
 
+pub(super) struct Listed {
+    pub name: String,
+    pub power: &'static str,
+    pub state: Option<Value>,
+}
+
+// What the disposable sweep asks of this PC, so its rules can be tested without HCS.
+pub(super) trait Disposables {
+    fn hcs(&self) -> Result<(), String>;
+    fn machines(&self) -> Vec<Listed>;
+    // The drive's name when it is running out of space.
+    fn low_on_space(&self) -> Option<String>;
+    fn shut_down(&self, name: &str);
+    fn remove(&mut self, name: &str, ctx: &mut Ctx) -> Result<(), String>;
+    fn orphans(&self) -> Vec<PathBuf>;
+    fn remove_orphan(&mut self, dir: &Path) -> Result<(), String>;
+}
+
+struct Live(PathBuf);
+
+impl Disposables for Live {
+    fn hcs(&self) -> Result<(), String> {
+        crate::hcs::ops::enumerate().map(|_| ()).map_err(|e| e.to_string())
+    }
+    fn machines(&self) -> Vec<Listed> {
+        machines::vms(&self.0).into_iter().map(|v| Listed {
+            power: if !v.running { "Off" } else if v.paused { "Paused" } else { "Running" },
+            name: v.m.name,
+            state: v.state,
+        }).collect()
+    }
+    fn low_on_space(&self) -> Option<String> {
+        (sys::drive_free_gb(&self.0) < MARGIN_GB).then(|| sys::drive_of(&self.0))
+    }
+    fn shut_down(&self, name: &str) {
+        if let Err(e) = broker::agent(name, "sys.power", json!({ "action": "shutdown" }), 15) {
+            crate::core::power::log(&format!("{name}'s agent didn't take the shutdown ({e})"));
+        }
+    }
+    fn remove(&mut self, name: &str, ctx: &mut Ctx) -> Result<(), String> {
+        remove_machine(&self.0, name, true, ctx)
+    }
+    fn orphans(&self) -> Vec<PathBuf> {
+        machines::orphan_disposables(&self.0, &machines::vms(&self.0))
+    }
+    fn remove_orphan(&mut self, dir: &Path) -> Result<(), String> {
+        for vhdx in disks_under(dir) {
+            disk::detach(&vhdx);
+        }
+        std::fs::remove_dir_all(dir).map_err(|e| format!("Couldn't delete {}: {e}", dir.display()))
+    }
+}
+
 pub fn remove_disposables(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Confirm", "WhatIf"])?;
+    sweep(args, ctx, &mut Live(paths::default_root()?))
+}
+
+pub(super) fn sweep(args: &Args, ctx: &mut Ctx, pc: &mut dyn Disposables) -> Result<Vec<Value>, String> {
     let dry = whatif(args);
-    let root = paths::default_root()?;
+    let named = args.get("Name").and_then(Value::as_str);
     // A machine HCS can't be asked about looks turned off: nothing is deleted until it answers.
-    if let Err(e) = crate::hcs::ops::enumerate() {
+    if let Err(e) = pc.hcs() {
+        if let Some(name) = named {
+            return Err(format!("The Host Compute Service didn't answer ({e}); '{name}' isn't deleted now."));
+        }
         ctx.warning(&format!("The Host Compute Service didn't answer ({e}); no disposable machine is deleted now."));
         return Ok(Vec::new());
     }
-    if let Some(name) = args.get("Name").and_then(Value::as_str) {
+    let listed = pc.machines();
+    if let Some(name) = named {
         if !paths::valid_name(name) {
             return Err(format!("Cannot validate argument on parameter 'Name'. The argument \"{name}\" does not match the \"^[\\w-]{{1,40}}$\" pattern. Supply an argument that matches \"^[\\w-]{{1,40}}$\" and try the command again."));
         }
-        let m = machine::load(&root, name).map_err(|_| format!("There's no machine called '{name}'."))?;
-        if !state::load(&root, name).is_ok_and(|s| s["disposable"].is_object()) {
+        let m = listed.iter().find(|m| m.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("There's no machine called '{name}'."))?;
+        if !m.state.as_ref().is_some_and(|s| s["disposable"].is_object()) {
             return Err(format!("'{name}' isn't a disposable machine; it isn't deleted this way."));
         }
-        let now = power_state(&m);
-        if now != "Off" {
-            return Err(format!("'{name}' is {}: turn it off first.", now.to_lowercase()));
+        if m.power != "Off" {
+            return Err(format!("'{name}' is {}: turn it off first.", m.power.to_lowercase()));
         }
         if dry {
             return Ok(Vec::new());
         }
         ctx.progress(&format!("Deleting the disposable machine '{name}'"));
-        remove_machine(&root, name, true, ctx)?;
+        pc.remove(&m.name, ctx)?;
         return Ok(vec![json!(name)]);
     }
     // A dry run asks before every step of the sweep, so nothing happens and nothing is listed.
     if dry {
         return Ok(Vec::new());
     }
-    let vms = machines::vms(&root);
-    if sys::drive_free_gb(&root) < MARGIN_GB {
-        for vm in vms.iter().filter(|v| v.running && !v.paused && v.state.as_ref().is_some_and(|s| s["disposable"].is_object())) {
-            ctx.warning(&format!("{} is running out of space: the disposable machine '{}' shuts down and is deleted.", sys::drive_of(&root), vm.m.name));
-            if let Err(e) = broker::agent(&vm.m.name, "sys.power", json!({ "action": "shutdown" }), 15) {
-                crate::core::power::log(&format!("{}'s agent didn't take the shutdown ({e})", vm.m.name));
-            }
+    if let Some(drive) = pc.low_on_space() {
+        for m in listed.iter().filter(|m| m.power == "Running" && m.state.as_ref().is_some_and(|s| s["disposable"].is_object())) {
+            ctx.warning(&format!("{drive} is running out of space: the disposable machine '{}' shuts down and is deleted.", m.name));
+            pc.shut_down(&m.name);
         }
     }
     let mut removed = Vec::new();
-    for vm in &vms {
-        let Some(s) = vm.state.as_ref() else { continue };
-        if !machines::disposable_done(s, if vm.running { if vm.paused { "Paused" } else { "Running" } } else { "Off" }) {
+    for m in &listed {
+        let Some(s) = m.state.as_ref() else { continue };
+        if !machines::disposable_done(s, m.power) {
             continue;
         }
-        ctx.progress(&format!("Deleting the disposable machine '{}'", vm.m.name));
-        match remove_machine(&root, &vm.m.name, true, ctx) {
-            Ok(()) => removed.push(json!(vm.m.name)),
-            Err(e) => ctx.warning(&format!("Couldn't delete the disposable machine '{}': {e}", vm.m.name)),
+        ctx.progress(&format!("Deleting the disposable machine '{}'", m.name));
+        match pc.remove(&m.name, ctx) {
+            Ok(()) => removed.push(json!(m.name)),
+            Err(e) => ctx.warning(&format!("Couldn't delete the disposable machine '{}': {e}", m.name)),
         }
     }
-    for dir in machines::orphan_disposables(&root, &vms) {
+    for dir in pc.orphans() {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         ctx.progress(&format!("Deleting what was left of the disposable machine '{name}'"));
-        for vhdx in disks_under(&dir) {
-            disk::detach(&vhdx);
-        }
-        match std::fs::remove_dir_all(&dir) {
+        match pc.remove_orphan(&dir) {
             Ok(()) => removed.push(json!(name)),
-            Err(e) => ctx.warning(&format!("Couldn't delete {}: {e}", dir.display())),
+            Err(e) => ctx.warning(&e),
         }
     }
     Ok(removed)
@@ -275,6 +329,94 @@ fn disks_under(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        down: bool,
+        machines: Vec<(&'static str, &'static str, Option<Value>)>,
+        low: bool,
+        shut: std::cell::RefCell<Vec<String>>,
+        removed: Vec<String>,
+        orphans: Vec<PathBuf>,
+    }
+
+    impl Disposables for Fake {
+        fn hcs(&self) -> Result<(), String> {
+            if self.down { Err("0x80070005".into()) } else { Ok(()) }
+        }
+        fn machines(&self) -> Vec<Listed> {
+            self.machines.iter().map(|(n, p, s)| Listed { name: n.to_string(), power: p, state: s.clone() }).collect()
+        }
+        fn low_on_space(&self) -> Option<String> {
+            self.low.then(|| "C:".to_string())
+        }
+        fn shut_down(&self, name: &str) {
+            self.shut.borrow_mut().push(name.into());
+        }
+        fn remove(&mut self, name: &str, _: &mut Ctx) -> Result<(), String> {
+            self.removed.push(name.into());
+            Ok(())
+        }
+        fn orphans(&self) -> Vec<PathBuf> {
+            self.orphans.clone()
+        }
+        fn remove_orphan(&mut self, dir: &Path) -> Result<(), String> {
+            self.removed.push(dir.file_name().unwrap().to_string_lossy().into_owned());
+            Ok(())
+        }
+    }
+
+    fn used() -> Option<Value> {
+        Some(json!({ "disposable": { "createdAt": "2026-11-01T10:00:00Z", "startedAt": "2026-11-01T10:01:00Z" } }))
+    }
+
+    fn run(pc: &mut Fake, args: Value) -> (Result<Vec<Value>, String>, String) {
+        let mut out = Vec::new();
+        let id = json!(1);
+        let r = sweep(args.as_object().unwrap(), &mut Ctx::new(&id, &mut out), pc);
+        (r, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn the_sweep_deletes_nothing_while_hcs_doesnt_answer() {
+        let mut pc = Fake { down: true, machines: vec![("d1", "Off", used())], ..Default::default() };
+        let (r, events) = run(&mut pc, json!({}));
+        assert_eq!(r.unwrap(), Vec::<Value>::new());
+        assert!(events.contains("didn't answer") && pc.removed.is_empty());
+        let (r, _) = run(&mut pc, json!({ "Name": "d1" }));
+        assert!(r.unwrap_err().contains("isn't deleted now"), "a named machine isn't reported as done");
+        assert!(pc.removed.is_empty());
+    }
+
+    #[test]
+    fn a_named_disposable_is_deleted_at_once_and_nothing_else_is() {
+        let fresh = Some(json!({ "disposable": { "createdAt": "2999-01-01T00:00:00Z" } }));
+        let mut pc = Fake { machines: vec![("d1", "Off", fresh), ("keep", "Off", Some(json!({}))), ("on", "Running", used())], ..Default::default() };
+        assert_eq!(run(&mut pc, json!({ "Name": "D1" })).0.unwrap(), vec![json!("D1")], "even one just made, in any case");
+        assert_eq!(pc.removed, vec!["d1"]);
+        assert!(run(&mut pc, json!({ "Name": "keep" })).0.unwrap_err().contains("isn't a disposable machine"));
+        assert!(run(&mut pc, json!({ "Name": "on" })).0.unwrap_err().contains("is running: turn it off first"));
+        assert!(run(&mut pc, json!({ "Name": "ghost" })).0.unwrap_err().contains("no machine called 'ghost'"));
+        assert!(run(&mut pc, json!({ "Name": "..\\x" })).0.unwrap_err().contains("Cannot validate"));
+        assert!(run(&mut pc, json!({ "Name": "d1", "WhatIf": true })).0.unwrap().is_empty());
+        assert_eq!(pc.removed, vec!["d1"]);
+    }
+
+    #[test]
+    fn the_sweep_takes_used_disposables_and_leftovers_and_shuts_down_on_low_space() {
+        let mut pc = Fake {
+            machines: vec![("used", "Off", used()), ("on", "Running", used()), ("mine", "Off", Some(json!({}))), ("bare", "Off", None)],
+            orphans: vec![PathBuf::from(r"C:\GpuVM\gone")],
+            low: true,
+            ..Default::default()
+        };
+        assert_eq!(run(&mut pc, json!({ "WhatIf": true })).0.unwrap(), Vec::<Value>::new());
+        assert!(pc.removed.is_empty() && pc.shut.borrow().is_empty(), "a dry run does nothing");
+        let (r, events) = run(&mut pc, json!({}));
+        assert_eq!(r.unwrap(), vec![json!("used"), json!("gone")]);
+        assert_eq!(*pc.shut.borrow(), vec!["on".to_string()]);
+        assert!(events.contains("running out of space"));
+    }
 
     #[test]
     fn like_takes_wildcards_in_any_case() {
