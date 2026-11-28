@@ -11,6 +11,7 @@ mod send;
 mod power;
 mod settings;
 mod shared;
+mod template_make;
 mod templates;
 mod transfer;
 
@@ -46,6 +47,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Move-GpuVMHyperVMachine", machines::move_hyperv),
     ("New-GpuVMRestorePoint", points::create),
     ("New-GpuVMSharedDisk", shared::create),
+    ("New-GpuVMTemplate", template_make::create),
     ("Remove-GpuVM", lifecycle::remove),
     ("Remove-GpuVMBase", housekeeping::remove_base),
     ("Remove-GpuVMDisk", housekeeping::remove_disk),
@@ -69,6 +71,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Uninstall-GpuVMAgent", inside::uninstall_agent),
     ("Uninstall-GpuVMApp", inside::uninstall_app),
     ("Update-GpuVMSettings", settings::update),
+    ("Update-GpuVMTemplate", template_make::update),
 ];
 
 pub fn find(cmd: &str) -> Option<Native> {

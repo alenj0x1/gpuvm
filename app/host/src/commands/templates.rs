@@ -11,7 +11,7 @@ use crate::core::{gb, json as js, paths, round, time};
 use crate::hcs::disk;
 use crate::worker::{only, Args, Ctx};
 
-const WINGET_KEY: &str = r"ProgramData\GpuVM\Agent\winget";
+pub(super) const WINGET_KEY: &str = r"ProgramData\GpuVM\Agent\winget";
 const WINGET_COMPONENTS: &[&str] = &["winget", "winget-dependencies", "winget-license"];
 const WINGET_POLICY_VERSION: u32 = 1;
 
@@ -22,7 +22,7 @@ fn hex(bytes: &[u8]) -> String {
 static HASHES: Mutex<Vec<(PathBuf, u64, Option<SystemTime>, String)>> = Mutex::new(Vec::new());
 
 // A file's SHA-256 as Get-FileHash writes it, kept until the file changes.
-fn file_hash(path: &Path) -> Option<String> {
+pub(super) fn file_hash(path: &Path) -> Option<String> {
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     let (len, modified) = (meta.len(), meta.modified().ok());
     let mut cache = HASHES.lock().unwrap_or_else(|e| e.into_inner());
@@ -70,7 +70,7 @@ fn winget_stamp() -> Option<String> {
 }
 
 // What this GpuVM puts in a template, by the file's place in the guest's Windows.
-fn bundled_stamp() -> Map<String, Value> {
+pub(super) fn bundled_stamp() -> Map<String, Value> {
     let repo = paths::repo_root();
     let mut stamp = Map::new();
     let agent_dir = repo.join("guest").join("agent");
@@ -92,7 +92,7 @@ fn bundled_stamp() -> Map<String, Value> {
     stamp
 }
 
-fn stale(template: &Value, bundled: &Map<String, Value>) -> bool {
+pub(super) fn stale(template: &Value, bundled: &Map<String, Value>) -> bool {
     let agent = template["use"].as_str() == Some("agent");
     let streams = template["streaming"].is_object() && template["streaming"]["provider"].as_str() == Some("sunshine");
     let keys: Vec<&String> = bundled
