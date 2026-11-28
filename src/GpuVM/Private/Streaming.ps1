@@ -755,7 +755,28 @@ function Select-MoonlightPairingRequest {
     if ($matched.Count) { $matched[0] }
 }
 
+# Sunshine refuses the PIN when the request it answers isn't this attempt's (one left pending a moment earlier): the
+# pairing starts over once, with a new viewer process and a new PIN.
 function Register-MoonlightPairing {
+    param(
+        [Parameter(Mandatory)][string]$Address,
+        [Parameter(Mandatory)][pscredential]$Credential,
+        [Parameter(Mandatory)][string]$MoonlightPath,
+        [Parameter(Mandatory)][string]$ClientName,
+        [Parameter(Mandatory)][string]$HostAddress,
+        [int]$TimeoutSec = 60,
+        [switch]$Quiet
+    )
+    try { Register-MoonlightPairingOnce @PSBoundParameters }
+    catch {
+        if ($_.Exception.Message -notmatch 'rejected the pairing PIN') { throw }
+        Write-Warning 'Sunshine refused the pairing; trying once more.'
+        Start-Sleep -Seconds 2
+        Register-MoonlightPairingOnce @PSBoundParameters
+    }
+}
+
+function Register-MoonlightPairingOnce {
     param(
         [Parameter(Mandatory)][string]$Address,
         [Parameter(Mandatory)][pscredential]$Credential,
