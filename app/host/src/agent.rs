@@ -828,14 +828,19 @@ fn power_cycle(reg: Reg) {
         tests::TEST_CYCLES.lock().unwrap_or_else(|e| e.into_inner()).push(reg.name.clone());
         #[cfg(not(test))]
         {
-            let outcome = match crate::commands::restart_cold(&reg.name) {
-                Ok(()) => "done".to_string(),
-                Err(e) => format!("failed: {e}"),
-            };
+            let outcome = cycle_outcome(|| crate::commands::restart_cold(&reg.name));
             log(&format!("agent: {} turned off and on: {outcome}", reg.name));
         }
         lock(&broker().machines).entry(reg.vm_id.clone()).or_default().display_repair = 2;
     });
+}
+
+fn cycle_outcome(cycle: impl FnOnce() -> Result<(), String>) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(cycle)) {
+        Ok(Ok(())) => "done".to_string(),
+        Ok(Err(e)) => format!("failed: {e}"),
+        Err(_) => "failed: it stopped unexpectedly".to_string(),
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -2996,6 +3001,13 @@ pub(crate) mod tests {
         assert_eq!(display_verdict(true, Some(25_000), true, true, 2), Verdict::NoDisplay(25_000));
         assert_eq!(display_verdict(true, None, false, true, 2), Verdict::Recovered);
         assert_eq!(display_verdict(true, None, false, true, 0), Verdict::Fine);
+    }
+
+    #[test]
+    fn a_power_cycle_that_panics_still_ends_the_repair() {
+        assert_eq!(cycle_outcome(|| Ok(())), "done");
+        assert_eq!(cycle_outcome(|| Err("busy".into())), "failed: busy");
+        assert!(cycle_outcome(|| panic!("boom")).starts_with("failed"));
     }
 
     #[test]
