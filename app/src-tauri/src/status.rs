@@ -74,7 +74,12 @@ pub fn on_viewer(app: &AppHandle, vm: &str, msg: &Value) {
             let on = msg["on"].as_bool().unwrap_or(false);
             set(app, vm, "recording", on.then(|| json!({ "kind": "recording", "since": now_ms() })));
         }
-        "notice" => flash(app, vm, msg["key"].as_str().unwrap_or("")),
+        "notice" => {
+            let key = msg["key"].as_str().unwrap_or("");
+            if !(key == "recording" && crate::agent::is_agent_recording(vm)) {
+                flash(app, vm, key);
+            }
+        }
         "window" | "panel" => refresh(app),
         "closed" | "ended" => {
             with(|s| { s.items.remove(vm); });

@@ -1,4 +1,4 @@
-; The GpuVM service (gpuvm-host.exe) does the Hyper-V work for the app, which runs without administrator.
+; The GpuVM service (gpuvm-host.exe) runs the virtual machines for the app, which runs without administrator.
 
 !macro NSIS_HOOK_PREINSTALL
   ; Updating: stop the service so its files can be replaced (its PowerShell bridges stop with it).

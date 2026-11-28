@@ -829,6 +829,18 @@ fn close_if_ours(vm: &str, ours: bool) {
     }
 }
 
+static AGENT_SAVED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+
+/// Whether a recording of `vm` that just ended is an agent session's: those go to Agents → History, without a
+/// "Recording saved" notice over the picture (when the agent shut its machine down, that notice flashed for a moment
+/// as the viewer closed).
+pub fn is_agent_recording(vm: &str) -> bool {
+    if lock(&RECS).as_ref().is_some_and(|r| r.contains_key(vm)) {
+        return true;
+    }
+    lock(&AGENT_SAVED).as_ref().and_then(|m| m.get(vm)).is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+}
+
 pub fn on_capture_saved(app: &AppHandle, vm: &str, saved: &Value) {
     if saved["kind"] != "recording" && saved["kind"] != "clip" {
         return;
@@ -843,6 +855,12 @@ pub fn on_capture_saved(app: &AppHandle, vm: &str, saved: &Value) {
         }
     };
     let Some(rec) = rec else { return };
+    {
+        let mut saved_at = lock(&AGENT_SAVED);
+        let map = saved_at.get_or_insert_with(HashMap::new);
+        map.retain(|_, t| t.elapsed() < Duration::from_secs(10));
+        map.insert(vm.to_string(), Instant::now());
+    }
     let mut list = lock(&RECORDINGS);
     list.push(json!({ "machine": vm, "client": rec.client, "clientName": rec.client_name, "path": saved["path"], "name": saved["name"],
         "durationMs": saved["durationMs"], "bytes": saved["bytes"], "at": saved["at"] }));
