@@ -36,17 +36,7 @@ pub(super) fn file_hash(path: &Path) -> Option<String> {
 }
 
 fn component_manifest() -> Value {
-    let data = paths::data_root().join("streaming").join("components.json");
-    let shipped = paths::repo_root().join("streaming").join("components.json");
-    let mut manifest = js::read(if data.exists() { &data } else { &shipped }).unwrap_or(json!({}));
-    if data.exists() && data != shipped {
-        if let (Some(m), Ok(Value::Object(base))) = (manifest.as_object_mut(), js::read(&shipped)) {
-            for (k, v) in base {
-                m.entry(k).or_insert(v);
-            }
-        }
-    }
-    manifest
+    crate::core::download::manifest()
 }
 
 fn winget_stamp() -> Option<String> {

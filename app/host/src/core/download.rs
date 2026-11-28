@@ -10,19 +10,18 @@ use windows_sys::Win32::Networking::WinHttp::*;
 use super::{json as js, paths, zip::Sha256};
 use crate::win::wide;
 
-// Get-ComponentManifest: the data folder's copy, with the shipped entries it lacks.
+// Get-ComponentManifest: only the copy installed with GpuVM. Nothing in the data folder can name what is downloaded.
 pub fn manifest() -> Value {
-    let data = paths::data_root().join("streaming").join("components.json");
-    let shipped = paths::repo_root().join("streaming").join("components.json");
-    let mut m = js::read(if data.exists() { &data } else { &shipped }).unwrap_or(Value::Null);
-    if data.exists() && data != shipped {
-        if let (Some(map), Ok(Value::Object(base))) = (m.as_object_mut(), js::read(&shipped)) {
-            for (k, v) in base {
-                map.entry(k).or_insert(v);
-            }
-        }
-    }
-    m
+    js::read(&paths::repo_root().join("streaming").join("components.json")).unwrap_or(Value::Null)
+}
+
+// A file or version name used as one path part: never a separator, a drive, ".." or a name Windows treats specially.
+fn plain_part(text: &str) -> bool {
+    let reserved = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+    let stem = text.split('.').next().unwrap_or_default().to_lowercase();
+    !text.is_empty() && text.len() <= 120 && !text.starts_with('.') && !text.ends_with('.') && !text.ends_with(' ')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+        && !reserved.contains(&stem.as_str()) && !(stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")))
 }
 
 pub fn file_sha256(path: &Path) -> Option<String> {
@@ -106,6 +105,12 @@ fn component_in(cache: &Path, name: &str, manifest: &Value, fetch: &mut Fetch, p
     let c = manifest.get(name).filter(|c| c.is_object()).ok_or_else(|| format!("Unknown component '{name}'."))?;
     let text = |k: &str| c[k].as_str().unwrap_or_default().to_string();
     let (version, file, sha, url) = (text("version"), text("file"), text("sha256"), text("url"));
+    if !plain_part(name) || !plain_part(&version) || !plain_part(&file) {
+        return Err(format!("The component '{name}' has an invalid version or file name; it won't be downloaded."));
+    }
+    if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("The component '{name}' has no valid SHA-256; it won't be downloaded."));
+    }
     let dir = cache.join(name).join(&version);
     let path = dir.join(&file);
     if path.exists() && same_hash(file_sha256(&path).as_deref(), &sha) {
@@ -182,5 +187,46 @@ mod tests {
         assert!(component_in(&dir, "vdd", &no_hash, &mut serve(b"x", &mut calls), &mut |_| {}).is_err(), "a component without a hash is never used");
         assert!(component_in(&dir, "nope", &manifest, &mut serve(b"x", &mut calls), &mut |_| {}).unwrap_err().contains("Unknown"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_installed_manifest_names_downloads() {
+        let shipped = manifest();
+        assert!(shipped.as_object().is_some_and(|m| m.len() >= 5));
+        for (name, c) in shipped.as_object().unwrap() {
+            assert!(plain_part(name) && plain_part(c["version"].as_str().unwrap()) && plain_part(c["file"].as_str().unwrap()), "{name}");
+        }
+    }
+
+    // Before: a components.json in the data folder (which a user could create before GpuVM protected it) won over the
+    // installed one, and its file name was joined to the cache folder as it was.
+    #[test]
+    fn a_planted_manifest_in_the_data_folder_is_ignored() {
+        let data = std::env::temp_dir().join(format!("gpuvm-planted-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("streaming")).unwrap();
+        let planted = json!({ "sunshine": { "version": "1", "file": r"..\..\..\Windows\System32\planted.dll", "sha256": "0".repeat(64), "url": "https://example.invalid/x" } });
+        std::fs::write(data.join("streaming").join("components.json"), planted.to_string()).unwrap();
+        let shipped = paths::repo_root().join("streaming").join("components.json");
+        let before = {
+            let d = data.join("streaming").join("components.json");
+            js::read(if d.exists() { &d } else { &shipped }).unwrap()
+        };
+        assert_eq!(before["sunshine"]["file"], planted["sunshine"]["file"]);
+        assert_eq!(manifest(), js::read(&shipped).unwrap());
+        assert_ne!(manifest()["sunshine"]["file"], planted["sunshine"]["file"]);
+        assert!(component("sunshine", &before, &mut |_| {}).unwrap_err().contains("invalid version or file name"));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_file_or_version_that_leaves_the_cache_is_refused() {
+        let sha = "a".repeat(64);
+        for (version, file) in [("1.0", r"..\..\Windows\System32\x.dll"), ("1.0", "../x.dll"), ("..", "x.exe"), ("1.0", r"C:\x.exe"), ("1.0", "con.txt"), ("1.0", "x.exe.")] {
+            let m = json!({ "evil": { "version": version, "file": file, "sha256": sha, "url": "https://example.invalid/x" } });
+            let e = component("evil", &m, &mut |_| {}).unwrap_err();
+            assert!(e.contains("invalid version or file name"), "{file}: {e}");
+        }
+        let m = json!({ "evil": { "version": "1.0", "file": "x.exe", "sha256": "", "url": "https://example.invalid/x" } });
+        assert!(component("evil", &m, &mut |_| {}).unwrap_err().contains("no valid SHA-256"));
     }
 }

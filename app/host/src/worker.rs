@@ -103,10 +103,15 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
     }
 }
 
+fn refused(_: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    Err("GpuVM's data folder isn't protected; restart the GpuVM service.".into())
+}
+
 pub fn main() -> Result<(), String> {
     let stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();
-    serve(stdin, &mut stdout, crate::commands::find);
+    let protected = crate::core::paths::data_root_is_protected();
+    serve(stdin, &mut stdout, if protected { crate::commands::find } else { |_| Some(refused as Native) });
     Ok(())
 }
 

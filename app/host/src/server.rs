@@ -42,7 +42,8 @@ pub fn log(line: &str) {
         return;
     }
     let dir = crate::core::paths::program_data_gpuvm();
-    if !dir.is_dir() {
+    // Only into a folder nobody else can write: a planted link or file there must never be written through as admin.
+    if !crate::core::acl::root_is_protected(&dir) {
         return;
     }
     let path = dir.join("host.log");
@@ -52,6 +53,17 @@ pub fn log(line: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "{t} {line}");
+    }
+}
+
+fn secure_data() -> Result<(), String> {
+    match crate::core::paths::secure_data_root() {
+        Ok(Some(aside)) => {
+            log(&format!("data folder: what GpuVM didn't make was moved to {}", aside.display()));
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(format!("GpuVM's data folder can't be used safely: {e}")),
     }
 }
 
@@ -201,6 +213,7 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
     if !code.exists() {
         return Err("Some GpuVM files are missing. Install it again.".into());
     }
+    secure_data()?;
     let _guard = SPAWN.lock().unwrap();
     unsafe {
         let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: 1 };
@@ -445,6 +458,9 @@ fn handle(pipe: HANDLE) {
 }
 
 pub fn serve() {
+    if let Err(e) = secure_data() {
+        log(&e);
+    }
     crate::agent::start();
     crate::hcs::relay::start();
     // SYSTEM and Administrators: full access. Users signed in at this PC: read and write only. Network: denied.
@@ -495,3 +511,4 @@ pub fn serve() {
         });
     }
 }
+

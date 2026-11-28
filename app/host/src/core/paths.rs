@@ -102,6 +102,32 @@ pub fn data_root() -> PathBuf {
     if installed() { program_data_gpuvm() } else { repo_root() }
 }
 
+// The service's part: ProgramData\GpuVM exists, belongs to Administrators and nobody else writes to it (what was there
+// otherwise is moved aside, named in the answer).
+pub fn secure_data_root() -> Result<Option<PathBuf>, String> {
+    if !installed() {
+        return Ok(None);
+    }
+    super::acl::secure_root(&program_data_gpuvm())
+}
+
+// The worker's part: it uses the data folder only once the service has protected it.
+pub fn data_root_is_protected() -> bool {
+    !installed() || super::acl::root_is_protected(&program_data_gpuvm())
+}
+
+// Where elevated work keeps temporary files: inside the protected data folder, never the user's %TEMP%.
+pub fn private_temp() -> Result<PathBuf, String> {
+    let dir = if installed() { program_data_gpuvm().join("temp") } else { std::env::temp_dir().join("gpuvm-dev") };
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let meta = std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    use std::os::windows::fs::MetadataExt;
+    if meta.file_attributes() & 0x400 != 0 {
+        return Err(format!("{} is a link; GpuVM won't use it.", dir.display()));
+    }
+    Ok(dir)
+}
+
 pub fn profile_dir() -> PathBuf {
     repo_root().join("profiles")
 }
@@ -164,6 +190,14 @@ mod tests {
     fn probe_windows_folders() {
         println!("@@{}|{}|{}|{}|{}|{}|{}", windows_dir().display(), system32().display(), program_data().display(), program_files().display(),
             program_files_x86().display(), profiles_dir().display(), data_root().display());
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_old_and_new_lookups() {
+        for (k, new) in [("SystemRoot", windows_dir()), ("ProgramData", program_data())] {
+            println!("@@{k}|old={}|new={}", std::env::var(k).unwrap_or_default(), new.display());
+        }
     }
 
     // The test program itself, started again with every variable a user can set in HKCU\Environment pointing elsewhere.
