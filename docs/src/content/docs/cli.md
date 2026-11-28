@@ -13,9 +13,9 @@ GpuVM's console is `gpuvm.exe`, the app itself, installed in `C:\Program Files\G
 - The installer puts `gpuvm.com` next to `gpuvm.exe`: a small console program that a terminal runs before the `.exe` of the same name and waits for, and that runs `gpuvm.exe` in the same terminal. Type `gpuvm` (without `.exe`) and the terminal waits for the answer. Scripts call `gpuvm.com`: PowerShell doesn't wait for `gpuvm.exe` itself.
 - The folder isn't added to `PATH`; write the full path, or add it yourself.
 - `gpuvm help` (or no command) lists the commands.
-- Parameters are written as in PowerShell: `-Name value`, a switch alone (`-Start`), or `-Name:value` (`-DeleteDisk:false`). `true` and `false` are switches; a value that starts with `{` or `[` is JSON (`-Override`, `-Credential`). A lone first value is the machine's name: `gpuvm start win11`.
-- The answer goes to standard output as JSON (`check` prints a Status / Name / Detail table; add `-Json` for the raw answer). Progress lines and `WARNING:` lines go to standard error.
-- Exit code: `0` it worked, `1` it failed (the reason is on standard error), `2` the arguments couldn't be read.
+- Parameters are written as in PowerShell: `-Name value`, a switch alone (`-Start`), or `-Name:value` (`-DeleteDisk:false`). `true` and `false` are switches, `null` is no value, and a value that starts with `{` or `[` is JSON (`-Override`, `-Credential`). Numbers can be written as they are (`-TimeoutSec 30`): the service reads them as numbers where the parameter is a number. A lone first value is the machine's name (`gpuvm start win11`), or the profile for `check` (`gpuvm check balanced`); `profiles` and `templates` take none.
+- The answer goes to standard output as JSON (`check` prints a Status / Name / Detail table; add `-Json` for the raw answer). Redirected to a file or another program, the JSON is plain ASCII: accents and symbols are written as `\u` escapes, so any code page reads it the same. Progress lines and `WARNING:` lines go to standard error.
+- Exit code: `0` it worked, `1` it failed (the reason is on standard error), `2` the command is unknown or the arguments couldn't be read. Through `gpuvm.com` an unknown command never opens the app.
 - `remove` asks for an administrator confirmation (UAC), like the app.
 
 ## Commands
@@ -94,10 +94,11 @@ Checks the Windows version, administrator rights, virtualization, Virtual Machin
 
 ### call
 
-`call <Command>` followed by `-Parameter value` pairs, or by one JSON object with the arguments (for numbers and nested values):
+`call <Command>` followed by `-Parameter value` pairs, or by one JSON object with the arguments (for nested values):
 
 ```powershell
 gpuvm call Get-GpuVMTemplate
+gpuvm call Set-GpuVMAgentSettings -ApprovalTimeoutSec 60
 gpuvm call Set-GpuVMAgentSettings '{"ApprovalTimeoutSec":60}'
 ```
 

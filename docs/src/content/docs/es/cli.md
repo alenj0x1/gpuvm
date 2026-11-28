@@ -13,9 +13,9 @@ La consola de GpuVM es `gpuvm.exe`, la propia app, instalada en `C:\Program File
 - El instalador deja `gpuvm.com` junto a `gpuvm.exe`: un programa de consola pequeño que la terminal ejecuta antes que el `.exe` del mismo nombre y al que espera, y que ejecuta `gpuvm.exe` en la misma terminal. Escribe `gpuvm` (sin `.exe`) y la terminal espera la respuesta. Los scripts llaman a `gpuvm.com`: PowerShell no espera a `gpuvm.exe` por sí solo.
 - La carpeta no se agrega al `PATH`; escribe la ruta completa o agrégala tú.
 - `gpuvm help` (o ningún comando) muestra la lista de comandos.
-- Los parámetros se escriben como en PowerShell: `-Nombre valor`, un switch solo (`-Start`) o `-Nombre:valor` (`-DeleteDisk:false`). `true` y `false` son switches; un valor que empieza con `{` o `[` es JSON (`-Override`, `-Credential`). Un primer valor suelto es el nombre de la máquina: `gpuvm start win11`.
-- La respuesta sale por la salida estándar en JSON (`check` muestra una tabla Status / Name / Detail; agrega `-Json` para la respuesta tal cual). Las líneas de progreso y las de `WARNING:` salen por la salida de error.
-- Código de salida: `0` funcionó, `1` falló (el motivo está en la salida de error), `2` no se pudieron leer los argumentos.
+- Los parámetros se escriben como en PowerShell: `-Nombre valor`, un switch solo (`-Start`) o `-Nombre:valor` (`-DeleteDisk:false`). `true` y `false` son switches, `null` es sin valor, y un valor que empieza con `{` o `[` es JSON (`-Override`, `-Credential`). Los números se escriben tal cual (`-TimeoutSec 30`): el servicio los lee como números donde el parámetro es un número. Un primer valor suelto es el nombre de la máquina (`gpuvm start win11`), o el perfil en `check` (`gpuvm check balanced`); `profiles` y `templates` no llevan ninguno.
+- La respuesta sale por la salida estándar en JSON (`check` muestra una tabla Status / Name / Detail; agrega `-Json` para la respuesta tal cual). Redirigido a un archivo u otro programa, el JSON es ASCII: los acentos y símbolos se escriben como escapes `\u`, así cualquier página de códigos lo lee igual. Las líneas de progreso y las de `WARNING:` salen por la salida de error.
+- Código de salida: `0` funcionó, `1` falló (el motivo está en la salida de error), `2` el comando no existe o no se pudieron leer los argumentos. Desde `gpuvm.com` un comando desconocido nunca abre la app.
 - `remove` pide confirmación de administrador (UAC), igual que la app.
 
 ## Comandos
@@ -94,10 +94,11 @@ Revisa la versión de Windows, los permisos de administrador, la virtualización
 
 ### call
 
-`call <Comando>` seguido de pares `-Parámetro valor`, o de un solo objeto JSON con los argumentos (para números y valores anidados):
+`call <Comando>` seguido de pares `-Parámetro valor`, o de un solo objeto JSON con los argumentos (para valores anidados):
 
 ```powershell
 gpuvm call Get-GpuVMTemplate
+gpuvm call Set-GpuVMAgentSettings -ApprovalTimeoutSec 60
 gpuvm call Set-GpuVMAgentSettings '{"ApprovalTimeoutSec":60}'
 ```
 
