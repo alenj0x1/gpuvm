@@ -8,5 +8,8 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--mcp") {
         std::process::exit(gpuvm_lib::mcp(args.get(2).map(String::as_str) == Some("--fake")));
     }
+    if args.get(1).is_some_and(|a| gpuvm_lib::is_cli_command(a)) {
+        std::process::exit(gpuvm_lib::cli(&args[1..]));
+    }
     gpuvm_lib::run()
 }

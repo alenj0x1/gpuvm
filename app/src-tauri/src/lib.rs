@@ -1,4 +1,5 @@
 mod backend;
+mod cli;
 mod diag;
 mod notices;
 mod capture;
@@ -450,6 +451,15 @@ pub fn consent(code: &str) -> i32 {
 pub fn mcp(fake: bool) -> i32 {
     mcp::run(fake)
 }
+
+pub fn is_cli_command(arg: &str) -> bool {
+    cli::is_command(arg)
+}
+
+pub fn cli(args: &[String]) -> i32 {
+    cli::run(args)
+}
+
 fn log_to_file() {
     use std::os::windows::io::IntoRawHandle;
     // Elevated, a path under the user's own folder could be redirected to any file.

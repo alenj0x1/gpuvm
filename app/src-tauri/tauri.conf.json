@@ -41,7 +41,8 @@
       "../../apps/": "gpuvm/apps/",
       "../../viewer/": "gpuvm/viewer/",
       "../../sunshine/": "gpuvm/sunshine/",
-      "../host/target/release/gpuvm-host.exe": "gpuvm-host.exe"
+      "../host/target/release/gpuvm-host.exe": "gpuvm-host.exe",
+      "../host/target/release/gpuvm-console.exe": "gpuvm.com"
     },
     "windows": {
       "nsis": {
