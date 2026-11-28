@@ -1,3 +1,5 @@
+# 7.3: native programs get their arguments as written (the JSON's quotes reach gpuvm.com intact).
+#Requires -Version 7.3
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient, UIAutomationTypes, WindowsBase
 

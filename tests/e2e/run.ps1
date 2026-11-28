@@ -1,3 +1,4 @@
+#Requires -Version 7.3
 <#
 .SYNOPSIS
 GpuVM's end-to-end suite: drives the installed app like the person and an agent, and checks what is on screen.
