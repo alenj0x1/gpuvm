@@ -654,6 +654,93 @@ mod tests {
         assert_eq!(compare(&w("HDAudBus"), &w("GpuVMAgent")), Ordering::Greater);
     }
 
+    // A hive as Windows saves one: a root key with its security cell in one bin.
+    fn synthetic_hive() -> Vec<u8> {
+        let mut d = vec![0u8; BASE + HBIN];
+        d[0..4].copy_from_slice(b"regf");
+        for (at, v) in [(4, 1u32), (8, 1), (0x14, 1), (0x18, 5), (0x1C, 0), (0x20, 1), (0x24, 0x40), (0x28, HBIN as u32)] {
+            wr32(&mut d, at, v);
+        }
+        d[BASE..BASE + 4].copy_from_slice(b"hbin");
+        wr32(&mut d, BASE + 8, HBIN as u32);
+        let cell = |d: &mut Vec<u8>, off: usize, size: usize, body: &[u8]| {
+            wr32(d, BASE + off, (-(size as i32)) as u32);
+            d[BASE + off + 4..BASE + off + 4 + body.len()].copy_from_slice(body);
+        };
+        let mut sk = vec![0u8; 0x18];
+        sk[0..2].copy_from_slice(b"sk");
+        sk[4..8].copy_from_slice(&0x20u32.to_le_bytes());
+        sk[8..12].copy_from_slice(&0x20u32.to_le_bytes());
+        sk[0x0C..0x10].copy_from_slice(&1u32.to_le_bytes());
+        sk[0x10..0x14].copy_from_slice(&4u32.to_le_bytes());
+        cell(&mut d, 0x20, 0x20, &sk);
+        let mut nk = vec![0u8; 0x4C + 4];
+        nk[0..2].copy_from_slice(b"nk");
+        nk[2..4].copy_from_slice(&0x2Cu16.to_le_bytes());
+        nk[0x1C..0x20].copy_from_slice(&u32::MAX.to_le_bytes());
+        nk[0x20..0x24].copy_from_slice(&u32::MAX.to_le_bytes());
+        nk[0x28..0x2C].copy_from_slice(&u32::MAX.to_le_bytes());
+        nk[0x2C..0x30].copy_from_slice(&0x20u32.to_le_bytes());
+        nk[0x30..0x34].copy_from_slice(&u32::MAX.to_le_bytes());
+        nk[0x48..0x4A].copy_from_slice(&4u16.to_le_bytes());
+        nk[0x4C..0x50].copy_from_slice(b"ROOT");
+        cell(&mut d, 0x40, 0x58, &nk);
+        let free_at = 0x40 + 0x58;
+        wr32(&mut d, BASE + free_at, (HBIN - free_at) as u32);
+        let sum = checksum(&d[..BASE]);
+        wr32(&mut d, 0x1FC, sum);
+        d
+    }
+
+    // Every bin starts where the one before ended and its cells fill it exactly, as Windows checks at load.
+    fn assert_bins_whole(d: &[u8]) {
+        let bins = rd32(d, 0x28).unwrap() as usize;
+        assert_eq!(d.len(), BASE + bins);
+        let mut at = 0;
+        while at < bins {
+            assert_eq!(&d[BASE + at..BASE + at + 4], b"hbin", "bin at {at:#x}");
+            assert_eq!(rd32(d, BASE + at + 4).unwrap() as usize, at);
+            let size = rd32(d, BASE + at + 8).unwrap() as usize;
+            assert!(size >= HBIN && size % HBIN == 0, "bin size {size:#x}");
+            let mut c = at + 32;
+            while c < at + size {
+                let cs = (rd32(d, BASE + c).unwrap() as i32).unsigned_abs() as usize;
+                assert!(cs >= 8 && cs % 8 == 0, "cell at {c:#x} of {cs:#x}");
+                c += cs;
+            }
+            assert_eq!(c, at + size, "cells fill the bin at {at:#x}");
+            at += size;
+        }
+        assert_eq!(checksum(&d[..BASE]), rd32(d, 0x1FC).unwrap());
+    }
+
+    #[test]
+    fn two_keys_set_in_a_new_bin_survive_into_bytes() {
+        let mut h = Hive::open(synthetic_hive(), &[]).unwrap();
+        h.set_key("", "Objects", &[("Description", Data::String("boot store"))]).unwrap();
+        h.set_key("Objects", "Elements", &[("Element", Data::Binary(&[0])), ("Policy", Data::Binary(&1u64.to_le_bytes()))]).unwrap();
+        let bytes = h.into_bytes();
+        assert_bins_whole(&bytes);
+        let again = Hive::open(bytes, &[]).unwrap();
+        assert_eq!(again.string("Objects", "Description").unwrap().as_deref(), Some("boot store"));
+        assert_eq!(again.binary(r"Objects\Elements", "Element").unwrap(), Some(vec![0]));
+        assert_eq!(again.binary(r"Objects\Elements", "Policy").unwrap(), Some(1u64.to_le_bytes().to_vec()));
+
+        // A second change adds another bin: an existing key's values are replaced and a sibling is sorted in.
+        let mut twice = again;
+        twice.set_key("Objects", "Elements", &[("Element", Data::Dword(7))]).unwrap();
+        twice.set_key("Objects", "Alpha", &[("Big", Data::Binary(&[9u8; 5000]))]).unwrap();
+        let bytes = twice.into_bytes();
+        assert_bins_whole(&bytes);
+        let last = Hive::open(bytes, &[]).unwrap();
+        assert_eq!(last.dword(r"Objects\Elements", "Element").unwrap(), Some(7));
+        assert_eq!(last.binary(r"Objects\Elements", "Policy").unwrap(), None, "values not named go");
+        assert_eq!(last.binary(r"Objects\Alpha", "Big").unwrap().map(|v| v.len()), Some(5000));
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let names: Vec<Vec<u16>> = last.subkeys(last.path("Objects").unwrap()).unwrap().into_iter().map(|k| last.key_name(k).unwrap()).collect();
+        assert_eq!(names, vec![w("Alpha"), w("Elements")], "subkeys stay sorted");
+    }
+
     #[test]
     fn garbage_is_refused_without_panicking() {
         assert!(Hive::open(vec![0u8; 100], &[]).is_err());
