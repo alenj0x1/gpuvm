@@ -371,6 +371,26 @@ impl Hive {
         Ok(None)
     }
 
+    /// The bytes of one REG_BINARY value; None when the key or value isn't there.
+    pub fn binary(&self, path: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+        let Ok(key) = self.path(path) else { return Ok(None) };
+        let want: Vec<u16> = name.encode_utf16().collect();
+        for v in self.value_offsets(key)? {
+            let vk = self.cell(v)?;
+            if compare(&self.value_name(vk)?, &want) != Ordering::Equal || rd32(vk, 0x0C)? != 3 {
+                continue;
+            }
+            let size = rd32(vk, 4)?;
+            if size & 0x8000_0000 != 0 {
+                let len = (size & 0x7FFF_FFFF) as usize;
+                return Ok(Some(vk.get(8..8 + len.min(4)).ok_or("hive: bad inline value")?.to_vec()));
+            }
+            let data = self.cell(rd32(vk, 8)?)?.get(..size as usize).ok_or("hive: value data past its cell")?;
+            return Ok(Some(data.to_vec()));
+        }
+        Ok(None)
+    }
+
     /// Adds a cell to the new bin; returns its offset.
     fn alloc(&mut self, body: &[u8]) -> u32 {
         let size = (body.len() + 4).div_ceil(8) * 8;

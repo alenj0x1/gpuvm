@@ -37,6 +37,8 @@ pub struct Machine {
     pub system: Option<String>,
     /// Other disks on the machine's SCSI controller (shared disks), each at its own slot.
     pub disks: Vec<ExtraDisk>,
+    /// Windows' automatic repair is known to be off in the machine's boot configuration (`boot_without_repair`).
+    pub repair_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +72,7 @@ impl Machine {
 
     pub fn to_json(&self) -> Value {
         json!({ "name": self.name, "memoryMB": self.memory_mb, "cpus": self.cpus, "mac": self.mac, "gpu": self.gpu, "services": self.services, "endpoint": self.endpoint, "vmId": self.vm_id, "isolated": self.isolated, "ip": self.ip,
-            "systemId": self.system, "disks": self.disks.iter().map(|d| json!({ "path": d.path, "slot": d.slot })).collect::<Vec<_>>() })
+            "systemId": self.system, "disks": self.disks.iter().map(|d| json!({ "path": d.path, "slot": d.slot })).collect::<Vec<_>>(), "repairOff": self.repair_off })
     }
 
     pub fn from_json(dir: &Path, v: &Value) -> Result<Self, String> {
@@ -111,6 +113,7 @@ impl Machine {
                 }
                 disks
             },
+            repair_off: v["repairOff"].as_bool().unwrap_or(false),
         })
     }
 
@@ -240,7 +243,7 @@ pub fn create_from(root: &Path, name: &str, source: DiskSource, memory_mb: u64, 
     // A system id of its own, not only its name: a renamed machine keeps it, and a new machine with the old name gets
     // another one.
     let system = Some(format!("gpuvm-{name}-{}", &crate::win::random_hex()[..8]));
-    let m = Machine { name: name.into(), dir: dir.clone(), memory_mb, cpus, mac: net::new_mac(), gpu, services, isolated: true, ip: None, endpoint: None, vm_id: None, system, disks: Vec::new() };
+    let m = Machine { name: name.into(), dir: dir.clone(), memory_mb, cpus, mac: net::new_mac(), gpu, services, isolated: true, ip: None, endpoint: None, vm_id: None, system, disks: Vec::new(), repair_off: false };
     let made = (|| {
         match source {
             DiskSource::Template(layer) => disk::create_differencing(&m.disk(), layer)?,
@@ -319,6 +322,18 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
     if let Some(old) = m.endpoint.take() {
         let _ = net::delete_endpoint(&old);
     }
+    if !m.repair_off {
+        match boot_without_repair(m) {
+            Ok(changed) => {
+                if changed {
+                    crate::server::log(&format!("hcs: {}: Windows' automatic repair turned off in its boot configuration", m.name));
+                }
+                m.repair_off = true;
+            }
+            // A disk without Windows yet (installing from an ISO) has no boot configuration: it is tried again next time.
+            Err(e) => crate::server::log(&format!("hcs: {}: automatic repair left as it is: {e}", m.name)),
+        }
+    }
     grant_all(m).inspect_err(|_| revoke_all(m))?;
     let made = if m.isolated {
         let preferred = m.ip.as_deref().and_then(|i| i.parse::<std::net::Ipv4Addr>().ok()).map(|a| {
@@ -354,8 +369,9 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         return Err(e);
     }
     let with_gpu = m.gpu.as_deref() != Some(super::cli::NO_GPU);
-    let (mut held_retries, mut frozen_retries) = (0, 0);
+    let mut attempt = 0;
     loop {
+        attempt += 1;
         let started = (|| {
             let system = ops::System::create(&m.system_id(), &m.spec(Some(&endpoint)).document()).map_err(|e| e.to_string())?;
             if let Err(e) = system.start() {
@@ -375,24 +391,18 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
                 return Err(e);
             }
         };
-        let gpu = if with_gpu { system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string()) } else { Err("no GPU (set so)".to_string()) };
-        if with_gpu && gpu.is_err() {
-            return Ok(Started { system, endpoint, gpu });
+        if !with_gpu {
+            return Ok(Started { system, endpoint, gpu: Err("no GPU (set so)".to_string()) });
         }
+        let gpu = system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string());
         // While another GPU machine runs (and sometimes alone), Windows holds a starting machine's GPU device and
         // retries it only after about two minutes; asking for the GPU differently or again doesn't change that (labs
         // 076, 079). Such a machine hasn't run at all yet, so it is ended and started again: a new start usually
-        // doesn't wait. Each reason has its own number of tries: a frozen start's power-off often leaves the GPU held.
-        let why = if with_gpu && held_retries < START_ATTEMPTS - 1 + 2 * frozen_retries && stuck_waiting_for_gpu(&system) {
-            held_retries += 1;
-            format!("hasn't run {} s after its start (its GPU is held)", STUCK_AFTER.as_secs())
-        } else if m.vm_id.is_some() && frozen_retries < FROZEN_RETRIES && froze_while_booting(&system, &m.name) {
-            frozen_retries += 1;
-            "froze while starting (its agent didn't stay connected and its processors stopped)".to_string()
-        } else {
+        // doesn't wait.
+        if gpu.is_err() || attempt >= START_ATTEMPTS || !stuck_waiting_for_gpu(&system) {
             return Ok(Started { system, endpoint, gpu });
-        };
-        crate::server::log(&format!("hcs: {} {why}; starting it again", m.name));
+        }
+        crate::server::log(&format!("hcs: {} hasn't run {} s after its start (its GPU is held); starting it again", m.name, STUCK_AFTER.as_secs()));
         let _ = system.terminate();
         drop(system);
         wait_gone(&m.system_id());
@@ -463,44 +473,13 @@ fn stuck_waiting_for_gpu(system: &ops::System) -> bool {
     runtime(system).is_some_and(|r| r <= 1_000_000)
 }
 
-// After a power-off that pulled the plug, about one start in three froze some 5 s into Windows: its agent connected,
-// lost the connection two seconds later and never came back, and its processors stopped (0.01 s in 10 s) until it
-// was turned off again (lab 081; a shutdown from Windows between starts never did it). The next start is fine.
-const FROZEN_RETRIES: u32 = 2;
-const FROZEN_WATCH: std::time::Duration = std::time::Duration::from_secs(40);
-const FROZEN_AFTER: std::time::Duration = std::time::Duration::from_secs(12);
-const FLAT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
-const AGENT_STAYS: std::time::Duration = std::time::Duration::from_secs(5);
-
-fn froze_while_booting(system: &ops::System, name: &str) -> bool {
-    use std::time::Instant;
-    let started = Instant::now();
-    let mut connected_since: Option<Instant> = None;
-    let mut samples: Vec<(Instant, u64)> = Vec::new();
-    while started.elapsed() < FROZEN_WATCH {
-        match crate::core::broker::agent(name, "sys.info", json!({}), 2) {
-            Ok(_) => {
-                let since = *connected_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= AGENT_STAYS {
-                    return false;
-                }
-            }
-            // Only "not connected" tells anything: without the service the machine can't be judged.
-            Err(e) if e.contains("isn't connected") => connected_since = None,
-            Err(_) => return false,
-        }
-        let Some(now) = runtime(system) else { return false };
-        samples.push((Instant::now(), now));
-        if started.elapsed() >= FROZEN_AFTER {
-            if let Some((_, before)) = samples.iter().rev().find(|(t, _)| t.elapsed() >= FLAT_FOR) {
-                if now.saturating_sub(*before) < 1_000_000 {
-                    return true;
-                }
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-    false
+/// Turns off Windows' automatic repair in the boot configuration on the machine's disk (`offline::boot_without_repair`):
+/// after two power-offs soon after boot, it started Windows RE, which waits at a screen nobody sees. Whether it changed.
+pub fn boot_without_repair(m: &Machine) -> Result<bool, String> {
+    let attached = disk::attach(&m.disk(), false)?;
+    let bcd = Path::new(super::offline::BCD);
+    let volume = attached.volume_with(bcd, std::time::Duration::from_secs(5)).ok_or("no boot configuration on the machine's disk")?;
+    super::offline::boot_without_repair(Path::new(&volume), bcd)
 }
 
 /// Turns the machine off at once (like pulling the plug) and frees its network port.
@@ -515,7 +494,15 @@ fn wait_gone(id: &str) {
 
 pub fn power_off(m: &mut Machine) -> Result<(), String> {
     let mut result = Ok(());
+    let mut cut = false;
     if let Ok(sys) = ops::System::open(&m.system_id()) {
+        // Windows counts this as an unexpected shutdown: its boot configuration is checked again once it is off (or
+        // at the next start), so an update that turned automatic repair back on can't reach the second one.
+        cut = matches!(sys.state(), Ok(Some(ref s)) if s == "Running" || s == "Paused");
+        if cut && m.repair_off {
+            m.repair_off = false;
+            let _ = m.save();
+        }
         if let Err(e) = sys.terminate() {
             // A system that already stopped by itself is off: only a machine still running is a failure.
             if matches!(sys.state(), Ok(Some(ref s)) if s == "Running" || s == "Paused") {
@@ -532,6 +519,10 @@ pub fn power_off(m: &mut Machine) -> Result<(), String> {
     if let Some(id) = m.endpoint.take() {
         let _ = net::delete_endpoint(&id);
         m.save()?;
+    }
+    if cut && boot_without_repair(m).is_ok() {
+        m.repair_off = true;
+        let _ = m.save();
     }
     if let Err(e) = net::delete_isolated_network(&m.name) {
         result = result.and(Err(e));
@@ -835,6 +826,10 @@ pub fn install_agent(m: &mut Machine, agent_exe: &Path) -> Result<String, String
         // Made by GpuVM before 1.2 with the host's account as owner: the agent's installer refuses that.
         super::safe::own_folder(vol, Path::new(r"ProgramData\GpuVM"))?;
         super::offline::add_service(vol,Path::new(r"Windows\System32\config\SYSTEM"), "GpuVMAgent", "GpuVM Agent", AGENT_IMAGE)?;
+        let bcd = Path::new(super::offline::BCD);
+        if let Some(esp) = attached.volume_with(bcd, std::time::Duration::from_secs(5)) {
+            m.repair_off = super::offline::boot_without_repair(Path::new(&esp), bcd).is_ok();
+        }
     }
     crate::agent::register_installed(&vm_id, &m.name, &m.dir, &secret)?;
     if !m.services.iter().any(|s| s.eq_ignore_ascii_case(AGENT_SERVICE)) {
@@ -852,7 +847,7 @@ mod tests {
     fn sample(dir: &Path) -> Machine {
         Machine { name: "m1".into(), dir: dir.into(), memory_mb: 4096, cpus: 4, mac: "00-15-5D-01-02-03".into(), gpu: Some(r"\\?\PCI#x".into()),
             services: vec!["0651ab67-7c1e-4b0a-9a65-065065065067".into()], isolated: true, ip: None, endpoint: Some("833a570d-b7d1-42d7-b1bf-516561468fd4".into()), vm_id: Some("c4db4891-b8bd-52a3-8e0f-c1831f1a6050".into()),
-            system: Some("gpuvm-m1-0a1b2c3d".into()), disks: vec![ExtraDisk { path: PathBuf::from(r"C:\GpuVM\.shared\data.vhdx"), slot: 1 }] }
+            system: Some("gpuvm-m1-0a1b2c3d".into()), disks: vec![ExtraDisk { path: PathBuf::from(r"C:\GpuVM\.shared\data.vhdx"), slot: 1 }], repair_off: false }
     }
 
     #[test]
@@ -873,6 +868,14 @@ mod tests {
         m.save().unwrap();
         assert_eq!(guest_network(&dir, vm).unwrap()["mode"], json!("dhcp"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repair_flag_is_kept_and_defaults_to_unchecked() {
+        let mut m = sample(Path::new("x"));
+        assert!(!Machine::from_json(Path::new("x"), &m.to_json()).unwrap().repair_off, "records made before it are checked");
+        m.repair_off = true;
+        assert!(Machine::from_json(Path::new("x"), &m.to_json()).unwrap().repair_off);
     }
 
     #[test]

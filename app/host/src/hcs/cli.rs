@@ -11,7 +11,7 @@ const USAGE: &str = "usage: gpuvm-host hcs create <root> <name> <template-layer>
        gpuvm-host hcs start|state|off|delete <root> <name>
        gpuvm-host hcs write <root> <name> <path-in-guest> <host-file>
        gpuvm-host hcs list <root>
-       gpuvm-host hcs install-agent <root> <name> <gpuvm-agent.exe> | clear-agent <root> <name>
+       gpuvm-host hcs install-agent <root> <name> <gpuvm-agent.exe> | clear-agent <root> <name> | repair-off <root> <name>
        gpuvm-host hcs props <root> <name> [<query-json>]
        gpuvm-host hcs ask <machine> <method> [<params-json>] [--blob <file>] [--out <file>] [--timeout <s>]
        gpuvm-host hcs set <root> <name> [--memory-mb <n>] [--cpus <n>] [--gpu nvidia|intel|default] [--isolated true|false]
@@ -232,6 +232,17 @@ fn run(args: &[String]) -> Result<Value, String> {
             let mut m = machine::load(&root, name)?;
             machine::power_off(&mut m)?;
             Ok(json!({ "off": true }))
+        }
+        "repair-off" => {
+            let mut m = machine::load(&root, name)?;
+            if machine::running(&m).is_some() {
+                return Err(format!("{} is running; its boot configuration changes with it off", m.name));
+            }
+            let t = std::time::Instant::now();
+            let changed = machine::boot_without_repair(&m)?;
+            m.repair_off = true;
+            m.save()?;
+            Ok(json!({ "changed": changed, "ms": t.elapsed().as_millis() as u64 }))
         }
         "clear-agent" => {
             let m = machine::load(&root, name)?;

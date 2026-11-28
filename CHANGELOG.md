@@ -21,7 +21,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Every machine now has restore points, renaming, pausing, shared disks, sending files and compacted disks when exporting or making templates (they were Hyper-V only).
 
 ### Fixed
-- **A machine no longer stays frozen after being turned off.** After a power-off that pulled the plug, about one start in three froze a few seconds into Windows, with its agent gone, until turned off again. GpuVM now sees it (the agent doesn't stay connected and the machine stops using its processors) and starts it again; such a start takes 25-45 s instead of never ending.
+- **A machine no longer stays frozen after being turned off.** After two power-offs soon after Windows started, Windows' boot manager started its automatic repair (Windows RE) instead of Windows, and it waited at a screen GpuVM doesn't show: one start in three looked frozen until turned off again. GpuVM now turns automatic repair off in each machine's boot configuration (checked again after every power-off), so every start boots Windows; starts take 1-4 s again instead of waiting for the agent.
 - **A GPU machine no longer waits two minutes to boot.** While Windows held its GPU (often with another GPU machine running), a machine's start sat for about two minutes before Windows booted. GpuVM now sees that the machine hasn't run after 5 seconds and starts it again; the worst start measured took 12 seconds.
 - Making a machine an agent machine no longer stops halfway: the installer inside it no longer restarts the agent it is talking through.
 - Folders GpuVM writes into a machine's Windows before it starts are owned by its Administrators (the agent's installer refused them).

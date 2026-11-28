@@ -59,6 +59,48 @@ pub fn add_service(volume: &Path, hive: &Path, name: &str, display: &str, image_
     Ok(())
 }
 
+/// The boot configuration store on a machine's EFI partition.
+pub const BCD: &str = r"EFI\Microsoft\Boot\BCD";
+const BOOT_MANAGER: &str = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
+/// BcdBootMgrObject_DefaultObject: the entry the boot manager starts.
+const DEFAULT_ENTRY: &str = "23000003";
+/// BcdLibraryBoolean_AutoRecoveryEnabled (bcdedit `recoveryenabled`).
+const AUTO_RECOVERY: &str = "16000009";
+/// BcdOSLoaderInteger_BootStatusPolicy (bcdedit `bootstatuspolicy`); 1 is IgnoreAllFailures.
+const BOOT_STATUS_POLICY: &str = "250000E0";
+
+/// Keeps Windows from starting its automatic repair after unexpected shutdowns. After two power-offs soon after
+/// boot, the boot manager starts Windows RE instead of Windows, and Windows RE waits for someone at a screen a GpuVM
+/// machine doesn't show: the machine looked frozen at every third start (lab 082). Sets `recoveryenabled No` and
+/// `bootstatuspolicy IgnoreAllFailures` on the default boot entry of the store at `bcd` (relative to the machine's
+/// EFI volume `volume`). Returns whether it changed anything.
+pub fn boot_without_repair(volume: &Path, bcd: &Path) -> Result<bool, String> {
+    let primary = super::safe::read_file(volume, bcd, HIVE_LIMIT)?.ok_or("the machine has no boot configuration")?;
+    let logs = [
+        super::safe::read_file(volume, &with_ext(bcd, ".LOG1"), HIVE_LIMIT)?,
+        super::safe::read_file(volume, &with_ext(bcd, ".LOG2"), HIVE_LIMIT)?,
+    ];
+    let mut h = Hive::open(primary, &logs).map_err(|e| format!("the machine's boot configuration: {e}"))?;
+    let entry = h.string(&format!(r"Objects\{BOOT_MANAGER}\Elements\{DEFAULT_ENTRY}"), "Element")?.ok_or("the boot manager has no default entry")?;
+    if !(entry.len() == 38 && entry.starts_with('{') && entry.ends_with('}') && entry[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
+        return Err(format!("unexpected default boot entry {entry}"));
+    }
+    let elements = format!(r"Objects\{entry}\Elements");
+    let off = [0u8];
+    let ignore = 1u64.to_le_bytes();
+    let has = |h: &Hive, element: &str, want: &[u8]| h.binary(&format!(r"{elements}\{element}"), "Element").map(|v| v.as_deref() == Some(want));
+    if has(&h, AUTO_RECOVERY, &off)? && has(&h, BOOT_STATUS_POLICY, &ignore)? {
+        return Ok(false);
+    }
+    h.set_key(&elements, AUTO_RECOVERY, &[("Element", Data::Binary(&off))])?;
+    h.set_key(&elements, BOOT_STATUS_POLICY, &[("Element", Data::Binary(&ignore))])?;
+    super::safe::replace_file(volume, bcd, &h.into_bytes())?;
+    for ext in [".LOG1", ".LOG2"] {
+        super::safe::delete_file(volume, &with_ext(bcd, ext))?;
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +112,43 @@ mod tests {
         assert_eq!(u32::from_le_bytes(v[0..4].try_into().unwrap()), 86_400);
         assert_eq!(u32::from_le_bytes(v[12..16].try_into().unwrap()), 3);
         assert_eq!(u32::from_le_bytes(v[24..28].try_into().unwrap()), 2000);
+    }
+
+    fn bcdedit(store: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("bcdedit.exe").arg("/store").arg(store).args(args).output().unwrap();
+        assert!(out.status.success(), "bcdedit {args:?}: {}", String::from_utf8_lossy(&out.stdout));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    // Needs an elevated shell (bcdedit); run with `cargo test -- --ignored boot_store`.
+    // A store made by bcdedit, with automatic repair on as Windows sets it up, is changed here and read by bcdedit.
+    #[test]
+    #[ignore]
+    fn boot_store_loses_automatic_repair() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-bcd-{}", std::process::id()));
+        fs_reset(&dir);
+        let store = dir.join("BCD");
+        let made = std::process::Command::new("bcdedit.exe").arg("/createstore").arg(&store).output().unwrap();
+        assert!(made.status.success());
+        bcdedit(&store, &["/create", "{bootmgr}", "/d", "Windows Boot Manager"]);
+        let created = bcdedit(&store, &["/create", "/d", "Windows 10", "/application", "osloader"]);
+        let entry = &created[created.find('{').unwrap()..=created.find('}').unwrap()];
+        bcdedit(&store, &["/set", "{bootmgr}", "default", entry]);
+        bcdedit(&store, &["/set", entry, "recoveryenabled", "Yes"]);
+
+        assert!(boot_without_repair(&dir, Path::new("BCD")).unwrap(), "the first pass changes the store");
+        assert!(!boot_without_repair(&dir, Path::new("BCD")).unwrap(), "the second finds it done");
+        let shown = bcdedit(&store, &["/enum", entry]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = |name: &str| shown.lines().find(|l| l.starts_with(name)).map(|l| l.split_whitespace().last().unwrap_or("").to_string());
+        assert_eq!(line("recoveryenabled").as_deref(), Some("No"), "{shown}");
+        assert_eq!(line("bootstatuspolicy").as_deref(), Some("IgnoreAllFailures"), "{shown}");
+        assert_eq!(line("description").as_deref(), Some("10"), "the entry keeps its other settings: {shown}");
+    }
+
+    fn fs_reset(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
     }
 
     #[test]

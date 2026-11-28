@@ -333,13 +333,18 @@ impl Attached {
     /// it must refuse reparse points along the way.
     pub fn windows_volume(&self, wait: Duration) -> Option<String> {
         // Small partitions (EFI, recovery) usually mount first: keep looking until Windows' own volume is there.
+        self.volume_with(Path::new(r"Windows\System32\config\SOFTWARE"), wait)
+    }
+
+    /// The volume on this disk that has the file `relative`, waiting up to `wait` for the volumes to mount.
+    pub fn volume_with(&self, relative: &Path, wait: Duration) -> Option<String> {
         let until = Instant::now() + wait;
         loop {
-            let found = volumes_on_disk(self.number).into_iter().find(|v| Path::new(v).join(r"Windows\System32\config\SOFTWARE").is_file());
+            let found = volumes_on_disk(self.number).into_iter().find(|v| Path::new(v).join(relative).is_file());
             if found.is_some() || Instant::now() >= until {
                 return found;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
