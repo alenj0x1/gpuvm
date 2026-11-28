@@ -48,6 +48,7 @@ pub fn drive_free_gb(path: &Path) -> f64 {
 pub struct Gpu {
     pub name: String,
     pub driver_version: String,
+    pub pnp_id: String,
 }
 
 fn device_string(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<String> {
@@ -79,7 +80,9 @@ pub fn gpus() -> Vec<Gpu> {
             }
             if let Some(name) = device_string(set, &info, &DEVPKEY_Device_DriverDesc) {
                 let driver_version = device_string(set, &info, &DEVPKEY_Device_DriverVersion).unwrap_or_default();
-                out.push(Gpu { name, driver_version });
+                let mut id = [0u16; 512];
+                let pnp_id = if SetupDiGetDeviceInstanceIdW(set, &info, id.as_mut_ptr(), id.len() as u32, std::ptr::null_mut()) != 0 { text(&id) } else { String::new() };
+                out.push(Gpu { name, driver_version, pnp_id });
             }
         }
         SetupDiDestroyDeviceInfoList(set);

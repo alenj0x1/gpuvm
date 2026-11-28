@@ -2,8 +2,11 @@
 
 pub mod acl;
 pub mod broker;
+pub mod dism;
+pub mod download;
 pub mod guest;
 pub mod json;
+pub mod lowprio;
 pub mod paths;
 pub mod power;
 pub mod procs;

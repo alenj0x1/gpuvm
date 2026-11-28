@@ -1,5 +1,6 @@
 // Module commands ported to Rust, by their exact cmdlet name. A command not listed here still runs in bridge.ps1.
 
+mod create;
 mod hostcheck;
 mod housekeeping;
 mod info;
@@ -45,6 +46,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Install-GpuVMApp", inside::install_app),
     ("Invoke-GpuVMPower", power::invoke),
     ("Move-GpuVMHyperVMachine", machines::move_hyperv),
+    ("New-GpuVM", create::create),
     ("New-GpuVMRestorePoint", points::create),
     ("New-GpuVMSharedDisk", shared::create),
     ("New-GpuVMTemplate", template_make::create),
