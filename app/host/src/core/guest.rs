@@ -73,7 +73,10 @@ pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result
     let timeout = timeout_sec.clamp(1, 585);
     let id = crate::wire::hex(&crate::wire::random::<16>());
     let input = serde_json::to_vec(&json!({ "script": script, "args": args })).map_err(|e| e.to_string())?;
-    broker::agent_blob(name, "sys.write", json!({ "path": format!(r"{DIR}\{id}.in.json") }), Some(&input), 60)?;
+    // In pieces of 8 MiB (the agent takes 16 MiB per call), each written at its place.
+    for (i, piece) in input.chunks(8 << 20).enumerate() {
+        broker::agent_blob(name, "sys.write", json!({ "path": format!(r"{DIR}\{id}.in.json"), "offset": i << 23 }), Some(piece), 120)?;
+    }
     let run = broker::agent(name, "sys.exec", json!({
         "file": r"WindowsPowerShell\v1.0\powershell.exe",
         "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded(&RUNNER.replace("@ID@", &id))],
@@ -142,6 +145,7 @@ mod tests {
         assert_eq!(run(&vm, "throw 'boom'", &[], 60).unwrap_err(), "boom");
         let big = run(&vm, "'x' * 1MB", &[], 60).unwrap();
         assert_eq!(big[0].as_str().unwrap().len(), 1 << 20);
+        assert_eq!(run(&vm, "param($s) $s.Length", &[json!("y".repeat(20 << 20))], 120).unwrap(), [json!(20 << 20)]);
         assert!(run(&vm, "Start-Sleep 5", &[], 2).unwrap_err().contains("didn't finish in 2 s"));
     }
 

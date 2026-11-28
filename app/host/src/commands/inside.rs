@@ -22,6 +22,9 @@ const SHARED_DISK_CLOSE: &str = include_str!("../../../../guest/run/shared-disk-
 const BOOT_TIME: &str = include_str!("../../../../guest/run/boot-time.ps1");
 const AGENT_REMOVAL: &str = include_str!("../../../../guest/run/agent-removal.ps1");
 const AGENT_INSTALLER: &str = include_str!("../../../../guest/agent/install.ps1");
+const FOLDERS: &str = include_str!("../../../../guest/run/folders.ps1");
+const EXPLORER_SELECTION: &str = include_str!("../../../../guest/run/explorer-selection.ps1");
+const CLIPBOARD: &str = include_str!("../../../../guest/run/clipboard.ps1");
 const ADMIN_PROMPT_DIR: &str = r"C:\Program Files\GpuVM\AdminPrompt";
 // Invoke-Guest's own limit: the longest a guest script may run.
 const GUEST_TIMEOUT: u64 = 585;
@@ -617,6 +620,91 @@ pub fn close_shared_disk(vm: &str, disk: &str) -> Result<bool, String> {
     })
 }
 
+// Split-Path -Leaf of a full path.
+fn leaf(path: &str) -> String {
+    let last = path.trim_end_matches('\\').rsplit('\\').next().unwrap_or_default();
+    if last.ends_with(':') { String::new() } else { last.to_string() }
+}
+
+fn plain_guest_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return false;
+    }
+    !p.split('\\').skip(1).any(|part| part == "." || part == "..")
+}
+
+pub fn explorer_selection(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name"])?;
+    let name = name_arg(args, "Name")?;
+    let root = paths::default_root()?;
+    let saved = load_state(&root, name)?;
+    if !js::truthy(&saved["guest"]) {
+        return Err(format!("Save the Windows password of '{name}' to send from it."));
+    }
+    if power_state(&load_vm(&root, name)?) != "Running" {
+        return Err(format!("The VM '{name}' is off."));
+    }
+    let raw = guest::run(name, EXPLORER_SELECTION, &[json!(FOLDERS)], GUEST_TIMEOUT)?.pop().unwrap_or(Value::Null);
+    match guest::text(&raw["state"], 200).to_lowercase().as_str() {
+        "nosession" => return Err(format!("Nobody is signed in on the screen of '{name}'.")),
+        "ok" => {}
+        _ => return Err(format!("'{name}' didn't answer in time; try again.")),
+    }
+    let found: Vec<String> = list_of(&raw["paths"]).iter().take(1000).map(|p| guest::text(p, 1024)).filter(|p| plain_guest_path(p)).collect();
+    let names: Vec<String> = found.iter().map(|p| leaf(p)).collect();
+    Ok(vec![json!({ "name": name, "paths": found, "names": names })])
+}
+
+pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Text", "Image", "Files", "Folder"])?;
+    // Files go through Send-GpuVMFile, and text not given is read from this PC's clipboard: both still in the module.
+    if args.contains_key("Files") || args.contains_key("Folder") || args.contains_key("Text") == args.contains_key("Image") {
+        return Err(PASS.into());
+    }
+    let name = name_arg(args, "Name")?;
+    let (kind, payload, characters) = if let Some(text) = args.get("Text") {
+        let text = ps_string(text);
+        let length = text.encode_utf16().count();
+        if length == 0 {
+            return Err("There's no copied text on this PC.".into());
+        }
+        if length > 1 << 20 {
+            return Err("The copied text is too long (more than a million characters).".into());
+        }
+        ("text", text.into_bytes(), Some(length))
+    } else {
+        let image = ps_string(&args["Image"]);
+        if image.encode_utf16().count() > 40 << 20 {
+            return Err("The copied image is too large (over 30 MB).".into());
+        }
+        let bytes = crate::wire::unbase64(&image).ok_or("The copied image isn't valid.")?;
+        if !bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+            return Err("The copied image isn't valid.".into());
+        }
+        ("image", bytes, None)
+    };
+    let root = paths::default_root()?;
+    let saved = load_state(&root, name)?;
+    if !js::truthy(&saved["guest"]) {
+        return Err("Save the VM's Windows password to paste into it.".into());
+    }
+    if power_state(&load_vm(&root, name)?) != "Running" {
+        return Err(format!("The VM '{name}' is off."));
+    }
+    let out = guest::run(name, CLIPBOARD, &[json!(kind), json!(crate::wire::base64(&payload)), json!(""), json!([]), json!(FOLDERS)], GUEST_TIMEOUT)?;
+    match ps_string(out.first().unwrap_or(&Value::Null)).to_lowercase().as_str() {
+        "ok" => ctx.progress("Ready in the VM: paste it with Ctrl+V"),
+        "nosession" => return Err("No one is signed in on the VM's screen.".into()),
+        _ => return Err("The VM didn't answer in time; try again.".into()),
+    }
+    let mut result = json!({ "name": name, "kind": kind });
+    if let Some(n) = characters {
+        result["characters"] = json!(n);
+    }
+    Ok(vec![result])
+}
+
 pub fn transfer_id_ok(id: &str) -> bool {
     (8..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b.to_ascii_lowercase()))
 }
@@ -642,6 +730,14 @@ pub fn stop_transfer(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn guest_paths_are_plain_and_named_by_their_leaf() {
+        assert!(super::plain_guest_path(r"C:\Users\me\a.txt") && super::plain_guest_path(r"d:\x"));
+        assert!(!super::plain_guest_path(r"\\server\share") && !super::plain_guest_path(r"C:\a\..\b") && !super::plain_guest_path(r"C:\a\."));
+        assert_eq!(super::leaf(r"C:\Users\me\a.txt"), "a.txt");
+        assert_eq!(super::leaf(r"C:\"), "");
+    }
+
     #[test]
     fn transfer_ids_match_the_module_pattern() {
         assert!(transfer_id_ok("abcdef12") && transfer_id_ok("ABCDEF12") && transfer_id_ok(&"a".repeat(32)));
