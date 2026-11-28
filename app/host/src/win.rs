@@ -192,6 +192,18 @@ pub fn spawn_unelevated(exe: &Path, args: &[String]) -> Result<Handle, String> {
     }
 }
 
+/// The profile folder of the person the viewer runs as (their shell's user).
+pub fn shell_profile_dir() -> Result<PathBuf, String> {
+    let token = shell_token()?;
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW(token.0, buf.as_mut_ptr(), &mut len) } == 0 {
+        return Err(last_error("GetUserProfileDirectoryW"));
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(String::from_utf16_lossy(&buf[..end])))
+}
+
 /// The process's exit code once it ended, or None while it runs.
 pub fn exit_code(process: &Handle) -> Option<u32> {
     let mut code = 0u32;

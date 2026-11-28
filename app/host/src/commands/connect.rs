@@ -172,10 +172,39 @@ fn random_pin() -> String {
     format!("{:04}", u32::from_le_bytes(r) % 10000)
 }
 
-fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, ctx: &mut Ctx) -> Result<(), String> {
+// The viewer keeps its hosts by Sunshine's id; a host it holds a pinned certificate for is paired.
+fn viewer_paired(host_id: &str) -> bool {
+    let Ok(profile) = crate::win::shell_profile_dir() else { return false };
+    let ini = profile.join(r"AppData\LocalLow\GpuVM\Viewer\GpuVM\Viewer.ini");
+    std::fs::read(ini).is_ok_and(|b| ini_has_paired_host(&String::from_utf8_lossy(&b), host_id))
+}
+
+fn ini_has_paired_host(ini: &str, host_id: &str) -> bool {
+    let mut in_hosts = false;
+    let mut index_of_host = None;
+    let mut pinned = std::collections::HashSet::new();
+    for line in ini.lines() {
+        if line.starts_with('[') {
+            in_hosts = line == "[hosts]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_hosts) else { continue };
+        let Some((index, field)) = key.split_once('\\') else { continue };
+        match field {
+            "uuid" if value.eq_ignore_ascii_case(host_id) => index_of_host = Some(index.to_string()),
+            "srvcert" if value.len() > "@ByteArray()".len() => {
+                pinned.insert(index.to_string());
+            }
+            _ => {}
+        }
+    }
+    index_of_host.is_some_and(|i| pinned.contains(&i))
+}
+
+fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(), String> {
     let pin = random_pin();
     ctx.progress(&format!("Pairing with Sunshine at {}", api.address));
-    let args = ["pair".to_string(), api.address.clone(), "--pin".into(), pin.clone(), "--gpuvm-quiet".into()];
+    let args = ["pair".to_string(), api.address.clone(), "--pin".into(), pin.clone(), "--gpuvm-quiet".into(), "--gpuvm-host-id".into(), host_id.to_string()];
     // The viewer talks to a server the machine controls: it never runs elevated.
     let process = crate::win::spawn_unelevated(viewer, &args)?;
     let paired = (|| {
@@ -198,6 +227,9 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, ctx: &m
                 }
                 None => std::thread::sleep(Duration::from_secs(1)),
             }
+        }
+        if !submitted && crate::win::exit_code(&process) == Some(0) && client_paired(api, client)? {
+            return Ok(());
         }
         if !submitted {
             return Err("The viewer didn't ask to pair in time.".into());
@@ -228,12 +260,12 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, ctx: &m
 
 // Register-MoonlightPairing: Sunshine refuses the PIN when the request it answers isn't this attempt's (one left
 // pending a moment earlier): the pairing starts over once, with a new viewer process and a new PIN.
-pub fn pair(api: &Api, viewer: &Path, client: &str, host_address: &str, ctx: &mut Ctx) -> Result<(), String> {
-    match pair_once(api, viewer, client, host_address, ctx) {
+pub fn pair(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(), String> {
+    match pair_once(api, viewer, client, host_address, host_id, ctx) {
         Err(e) if e.contains("rejected the pairing PIN") => {
             ctx.warning("Sunshine refused the pairing; trying once more.");
             std::thread::sleep(Duration::from_secs(2));
-            pair_once(api, viewer, client, host_address, ctx)
+            pair_once(api, viewer, client, host_address, host_id, ctx)
         }
         other => other,
     }
@@ -323,8 +355,20 @@ fn guestops_text(s: &str) -> String {
     crate::core::guest::text(&json!(s), 100)
 }
 
+// Sunshine answers its id on the stream port a moment after its web API (and again after a restart).
+fn machine_host_id(address: &str) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match sunshine::host_id(address) {
+            Ok(id) => return Ok(id),
+            Err(e) if Instant::now() > deadline => return Err(format!("Couldn't read the id of Sunshine at {address}: {e}")),
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
 // Get-MoonlightStreamArguments: what the viewer streams with. The app name is quoted, so it can't hold quotes.
-pub fn stream_arguments(address: &str, client: &Map<String, Value>) -> Result<Vec<String>, String> {
+pub fn stream_arguments(address: &str, host_id: &str, client: &Map<String, Value>) -> Result<Vec<String>, String> {
     let app = client.get("app").map(ps_string).unwrap_or_default();
     let app_ok = (1..=60).contains(&app.chars().count()) && app.chars().all(|c| c.is_alphanumeric() || c == '_' || " .-".contains(c));
     if !app_ok {
@@ -362,6 +406,9 @@ pub fn stream_arguments(address: &str, client: &Map<String, Value>) -> Result<Ve
     let keys = if client.contains_key("captureSystemKeys") { ps_string(&get("captureSystemKeys")) } else { "fullscreen".into() };
     if ["never", "fullscreen", "always"].iter().any(|k| k.eq_ignore_ascii_case(&keys)) {
         a.extend(["--capture-system-keys".into(), keys]);
+    }
+    if !host_id.is_empty() {
+        a.extend(["--gpuvm-host-id".into(), host_id.to_string()]);
     }
     Ok(a)
 }
@@ -551,6 +598,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let mut client = Map::new();
     let mut target: Option<Value> = None;
     let mut address = String::new();
+    let mut host_id = String::new();
     let streaming_cfg = saved["config"]["streaming"].clone();
     let audio = guestops::audio_wanted(&streaming_cfg);
     let worked = (|| -> Result<(), String> {
@@ -692,9 +740,10 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             set_virtual_display(&api, only, guest.then_some(name), ctx)?;
         }
 
+        host_id = machine_host_id(&address)?;
         let client_name = client_name();
-        if r.pair || !client_paired(&api, &client_name)? {
-            pair(&api, &viewer, &client_name, &ep.host_address, ctx)?;
+        if r.pair || !client_paired(&api, &client_name)? || !viewer_paired(&host_id) {
+            pair(&api, &viewer, &client_name, &ep.host_address, &host_id, ctx)?;
             save_with(&root, name, |s| {
                 s["streaming"]["pairedClient"] = json!(client_name);
                 s["streaming"]["pairedAt"] = json!(now());
@@ -751,7 +800,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         ctx.warning("The VM's audio will be ready in a few seconds or the next time you open it.");
     }
     ctx.progress("Connecting the picture");
-    Ok(vec![json!({ "viewerLaunch": { "arguments": stream_arguments(&address, &client)?, "monitor": target } })])
+    Ok(vec![json!({ "viewerLaunch": { "arguments": stream_arguments(&address, &host_id, &client)?, "monitor": target } })])
 }
 
 // Restart-VM -Wait -For Heartbeat: the agent answers again.
@@ -803,12 +852,21 @@ mod tests {
     #[test]
     fn stream_arguments_follow_the_module() {
         let client = json!({ "app": "Desktop", "resolution": "1920x1080", "fps": 60, "bitrateKbps": 0, "codec": "auto", "vsync": false, "framePacing": false, "mouse": "capture", "displayMode": "fullscreen" });
-        let a = stream_arguments("172.20.0.2", client.as_object().unwrap()).unwrap();
-        assert_eq!(a, ["stream", "172.20.0.2", "\"Desktop\"", "--resolution", "1920x1080", "--fps", "60", "--no-vsync", "--no-frame-pacing", "--no-absolute-mouse", "--display-mode", "fullscreen", "--capture-system-keys", "fullscreen"]);
+        let a = stream_arguments("172.20.0.2", "AB-12", client.as_object().unwrap()).unwrap();
+        assert_eq!(a, ["stream", "172.20.0.2", "\"Desktop\"", "--resolution", "1920x1080", "--fps", "60", "--no-vsync", "--no-frame-pacing", "--no-absolute-mouse", "--display-mode", "fullscreen", "--capture-system-keys", "fullscreen", "--gpuvm-host-id", "AB-12"]);
         let b = json!({ "app": "Steam Big", "codec": "HEVC", "bitrateKbps": 40000, "vsync": true, "mouse": "absolute", "captureSystemKeys": "never" });
-        let b = stream_arguments("ip", b.as_object().unwrap()).unwrap();
+        let b = stream_arguments("ip", "", b.as_object().unwrap()).unwrap();
         assert_eq!(b, ["stream", "ip", "\"Steam Big\"", "--bitrate", "40000", "--video-codec", "HEVC", "--vsync", "--absolute-mouse", "--capture-system-keys", "never"]);
-        assert!(stream_arguments("ip", json!({ "app": "a\"b" }).as_object().unwrap()).unwrap_err().contains("Invalid Moonlight app name"));
+        assert!(stream_arguments("ip", "", json!({ "app": "a\"b" }).as_object().unwrap()).unwrap_err().contains("Invalid Moonlight app name"));
+    }
+
+    #[test]
+    fn the_viewer_is_paired_only_with_a_pinned_host_of_that_id() {
+        let ini = "[General]\nuniqueid=1\n\n[hosts]\n1\\hostname=OLD\n1\\uuid=AAAA-1\n1\\localaddress=172.29.0.2\n1\\srvcert=@ByteArray(-----BEGIN CERTIFICATE-----\\nx\\n-----END CERTIFICATE-----\\n)\n2\\hostname=NEW\n2\\uuid=BBBB-2\n2\\localaddress=172.29.0.2\n2\\srvcert=@ByteArray()\nsize=2\n";
+        assert!(ini_has_paired_host(ini, "aaaa-1"));
+        assert!(!ini_has_paired_host(ini, "BBBB-2"));
+        assert!(!ini_has_paired_host(ini, "CCCC-3"));
+        assert!(!ini_has_paired_host("[other]\n1\\uuid=AAAA-1\n1\\srvcert=@ByteArray(x)\n", "AAAA-1"));
     }
 
     #[test]

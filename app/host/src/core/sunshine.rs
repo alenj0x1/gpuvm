@@ -7,6 +7,7 @@ use windows_sys::Win32::Networking::WinHttp::*;
 use crate::win::wide;
 
 pub const WEB_PORT: u16 = 47990;
+const STREAM_PORT: u16 = 47989;
 
 pub struct Api {
     pub address: String,
@@ -31,64 +32,84 @@ fn os_error(what: &str) -> String {
     reason
 }
 
+fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, headers: &str, payload: Option<&[u8]>) -> Result<String, String> {
+    unsafe {
+        let session = WinHttpOpen(wide("GpuVM").as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null(), std::ptr::null(), 0);
+        if session.is_null() {
+            return Err(os_error("WinHttpOpen"));
+        }
+        let session = Net(session);
+        WinHttpSetTimeouts(session.0, 15000, 15000, 15000, 15000);
+        let connect = WinHttpConnect(session.0, wide(address).as_ptr(), port, 0);
+        if connect.is_null() {
+            return Err(os_error("connect"));
+        }
+        let connect = Net(connect);
+        let request = WinHttpOpenRequest(connect.0, wide(method).as_ptr(), wide(path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { 0 });
+        if request.is_null() {
+            return Err(os_error("request"));
+        }
+        let request = Net(request);
+        if secure {
+            let mut flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+            WinHttpSetOption(request.0, WINHTTP_OPTION_SECURITY_FLAGS, (&mut flags as *mut u32).cast(), 4);
+        }
+        let mut feature = WINHTTP_DISABLE_REDIRECTS;
+        WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&mut feature as *mut u32).cast(), 4);
+        let h = wide(headers);
+        let (data, len) = match payload {
+            Some(p) => (p.as_ptr() as *const core::ffi::c_void, p.len() as u32),
+            None => (std::ptr::null(), 0),
+        };
+        if WinHttpSendRequest(request.0, h.as_ptr(), (h.len() - 1) as u32, data, len, len, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
+            return Err(os_error("request"));
+        }
+        let mut status = 0u32;
+        let mut size = 4u32;
+        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut status as *mut u32).cast(), &mut size, std::ptr::null_mut());
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let mut got = 0u32;
+            if WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got) == 0 {
+                return Err(os_error("read"));
+            }
+            if got == 0 || out.len() > 64 << 20 {
+                break;
+            }
+            out.extend_from_slice(&buf[..got as usize]);
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("Response status code does not indicate success: {status} ({}).", reason(status)));
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+}
+
+/// The id the machine's Sunshine streams under (serverinfo's uniqueid): the viewer pairs with and opens that host,
+/// whatever other machine once had this address.
+pub fn host_id(address: &str) -> Result<String, String> {
+    let info = send(address, STREAM_PORT, false, "GET", "/serverinfo", "", None)?;
+    server_unique_id(&info).ok_or_else(|| format!("Sunshine at {address} didn't say its id."))
+}
+
+fn server_unique_id(info: &str) -> Option<String> {
+    let start = info.find("<uniqueid>")? + "<uniqueid>".len();
+    let id = &info[start..start + info[start..].find("</uniqueid>")?];
+    let shape = (1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+    shape.then(|| id.to_string())
+}
+
 impl Api {
     /// The answer's text, or an error like Invoke-RestMethod's for a failed status.
     pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<String, String> {
-        unsafe {
-            let session = WinHttpOpen(wide("GpuVM").as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null(), std::ptr::null(), 0);
-            if session.is_null() {
-                return Err(os_error("WinHttpOpen"));
-            }
-            let session = Net(session);
-            WinHttpSetTimeouts(session.0, 15000, 15000, 15000, 15000);
-            let connect = WinHttpConnect(session.0, wide(&self.address).as_ptr(), WEB_PORT, 0);
-            if connect.is_null() {
-                return Err(os_error("connect"));
-            }
-            let connect = Net(connect);
-            let request = WinHttpOpenRequest(connect.0, wide(method).as_ptr(), wide(path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
-            if request.is_null() {
-                return Err(os_error("request"));
-            }
-            let request = Net(request);
-            let mut flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-            WinHttpSetOption(request.0, WINHTTP_OPTION_SECURITY_FLAGS, (&mut flags as *mut u32).cast(), 4);
-            let mut feature = WINHTTP_DISABLE_REDIRECTS;
-            WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&mut feature as *mut u32).cast(), 4);
-            let token = crate::wire::base64(format!("{}:{}", self.user, self.password).as_bytes());
-            let mut headers = format!("Authorization: Basic {token}\r\n");
-            let payload = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
-            if payload.is_some() {
-                headers.push_str("Content-Type: application/json\r\n");
-            }
-            let h = wide(&headers);
-            let (data, len) = match &payload {
-                Some(p) => (p.as_ptr() as *const core::ffi::c_void, p.len() as u32),
-                None => (std::ptr::null(), 0),
-            };
-            if WinHttpSendRequest(request.0, h.as_ptr(), (h.len() - 1) as u32, data, len, len, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
-                return Err(os_error("request"));
-            }
-            let mut status = 0u32;
-            let mut size = 4u32;
-            WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut status as *mut u32).cast(), &mut size, std::ptr::null_mut());
-            let mut out = Vec::new();
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let mut got = 0u32;
-                if WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got) == 0 {
-                    return Err(os_error("read"));
-                }
-                if got == 0 || out.len() > 64 << 20 {
-                    break;
-                }
-                out.extend_from_slice(&buf[..got as usize]);
-            }
-            if !(200..300).contains(&status) {
-                return Err(format!("Response status code does not indicate success: {status} ({}).", reason(status)));
-            }
-            Ok(String::from_utf8_lossy(&out).into_owned())
+        let token = crate::wire::base64(format!("{}:{}", self.user, self.password).as_bytes());
+        let mut headers = format!("Authorization: Basic {token}\r\n");
+        let payload = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
+        if payload.is_some() {
+            headers.push_str("Content-Type: application/json\r\n");
         }
+        send(&self.address, WEB_PORT, true, method, path, &headers, payload.as_deref())
     }
 
     pub fn get(&self, path: &str) -> Result<String, String> {
@@ -156,5 +177,14 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0]["edid"]["manufacturer_id"], json!("MTT"));
         assert!(display_log(&["nothing"]).is_empty());
+    }
+
+    #[test]
+    fn reads_the_host_id_from_serverinfo() {
+        let info = r#"<?xml version="1.0" encoding="utf-8"?><root status_code="200"><hostname>FORK01</hostname><appversion>7.1.431.-1</appversion><uniqueid>516AFF44-EE0C-7B0F-7710-915CB530A26B</uniqueid><HttpsPort>47984</HttpsPort></root>"#;
+        assert_eq!(server_unique_id(info).as_deref(), Some("516AFF44-EE0C-7B0F-7710-915CB530A26B"));
+        assert_eq!(server_unique_id("<root><uniqueid>x y</uniqueid></root>"), None);
+        assert_eq!(server_unique_id("<root><uniqueid></uniqueid></root>"), None);
+        assert_eq!(server_unique_id("<root></root>"), None);
     }
 }
