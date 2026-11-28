@@ -70,6 +70,13 @@ fn unregister_agent(vm_id: &str, ctx: &mut Ctx) {
 
 // What the module's HCS backend does to remove a machine: off, then its folder or only its record.
 pub(super) fn remove_machine(root: &Path, name: &str, delete_disk: bool, ctx: &mut Ctx) -> Result<(), String> {
+    let mut off = |m: &mut machine::Machine| {
+        let _ = if delete_disk { machine::power_off_to_delete(m) } else { machine::power_off(m) };
+    };
+    remove_machine_with(root, name, delete_disk, ctx, &mut off, &mut unregister_agent)
+}
+
+fn remove_machine_with(root: &Path, name: &str, delete_disk: bool, ctx: &mut Ctx, off: &mut dyn FnMut(&mut machine::Machine), unregister: &mut dyn FnMut(&str, &mut Ctx)) -> Result<(), String> {
     let dir = root.join(name);
     let Ok(mut m) = machine::load(root, name) else {
         if delete_disk && paths::valid_name(name) && dir.join("disk.vhdx").exists() {
@@ -77,13 +84,14 @@ pub(super) fn remove_machine(root: &Path, name: &str, delete_disk: bool, ctx: &m
         }
         return Ok(());
     };
-    let _ = if delete_disk { machine::power_off_to_delete(&mut m) } else { machine::power_off(&mut m) };
+    off(&mut m);
     if delete_disk {
         machine::delete(&m)?;
     } else {
+        // The record goes whatever the agent's registration does: that one is swept later.
         std::fs::remove_file(dir.join("hcs-machine.json")).map_err(|e| format!("{}: {e}", dir.display()))?;
         if let Some(id) = &m.vm_id {
-            unregister_agent(id, ctx);
+            unregister(id, ctx);
         }
     }
     Ok(())
@@ -109,8 +117,11 @@ pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 }
 
 fn rename_iso_use(name: &str, new_name: &str) -> Result<(), String> {
-    let path = paths::data_root().join("isos.json");
-    let Ok(mut library) = js::read(&path) else { return Ok(()) };
+    rename_iso_use_in(&paths::data_root().join("isos.json"), name, new_name)
+}
+
+fn rename_iso_use_in(path: &Path, name: &str, new_name: &str) -> Result<(), String> {
+    let Ok(mut library) = js::read(path) else { return Ok(()) };
     let mut changed = false;
     if let Some(entries) = library["isos"].as_array_mut() {
         for entry in entries.iter_mut().filter(|e| e.is_object()) {
@@ -129,7 +140,7 @@ fn rename_iso_use(name: &str, new_name: &str) -> Result<(), String> {
             changed = true;
         }
     }
-    if changed { state::write(&path, &library) } else { Ok(()) }
+    if changed { state::write(path, &library) } else { Ok(()) }
 }
 
 fn update_agent_registration(root: &Path, name: &str) -> Result<(), String> {
@@ -416,6 +427,62 @@ mod tests {
         assert_eq!(r.unwrap(), vec![json!("used"), json!("gone")]);
         assert_eq!(*pc.shut.borrow(), vec!["on".to_string()]);
         assert!(events.contains("running out of space"));
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("gpuvm-life-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn removing_a_machine_but_keeping_its_disk_forgets_it_even_when_the_agent_registration_stays() {
+        let root = temp_root("keep");
+        let dir = root.join("m1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = machine::Machine { name: "m1".into(), dir: dir.clone(), memory_mb: 4096, cpus: 2, mac: "00-15-5D-01-02-03".into(), gpu: None, services: Vec::new(),
+            isolated: true, ip: None, endpoint: None, vm_id: Some("C4DB4891-B8BD-52A3-8E0F-C1831F1A6050".into()), system: None, disks: Vec::new(), repair_off: false };
+        m.save().unwrap();
+        std::fs::write(dir.join("disk.vhdx"), b"disk").unwrap();
+        let (mut offs, mut asked) = (0, Vec::new());
+        let id = json!(1);
+        let mut out = Vec::new();
+        let r = remove_machine_with(&root, "m1", false, &mut Ctx::new(&id, &mut out), &mut |_| offs += 1, &mut |vm, ctx| {
+            asked.push(vm.to_string());
+            ctx.warning("GpuVM's service couldn't remove the agent registration now");
+        });
+        assert!(r.is_ok());
+        assert_eq!((offs, asked), (1, vec!["C4DB4891-B8BD-52A3-8E0F-C1831F1A6050".to_string()]));
+        assert!(machine::load(&root, "m1").is_err(), "the machine is gone");
+        assert!(dir.join("disk.vhdx").exists(), "its disk stays");
+        assert!(remove_machine_with(&root, "m1", false, &mut Ctx::new(&id, &mut out), &mut |_| panic!("nothing to turn off"), &mut |_, _| panic!()).is_ok());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_renamed_machine_keeps_its_isos_and_new_names_are_checked_first() {
+        let root = temp_root("isos");
+        let list = root.join("isos.json");
+        state::write(&list, &json!({ "isos": [
+            { "path": r"D:\w10.iso", "usedBy": ["old", "other"] },
+            { "path": r"D:\w11.iso", "usedBy": ["OLD", "new"] },
+            { "path": r"D:\x.iso", "usedBy": ["other"] },
+        ] })).unwrap();
+        rename_iso_use_in(&list, "old", "new").unwrap();
+        let isos = js::read(&list).unwrap();
+        assert_eq!(isos["isos"][0]["usedBy"], json!(["new", "other"]));
+        assert_eq!(isos["isos"][1]["usedBy"], json!(["new"]), "no name twice");
+        assert_eq!(isos["isos"][2]["usedBy"], json!(["other"]));
+        assert!(rename_iso_use_in(&root.join("none.json"), "a", "b").is_ok(), "no list, nothing to do");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let id = json!(1);
+        let mut out = Vec::new();
+        let args = json!({ "Name": "old", "NewName": "a b" });
+        assert!(rename(args.as_object().unwrap(), &mut Ctx::new(&id, &mut out)).unwrap_err().contains("NewName"));
+        let args = json!({ "Name": "old", "NewName": "" });
+        assert!(rename(args.as_object().unwrap(), &mut Ctx::new(&id, &mut out)).unwrap_err().contains("empty string"));
     }
 
     #[test]

@@ -897,6 +897,33 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_machine_takes_its_folder_and_keeps_its_system_id() {
+        let root = std::env::temp_dir().join(format!("gpuvm-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(r"m1\points")).unwrap();
+        let mut m = sample(&root.join("m1"));
+        (m.vm_id, m.disks, m.endpoint) = (None, Vec::new(), None);
+        m.save().unwrap();
+        fs::write(root.join(r"m1\gpuvm.json"), b"{}").unwrap();
+
+        assert!(rename(&root, "m1", "a b").is_err(), "names are checked as when creating");
+        fs::create_dir_all(root.join("taken")).unwrap();
+        assert!(rename(&root, "m1", "taken").unwrap_err().contains("already exists"));
+        assert!(load(&root, "m1").is_ok() && root.join(r"m1\gpuvm.json").exists(), "a refused rename leaves everything");
+
+        let renamed = rename(&root, "m1", "m2").unwrap();
+        assert_eq!((renamed.name.as_str(), renamed.dir.clone()), ("m2", root.join("m2")));
+        assert!(!root.join("m1").exists() && root.join(r"m2\gpuvm.json").exists() && root.join(r"m2\points").is_dir());
+        let again = load(&root, "m2").unwrap();
+        assert_eq!(again.system_id(), "gpuvm-m1-0a1b2c3d", "the compute system id stays");
+        let cased = rename(&root, "m2", "M2").unwrap();
+        assert_eq!(cased.name, "M2");
+        assert_eq!(load(&root, "M2").unwrap().name, "M2");
+        assert!(fs::read_dir(&root).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".gpuvm-rename")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn repair_flag_is_kept_and_defaults_to_unchecked() {
         let mut m = sample(Path::new("x"));
         assert!(!Machine::from_json(Path::new("x"), &m.to_json()).unwrap().repair_off, "records made before it are checked");
