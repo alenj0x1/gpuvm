@@ -27,7 +27,8 @@ pub fn write(path: &Path, data: &Value) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let tmp = path.with_extension(format!("json.{:x}{:x}.tmp", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
-    let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())? + "\r\n";
+    // Line breaks as ConvertTo-Json writes them on Windows (inside strings they are escaped, so only layout changes).
+    let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?.replace('\n', "\r\n") + "\r\n";
     let result = (|| {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;

@@ -91,7 +91,7 @@ fn rename(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(from, to).map_err(|e| format!("{} → {}: {e}", from.display(), to.display()))
 }
 
-fn stop_for_disk(root: &Path, m: &machine::Machine, shutdown: bool, action: &str, ctx: &mut Ctx) -> Result<bool, String> {
+pub(super) fn stop_for_disk(root: &Path, m: &machine::Machine, shutdown: bool, action: &str, ctx: &mut Ctx) -> Result<bool, String> {
     match power_state(m) {
         "Off" => Ok(false),
         "Running" if shutdown => {
@@ -103,7 +103,7 @@ fn stop_for_disk(root: &Path, m: &machine::Machine, shutdown: bool, action: &str
     }
 }
 
-fn start_again(root: &Path, m: &machine::Machine, ctx: &mut Ctx) {
+pub(super) fn start_again(root: &Path, m: &machine::Machine, ctx: &mut Ctx) {
     ctx.progress("Starting");
     if let Err(e) = power::transition(m, true, ctx, |ctx| power::start_machine(root, &m.name, ctx)) {
         ctx.warning(&format!("Couldn't turn {} back on: {e}", m.name));

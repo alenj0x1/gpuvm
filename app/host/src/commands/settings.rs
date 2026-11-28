@@ -77,7 +77,7 @@ fn expand_disk(root: &Path, path: &Path, size_gb: u64, ctx: &mut Ctx) -> Result<
 }
 
 // What the HCS backend's Apply does: the record's memory, processors and GPU, then the disk's size.
-fn apply(root: &Path, name: &str, config: &Value, ctx: &mut Ctx) -> Result<(), String> {
+pub(super) fn apply(root: &Path, name: &str, config: &Value, ctx: &mut Ctx) -> Result<(), String> {
     let mut m = machine::load(root, name)?;
     if machine::running(&m).is_some() {
         return Err(format!("{name} is running; its settings change with it off"));

@@ -8,9 +8,12 @@ pub mod paths;
 pub mod power;
 pub mod procs;
 pub mod profile;
+pub mod safefile;
+pub mod secure;
 pub mod state;
 pub mod sys;
 pub mod time;
+pub mod zip;
 
 // PowerShell's [math]::Round: halves go to the even neighbour.
 pub fn round(x: f64, digits: i32) -> f64 {

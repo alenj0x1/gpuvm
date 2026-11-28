@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+miniz_oxide = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-sys = { version = "0.59", features = [
     "Wdk_Foundation",
@@ -19,9 +20,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_Devices_Display",
     "Win32_Devices_Properties",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -37,6 +40,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",

@@ -1,5 +1,6 @@
 // Module commands ported to Rust, by their exact cmdlet name. A command not listed here still runs in bridge.ps1.
 
+mod hostcheck;
 mod housekeeping;
 mod info;
 mod inside;
@@ -11,12 +12,14 @@ mod power;
 mod settings;
 mod shared;
 mod templates;
+mod transfer;
 
 use crate::worker::Native;
 
 const COMMANDS: &[(&str, Native)] = &[
     ("Connect-GpuVMSharedDisk", shared::connect),
     ("Disconnect-GpuVMSharedDisk", shared::disconnect),
+    ("Export-GpuVM", transfer::export),
     ("Get-GpuVM", lifecycle::list),
     ("Get-GpuVMAdminPrompt", machines::admin_prompts),
     ("Get-GpuVMApp", info::apps),
@@ -26,6 +29,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMExplorerSelection", inside::explorer_selection),
     ("Get-GpuVMHome", machines::home),
     ("Get-GpuVMHostInfo", machines::host_info),
+    ("Get-GpuVMImportInfo", transfer::import_info),
     ("Get-GpuVMInstalledApp", inside::installed_apps),
     ("Get-GpuVMIsoList", info::isos),
     ("Get-GpuVMMonitor", info::monitors),
@@ -35,6 +39,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMRestorePoint", points::view),
     ("Get-GpuVMSharedDisk", machines::shared_disks),
     ("Get-GpuVMTemplate", templates::list),
+    ("Import-GpuVM", transfer::import),
     ("Install-GpuVMApp", inside::install_app),
     ("Invoke-GpuVMPower", power::invoke),
     ("Move-GpuVMHyperVMachine", machines::move_hyperv),

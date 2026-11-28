@@ -44,6 +44,32 @@ pub fn default_root() -> Result<PathBuf, String> {
     Ok(PathBuf::from(root.trim_end_matches('\\')))
 }
 
+// [IO.Path]::GetFullPath as .NET on Windows does it: absolute, and 8.3 names (USERNA~1) expanded for the part that exists.
+pub fn full(p: &str) -> String {
+    let abs = std::path::absolute(p).map(|a| a.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string());
+    if !abs.contains('~') {
+        return abs;
+    }
+    let mut existing = Path::new(&abs);
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else { return abs };
+        rest.push(name.to_os_string());
+        existing = parent;
+    }
+    let mut buf = vec![0u16; 1024];
+    let wide = crate::win::wide_path(existing);
+    let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n == 0 || n >= buf.len() {
+        return abs;
+    }
+    let mut out = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    for part in rest.iter().rev() {
+        out.push(part);
+    }
+    out.to_string_lossy().into_owned()
+}
+
 pub fn valid_name(name: &str) -> bool {
     (1..=40).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
