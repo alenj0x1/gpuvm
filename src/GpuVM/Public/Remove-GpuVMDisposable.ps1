@@ -61,7 +61,8 @@ function Remove-GpuVMDisposable {
         if (-not $PSCmdlet.ShouldProcess($dir.Name, 'Delete what was left of the disposable machine')) { continue }
         Write-Step "Deleting what was left of the disposable machine '$($dir.Name)'"
         foreach ($disk in @(Get-ChildItem -LiteralPath $dir.FullName -Recurse -Filter *.vhdx -File -ErrorAction SilentlyContinue)) {
-            if ((Get-VHD -Path $disk.FullName -ErrorAction SilentlyContinue).Attached) { Dismount-VHD -Path $disk.FullName -ErrorAction SilentlyContinue }
+            $info = Get-VHD -Path $disk.FullName -ErrorAction SilentlyContinue
+            if ($info -and $info.Attached) { Dismount-VHD -Path $disk.FullName -ErrorAction SilentlyContinue }
         }
         try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop; $removed.Add($dir.Name) }
         catch { Write-Warning "Couldn't delete $($dir.FullName): $($_.Exception.Message)" }

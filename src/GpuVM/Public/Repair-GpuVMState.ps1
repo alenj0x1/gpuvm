@@ -22,7 +22,7 @@ function Repair-GpuVMState {
     $vhdPath = (Get-VMHardDiskDrive -VMName $Name | Select-Object -First 1).Path
     $vhd = Get-VHD -Path $vhdPath
     $config['vm']['disk'] = [ordered]@{ sizeGB = [int]($vhd.Size / 1GB); type = [string]$vhd.VhdType }
-    $vmDir = Split-Path (Split-Path $vhdPath -Parent) -Parent
+    $vmDir = Split-Path $vhdPath -Parent
 
     $guest = @(Invoke-WithMountedWindows -Path $vhdPath -ScriptBlock {
             param($root)
