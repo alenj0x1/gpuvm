@@ -510,10 +510,48 @@ fn elevated() -> bool {
     }
 }
 
+/// The app's id changed in 1.2 (`dev.alejandro.gpuvm` before): its WebView data (the page's saved preferences) is
+/// copied once to the new id's folder, before the WebView opens it. The old folder stays as it was.
+fn carry_old_app_data() {
+    // Elevated, a folder under the user's own profile could be a link planted to redirect the copy.
+    if elevated() {
+        return;
+    }
+    let Some(base) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else { return };
+    let (old, new) = (base.join("dev.alejandro.gpuvm"), base.join("dev.alenj0x1.gpuvm"));
+    if !old.is_dir() || new.exists() {
+        return;
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            // Links are never followed: only real folders and files are copied.
+            if kind.is_dir() {
+                copy(&entry.path(), &to.join(entry.file_name()))?;
+            } else if kind.is_file() {
+                std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+    let staging = base.join("dev.alenj0x1.gpuvm.copying");
+    let _ = std::fs::remove_dir_all(&staging);
+    match copy(&old, &staging).and_then(|_| std::fs::rename(&staging, &new)) {
+        Ok(()) => eprintln!("app data carried over from the old app id"),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            eprintln!("couldn't carry over the old app data: {e}");
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(not(debug_assertions))]
     log_to_file();
+    carry_old_app_data();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             match view_arg(&args) {

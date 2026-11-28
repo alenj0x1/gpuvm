@@ -4,6 +4,7 @@
 
 pub mod cli;
 pub mod disk;
+pub mod hive;
 pub mod machine;
 pub mod net;
 pub mod offline;

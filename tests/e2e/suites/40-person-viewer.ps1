@@ -133,7 +133,7 @@ function Get-PvCaptureDirs([switch]$Video) {
     $override = if ($Video) { $env:GPUVM_E2E_VIDEOS } else { $env:GPUVM_E2E_SHOTS }
     if ($override) { $dirs.Add($override) }
     $pattern = '"' + $(if ($Video) { 'videosDir' } else { 'shotsDir' }) + '":"((?:[^"\\]|\\.)+)"'
-    $ldb = Join-Path $env:LOCALAPPDATA 'dev.alejandro.gpuvm\EBWebView\Default\Local Storage\leveldb'
+    $ldb = Join-Path $env:LOCALAPPDATA 'dev.alenj0x1.gpuvm\EBWebView\Default\Local Storage\leveldb'
     foreach ($f in Get-ChildItem -LiteralPath $ldb -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.log', '.ldb' }) {
         try {
             $fs = [IO.FileStream]::new($f.FullName, 'Open', 'Read', 'ReadWrite, Delete'); $ms = [IO.MemoryStream]::new(); $fs.CopyTo($ms); $fs.Dispose(); $bytes = $ms.ToArray()

@@ -956,7 +956,7 @@ mod toast {
     use windows::Foundation::TypedEventHandler;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
-    const AUMID: &str = "dev.alejandro.gpuvm";
+    const AUMID: &str = "dev.alenj0x1.gpuvm";
 
     fn escape(s: &str) -> String {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")

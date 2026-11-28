@@ -40,6 +40,10 @@ enum Open {
     NewFile,
     /// An existing folder kept open so nobody can rename or replace it (no delete sharing) while it is used.
     Hold,
+    /// An existing file, opened to read it.
+    ReadFile,
+    /// An existing file, opened to delete it.
+    DeleteFile,
 }
 
 fn open_child(parent: &Handle, name: &str, how: Open, secure: bool) -> Result<Handle, String> {
@@ -65,6 +69,8 @@ fn open_child_sd(parent: &Handle, name: &str, how: Open, secure: bool, sd: *cons
         Open::Existing => (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, 0),
         Open::NewFile => (FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE, FILE_CREATE, FILE_NON_DIRECTORY_FILE),
         Open::Hold => (FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_DIRECTORY_FILE),
+        Open::ReadFile => (FILE_GENERIC_READ | SYNCHRONIZE, FILE_OPEN, FILE_NON_DIRECTORY_FILE),
+        Open::DeleteFile => (DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_OPEN, FILE_NON_DIRECTORY_FILE),
     };
     if secure {
         access |= WRITE_DAC | WRITE_OWNER | READ_CONTROL;
@@ -74,7 +80,8 @@ fn open_child_sd(parent: &Handle, name: &str, how: Open, secure: bool, sd: *cons
     let share = match how {
         Open::Existing => FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         Open::Folder | Open::Hold => FILE_SHARE_READ | FILE_SHARE_WRITE,
-        Open::WriteFile | Open::NewFile => FILE_SHARE_READ,
+        Open::WriteFile | Open::NewFile | Open::ReadFile => FILE_SHARE_READ,
+        Open::DeleteFile => 0,
     };
     let status = unsafe {
         NtCreateFile(&mut h, access, &oa, &mut io, std::ptr::null(), FILE_ATTRIBUTE_NORMAL, share, disposition,
@@ -173,6 +180,77 @@ pub fn write_file_protected(root: &Path, relative: &Path, bytes: &[u8], sddl: Op
         let _ = delete_by_handle(&file);
     }
     written
+}
+
+/// Opens the folders of `relative` under `root` (all must exist), never through a link, and returns the last one and
+/// the file's name.
+fn existing_folder(root: &Path, relative: &Path) -> Result<(Handle, String), String> {
+    let parts = plain_parts(relative)?;
+    let mut cur = open_root(root)?;
+    let (last, folders) = parts.split_last().unwrap();
+    for f in folders {
+        cur = open_child(&cur, f, Open::Hold, false)?;
+    }
+    Ok((cur, last.clone()))
+}
+
+/// Reads a file under `root` (a guest's volume) without following links; None when it doesn't exist. At most `limit`
+/// bytes: a larger file is refused.
+pub fn read_file(root: &Path, relative: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let (folder, name) = existing_folder(root, relative)?;
+    let file = match open_child(&folder, &name, Open::ReadFile, false) {
+        Ok(f) => f,
+        // STATUS_OBJECT_NAME_NOT_FOUND
+        Err(e) if e.contains("0xC0000034") => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut size = 0i64;
+    if unsafe { GetFileSizeEx(file.0, &mut size) } == 0 {
+        return Err(format!("size of {name}: {}", std::io::Error::last_os_error()));
+    }
+    if size as u64 > limit {
+        return Err(format!("{name} is larger than {limit} bytes"));
+    }
+    let mut buf = vec![0u8; size as usize];
+    let mut done = 0usize;
+    while done < buf.len() {
+        let mut got = 0u32;
+        let want = (buf.len() - done).min(1 << 24) as u32;
+        if unsafe { ReadFile(file.0, buf[done..].as_mut_ptr(), want, &mut got, std::ptr::null_mut()) } == 0 {
+            return Err(format!("read {name}: {}", std::io::Error::last_os_error()));
+        }
+        if got == 0 {
+            break;
+        }
+        done += got as usize;
+    }
+    buf.truncate(done);
+    Ok(Some(buf))
+}
+
+/// Replaces a file under `root` whole: written under a fresh name in the same folder, then renamed over it by handle,
+/// so the file is never seen half-written.
+pub fn replace_file(root: &Path, relative: &Path, bytes: &[u8]) -> Result<(), String> {
+    let (folder, name) = existing_folder(root, relative)?;
+    let temp = format!(".gpuvm-{}.tmp", crate::win::random_hex());
+    let file = open_child(&folder, &temp, Open::NewFile, false)?;
+    let done = write_all(&file, bytes, &name)
+        .and_then(|_| if unsafe { FlushFileBuffers(file.0) } == 0 { Err(format!("flush {name}: {}", std::io::Error::last_os_error())) } else { Ok(()) })
+        .and_then(|_| rename_by_handle(&file, &folder, &name));
+    if done.is_err() {
+        let _ = delete_by_handle(&file);
+    }
+    done
+}
+
+/// Deletes a file under `root` if it is there, never through a link.
+pub fn delete_file(root: &Path, relative: &Path) -> Result<(), String> {
+    let (folder, name) = existing_folder(root, relative)?;
+    match open_child(&folder, &name, Open::DeleteFile, false) {
+        Ok(f) => delete_by_handle(&f).map_err(|e| format!("delete {name}: {e}")),
+        Err(e) if e.contains("0xC0000034") => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 struct Sddl(*mut core::ffi::c_void);
@@ -336,6 +414,34 @@ mod tests {
         drop(held);
         write_file_protected(&root, Path::new(r"Agent\secret"), &[9u8; 32], Some("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")).unwrap();
         assert_eq!(fs::read(root.join(r"Agent\secret")).unwrap(), [9u8; 32], "replaced once nobody holds it");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_replaces_and_deletes_without_following_links() {
+        let root = std::env::temp_dir().join(format!("gpuvm-safe-rw-{}", std::process::id()));
+        let outside = root.join("outside");
+        let vol = root.join("vol");
+        fs::create_dir_all(vol.join(r"Windows\config")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(vol.join(r"Windows\config\SYSTEM"), b"old").unwrap();
+        fs::write(vol.join(r"Windows\config\SYSTEM.LOG1"), b"log").unwrap();
+        fs::write(outside.join("SYSTEM"), b"host").unwrap();
+        let rel = Path::new(r"Windows\config\SYSTEM");
+        assert_eq!(read_file(&vol, rel, 100).unwrap().unwrap(), b"old");
+        assert!(read_file(&vol, Path::new(r"Windows\config\nothing"), 100).unwrap().is_none());
+        assert!(read_file(&vol, rel, 2).is_err(), "larger than the limit");
+        replace_file(&vol, rel, b"new").unwrap();
+        assert_eq!(fs::read(vol.join(rel)).unwrap(), b"new");
+        delete_file(&vol, Path::new(r"Windows\config\SYSTEM.LOG1")).unwrap();
+        assert!(!vol.join(r"Windows\config\SYSTEM.LOG1").exists());
+        delete_file(&vol, Path::new(r"Windows\config\SYSTEM.LOG2")).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(vol.join("Linked")).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made, "the test could not create a junction");
+        assert!(read_file(&vol, Path::new(r"Linked\SYSTEM"), 100).is_err());
+        assert!(replace_file(&vol, Path::new(r"Linked\SYSTEM"), b"x").is_err());
+        assert!(delete_file(&vol, Path::new(r"Linked\SYSTEM")).is_err());
+        assert_eq!(fs::read(outside.join("SYSTEM")).unwrap(), b"host");
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -37,7 +37,7 @@ check takes `spec`, `vm`, `query` and `skipDrags` now, so it checks the agent wi
 
 - Take-control latency in the real viewer: input over the picture → `agent take-control <vm> paused in N ms` (agent.rs
   logs it to stderr) and → `Get-GpuVMAgent` shows `control`. Target: under 150 ms to the broker's answer.
-- The Windows notification with the installed app's id (`dev.alejandro.gpuvm`): shown, and its button opens Agents.
+- The Windows notification with the installed app's id (`dev.alenj0x1.gpuvm`): shown, and its button opens Agents.
 
 ## Status notch (2026-11-18, second pass)
 
