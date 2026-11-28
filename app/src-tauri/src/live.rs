@@ -113,7 +113,7 @@ fn follow(app: AppHandle) {
 
 fn on_event(app: &AppHandle, event: &Value) {
     let Some(vm) = event["machine"].as_str().map(str::to_string) else { return };
-    if !crate::dock::wants(&vm) || crate::agent::person_has(&vm) {
+    if !crate::viewer::picture_on_screen(&vm) || crate::agent::person_has(&vm) {
         return;
     }
     let step = event["step"].as_u64().unwrap_or(0);
@@ -161,7 +161,7 @@ fn notch(app: &AppHandle, vm: &str) {
 fn overlay_send(app: &AppHandle, vm: &str, event: &Value) {
     let current = lock(&OVER).as_ref().map(|o| o.vm.clone());
     if let Some(other) = current.as_deref().filter(|o| *o != vm) {
-        if crate::dock::wants(other) && lock(&LIVE).as_ref().is_some_and(|m| m.contains_key(other)) {
+        if crate::viewer::picture_on_screen(other) && lock(&LIVE).as_ref().is_some_and(|m| m.contains_key(other)) {
             return;
         }
     }
@@ -232,13 +232,13 @@ fn tidy(app: &AppHandle) {
         (vm.clone(), think, idle && l.last.elapsed() > GONE)
     }).collect()).unwrap_or_default();
     for (vm, think, gone) in vms {
-        if gone || !crate::dock::wants(&vm) || crate::agent::person_has(&vm) {
+        if gone || !crate::viewer::picture_on_screen(&vm) || crate::agent::person_has(&vm) {
             clear(app, &vm);
         } else if think {
             notch(app, &vm);
         }
     }
-    let orphan = lock(&OVER).as_ref().map(|o| o.vm.clone()).filter(|vm| !crate::dock::wants(vm));
+    let orphan = lock(&OVER).as_ref().map(|o| o.vm.clone()).filter(|vm| !crate::viewer::picture_on_screen(vm));
     if let Some(vm) = orphan {
         close_overlay(app, &vm);
     }

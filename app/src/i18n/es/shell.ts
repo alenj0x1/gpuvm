@@ -55,8 +55,6 @@ export default {
   "Administrator prompts after quitting": "Avisos de administrador después de salir",
   "GpuVM stays next to the clock, with no windows, while any machine is still on, and shows you when one asks for administrator permission.": "GpuVM se queda junto al reloj, sin ventanas, mientras alguna máquina siga encendida y te muestra cuando pida permiso de administrador.",
   "Show them": "Mostrarlos",
-  "Allowing": "Permitiendo",
-  "Denying": "Rechazando",
   "Don't show them": "No mostrarlos",
   "Deny": "Rechazar",
   "Allow": "Permitir",

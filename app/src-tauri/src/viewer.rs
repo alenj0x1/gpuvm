@@ -530,7 +530,6 @@ fn open_blocking(app: AppHandle, vm: String, exe: PathBuf, arguments: Vec<String
             }
             let _ = app.emit("viewer", json!({ "vm": vm, "msg": msg }));
             crate::overlay::on_viewer(&app, &vm, &msg);
-            crate::dock::on_viewer(&app, &vm, &msg);
             crate::agent::on_viewer(&app, &vm, &msg);
             crate::status::on_viewer(&app, &vm, &msg);
             crate::live::on_viewer(&app, &vm, &msg);
@@ -605,7 +604,6 @@ fn open_blocking(app: AppHandle, vm: String, exe: PathBuf, arguments: Vec<String
         }
         let _ = app.emit("viewer", json!({ "vm": vm, "msg": closed }));
         crate::overlay::on_viewer(&app, &vm, &closed);
-        crate::dock::on_viewer(&app, &vm, &closed);
     });
     Ok(pid)
 }
@@ -968,6 +966,11 @@ pub fn open_background(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), 
 
 pub fn viewer_visible(vm: &str) -> bool {
     viewers().as_ref().and_then(|v| v.get(vm)).is_some_and(|v| v.visible.load(Ordering::Relaxed))
+}
+
+/// The machine's picture is on screen in a window of its own: what shows in the machine is seen and answered there.
+pub fn picture_on_screen(vm: &str) -> bool {
+    viewer_visible(vm) && viewer_hwnd(vm).is_some()
 }
 
 #[tauri::command]

@@ -113,7 +113,7 @@ fn now_ms() -> u64 {
 fn current() -> Option<(String, Vec<Value>, String)> {
     with(|s| {
         s.items.iter().filter(|(_, l)| !l.is_empty())
-            .find(|(vm, _)| crate::dock::wants(vm))
+            .find(|(vm, _)| crate::viewer::picture_on_screen(vm))
             .map(|(vm, l)| (vm.clone(), l.clone(), s.placement.clone()))
     })
 }
@@ -199,7 +199,7 @@ fn place_now(app: &AppHandle, window: &tauri::WebviewWindow, vm: &str, slide: bo
     }
     let (nw, nh) = (((lw * scale) as i32).min(w), (lh * scale) as i32);
     let ((fx, fy), (dfx, dfy)) = with(|s| (s.pos, s.dock_pos));
-    let docked = crate::dock::current_vm().as_deref() == Some(vm) || crate::agent::docked_vm().as_deref() == Some(vm);
+    let docked = crate::agent::docked_vm().as_deref() == Some(vm);
     let at = |fx: f64, fy: f64, bw: i32, bh: i32| -> (i32, i32) { (x + ((w - bw).max(0) as f64 * fx).round() as i32, y + ((h - bh).max(0) as f64 * fy).round() as i32) };
     let (px, mut py) = at(fx, fy, nw, nh);
     let px = crate::overlay::clear_of_panel(app, vm, x, w, px, nw);

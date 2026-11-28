@@ -5,7 +5,7 @@ import { humanError } from "./ui";
 import { t, translateModule } from "./i18n";
 import type { AdminPrompt } from "./types";
 
-/** Shown over the viewer because WGC can't capture the guest's administrator prompt. */
+/** For a machine whose picture isn't on screen: one that is shows its administrator prompt in the picture. */
 export function PromptCard() {
   const [prompts, setPrompts] = useState<AdminPrompt[]>([]);
   const [busy, setBusy] = useState<"Allow" | "Deny" | null>(null);

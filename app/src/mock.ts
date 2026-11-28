@@ -62,7 +62,7 @@ for (let i = vms.length; i < Number(params.get("vms") ?? 0); i++) {
     gpuPercent: on ? 10 + (i * 11) % 70 : 0, memoryAssignedGB: on ? 6 : 0, memoryDemandGB: on ? 3.5 : 0, uptimeSeconds: on ? 600 : 0, driverInSync: true, fits: true, missingGB: 0 });
 }
 
-let samplePrompt = params.has("prompt") || params.has("prompt-dock");
+let samplePrompt = params.has("prompt");
 export const showSamplePrompt = () => { samplePrompt = true; };
 export const adminPrompts = async () =>
   samplePrompt ? [{ name: "win10", id: 4242, app: "Windows Command Processor", publisher: params.get("prompt") === "unknown" ? "Desconocido" : "Microsoft Windows" }] : [];

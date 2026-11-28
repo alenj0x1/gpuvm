@@ -1,7 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { PromptCard } from "./PromptCard";
-import { PromptDock } from "./PromptDock";
 import { ViewerPanel } from "./ViewerPanel";
 import { DropZone } from "./DropZone";
 import { AgentDock } from "./AgentDock";
@@ -32,10 +31,6 @@ const isViewerPanel = "__TAURI_INTERNALS__" in window
   ? (window as unknown as { __TAURI_INTERNALS__: { metadata: { currentWindow: { label: string } } } }).__TAURI_INTERNALS__.metadata.currentWindow.label === "viewer-panel"
   : new URLSearchParams(location.search).has("viewer-panel");
 if (isViewerPanel) document.documentElement.classList.add("viewer-panel-window");
-const isPromptDock = "__TAURI_INTERNALS__" in window
-  ? (window as unknown as { __TAURI_INTERNALS__: { metadata: { currentWindow: { label: string } } } }).__TAURI_INTERNALS__.metadata.currentWindow.label === "prompt-dock"
-  : new URLSearchParams(location.search).has("prompt-dock");
-if (isPromptDock) document.documentElement.classList.add("prompt-dock-window");
 const isDropZone = "__TAURI_INTERNALS__" in window
   ? (window as unknown as { __TAURI_INTERNALS__: { metadata: { currentWindow: { label: string } } } }).__TAURI_INTERNALS__.metadata.currentWindow.label === "viewer-drop"
   : new URLSearchParams(location.search).has("viewer-drop");
@@ -50,7 +45,7 @@ if (isStatusNotch) document.documentElement.classList.add("status-notch-window")
 // Re-render, not remount: a remount reset panel sizes and left scenes gray until their data came back.
 function Root() {
   resolveLang(usePrefs().lang);
-  return isLive ? <LiveOverlay /> : isAgentDock ? <AgentDock /> : isStatusNotch ? <StatusNotch /> : isPromptDock ? <PromptDock /> : isPrompt ? <PromptCard /> : isViewerPanel ? <ViewerPanel /> : isDropZone ? <DropZone /> : <App />;
+  return isLive ? <LiveOverlay /> : isAgentDock ? <AgentDock /> : isStatusNotch ? <StatusNotch /> : isPrompt ? <PromptCard /> : isViewerPanel ? <ViewerPanel /> : isDropZone ? <DropZone /> : <App />;
 }
 window.addEventListener("error", (e) => logError(`${e.message} (${e.filename}:${e.lineno})`));
 window.addEventListener("unhandledrejection", (e) => logError(`Unhandled: ${String(e.reason)}`));

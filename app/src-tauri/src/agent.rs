@@ -224,7 +224,7 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
 
     let docked = waiting.iter().find(|r| {
         let vm = r["machine"].as_str().unwrap_or("");
-        crate::dock::wants(vm) && crate::dock::current_vm().as_deref() != Some(vm)
+        crate::viewer::picture_on_screen(vm)
     }).cloned();
     match docked {
         Some(r) => show_dock(app, r),

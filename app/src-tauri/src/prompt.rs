@@ -66,15 +66,11 @@ pub fn start(app: AppHandle) {
                 let answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
                 prompts.as_array().into_iter().flatten().filter(|p| !answered.contains(&key(p))).cloned().collect()
             };
-            let docked = prompts.iter().find(|p| crate::dock::wants(p["name"].as_str().unwrap_or(""))).cloned();
-            let cards: Vec<Value> = prompts.into_iter().filter(|p| docked.as_ref() != Some(p)).collect();
-            let text = format!("{}|{}", Value::Array(cards.clone()), docked.clone().unwrap_or(Value::Null));
+            // A prompt in a machine whose picture is on screen is answered in the picture.
+            let cards: Vec<Value> = prompts.into_iter().filter(|p| !crate::viewer::picture_on_screen(p["name"].as_str().unwrap_or(""))).collect();
+            let text = Value::Array(cards.clone()).to_string();
             if text != last {
                 last = text;
-                match docked {
-                    Some(p) => crate::dock::show(&app, p),
-                    None => crate::dock::hide(&app),
-                }
                 show(&app, Value::Array(cards));
             }
             tokio::time::sleep(Duration::from_millis(POLL_MS)).await;
@@ -153,10 +149,6 @@ pub fn admin_prompt_answered(app: AppHandle, name: String, id: i64) {
         answered.remove(0);
     }
     drop(answered);
-    if crate::dock::current_vm().as_deref() == Some(name.as_str()) {
-        crate::dock::hide(&app);
-        return;
-    }
     if let Some(w) = app.get_webview_window(LABEL) {
         let card = card_hwnd(&w);
         let _ = w.close();
