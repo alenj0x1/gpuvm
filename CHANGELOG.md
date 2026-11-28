@@ -28,6 +28,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - An imported machine shows the date it was exported (it was always empty).
 - Rebuilding a lost machine state (`gpuvm repair`) writes it in the machine's own folder; it went one folder up, where no machine reads it.
 - Deleting what a disposable machine left behind no longer fails when a disk is still in its folder.
+- A command GpuVM runs inside a machine that prints more than 1 MB no longer waits until its time runs out, and its answer still comes back after a lot of other output (GpuVM's agent 0.5.1).
 - **A machine no longer stays frozen after being turned off.** After two power-offs soon after Windows started, Windows' boot manager started its automatic repair (Windows RE) instead of Windows, and it waited at a screen GpuVM doesn't show: one start in three looked frozen until turned off again. GpuVM now turns automatic repair off in each machine's boot configuration (checked again after every power-off), so every start boots Windows; starts take 1-4 s again instead of waiting for the agent.
 - **A GPU machine no longer waits two minutes to boot.** While Windows held its GPU (often with another GPU machine running), a machine's start sat for about two minutes before Windows booted. GpuVM now sees that the machine hasn't run after 5 seconds and starts it again; the worst start measured took 12 seconds.
 - Making a machine an agent machine no longer stops halfway: the installer inside it no longer restarts the agent it is talking through.

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 pub const METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp"];
 const MAX_FILE: usize = 16 << 20;
 const OUTPUT_CAP: usize = 1 << 20;
+const OUTPUT_TAIL: usize = 256 << 10;
 
 pub type Reply = Result<(Value, Option<Vec<u8>>), (String, String)>;
 
@@ -145,6 +146,36 @@ fn system32(exe: &str) -> PathBuf {
     root.join("System32").join(exe)
 }
 
+/// A child's whole output read to its end (a full pipe would block it), keeping at most OUTPUT_CAP bytes: the start
+/// and, past the cap, the last OUTPUT_TAIL bytes, where a script puts its answer.
+fn capped(mut r: impl Read) -> Vec<u8> {
+    let head_max = OUTPUT_CAP - OUTPUT_TAIL;
+    let (mut head, mut tail, mut dropped) = (Vec::new(), Vec::new(), false);
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let take = n.min(head_max - head.len());
+        head.extend_from_slice(&buf[..take]);
+        tail.extend_from_slice(&buf[take..n]);
+        if tail.len() > 2 * OUTPUT_TAIL {
+            tail.drain(..tail.len() - OUTPUT_TAIL);
+            dropped = true;
+        }
+    }
+    if tail.len() > OUTPUT_TAIL {
+        tail.drain(..tail.len() - OUTPUT_TAIL);
+        dropped = true;
+    }
+    if dropped {
+        head.extend_from_slice(b"\n[...]\n");
+    }
+    head.extend_from_slice(&tail);
+    head
+}
+
 fn exec(params: &Value) -> Reply {
     let file = params["file"].as_str().ok_or_else(|| bad("file is required"))?;
     let file = if Path::new(file).is_absolute() { checked_path(file)? } else { system32(file) };
@@ -161,13 +192,7 @@ fn exec(params: &Value) -> Reply {
     }
     let start = Instant::now();
     let mut child = cmd.spawn().map_err(|e| failed(format!("{}: {e}", file.display())))?;
-    let read = |r: Option<Box<dyn Read + Send>>| std::thread::spawn(move || {
-        let mut out = Vec::new();
-        if let Some(r) = r {
-            let _ = r.take(OUTPUT_CAP as u64).read_to_end(&mut out);
-        }
-        out
-    });
+    let read = |r: Option<Box<dyn Read + Send>>| std::thread::spawn(move || r.map(capped).unwrap_or_default());
     let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let status = loop {
@@ -279,6 +304,28 @@ mod tests {
         let (r, _) = handle("sys.exec", &json!({ "file": "cmd.exe", "args": ["/c", "ping", "-n", "5", "127.0.0.1"], "timeoutMs": 300 }), None).unwrap();
         assert_eq!(r["timedOut"], json!(true));
         assert!(handle("sys.exec", &json!({ "file": "cmd.exe", "args": [1] }), None).is_err());
+    }
+
+    #[test]
+    fn long_output_keeps_its_start_and_its_end() {
+        assert_eq!(capped(&b"short"[..]), b"short");
+        let exact = vec![b'a'; OUTPUT_CAP];
+        assert_eq!(capped(&exact[..]), exact);
+        let mut long = vec![b'h'; OUTPUT_CAP - OUTPUT_TAIL];
+        long.extend(std::iter::repeat_n(b'm', 3 << 20));
+        long.extend(std::iter::repeat_n(b't', OUTPUT_TAIL - 6));
+        long.extend_from_slice(b"\n@@end");
+        let kept = capped(&long[..]);
+        assert_eq!(kept.len(), OUTPUT_CAP + 7);
+        assert!(kept.starts_with(&vec![b'h'; OUTPUT_CAP - OUTPUT_TAIL]) && kept.ends_with(b"\n@@end") && !kept.contains(&b'm'));
+    }
+
+    #[test]
+    fn a_child_that_prints_more_than_the_cap_finishes_and_its_last_line_comes_back() {
+        let script = "[Console]::Out.Write('x' * 3MB); [Console]::Out.Write(\"`n@@end\")";
+        let (r, _) = handle("sys.exec", &json!({ "file": r"WindowsPowerShell\v1.0\powershell.exe", "args": ["-NoProfile", "-Command", script], "timeoutMs": 60_000 }), None).unwrap();
+        assert_eq!((r["timedOut"].clone(), r["exitCode"].clone()), (json!(false), json!(0)));
+        assert!(r["stdout"].as_str().unwrap().ends_with("\n@@end"));
     }
 
     #[test]

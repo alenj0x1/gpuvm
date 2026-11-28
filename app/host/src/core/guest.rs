@@ -44,12 +44,21 @@ $out = try {
 catch { [ordered]@{ ok = $false; error = "$_" } }
 Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue
 $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $out -Depth 12 -Compress))
-if ($bytes.Length -gt 700KB) {
+if ($bytes.Length -gt @INLINE@) {
     [IO.File]::WriteAllBytes((Join-Path $dir "$id.out.json"), $bytes)
     [Console]::Out.Write("`n@@gpuvm-file")
 }
 else { [Console]::Out.Write("`n@@gpuvm:" + [Convert]::ToBase64String($bytes)) }
 "#;
+
+// The agent keeps the first and the last part of a long output (guest/agent/src/sys.rs; older agents only the first
+// 1 MiB): an answer inline, in base64 after whatever the script printed, must fit in that last part with room to spare.
+const INLINE_MAX: usize = 64 << 10;
+const AGENT_OUTPUT_TAIL: usize = 256 << 10;
+
+fn runner(id: &str) -> String {
+    RUNNER.replace("@ID@", id).replace("@INLINE@", &INLINE_MAX.to_string())
+}
 
 fn encoded(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -86,7 +95,7 @@ pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result
     }
     let run = broker::agent(name, "sys.exec", json!({
         "file": r"WindowsPowerShell\v1.0\powershell.exe",
-        "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded(&RUNNER.replace("@ID@", &id))],
+        "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded(&runner(&id))],
         "timeoutMs": timeout * 1000,
     }), timeout + 15)?;
     if run["timedOut"] == json!(true) {
@@ -153,7 +162,17 @@ mod tests {
     fn the_runner_goes_as_utf16_base64() {
         let e = encoded("a€");
         assert_eq!(crate::wire::unbase64(&e).unwrap(), vec![0x61, 0, 0xac, 0x20]);
-        assert!(RUNNER.contains("'@ID@'") && !RUNNER.replace("@ID@", "x").contains("@ID@"));
+        let r = runner("x");
+        assert!(r.contains("$id = 'x'") && !r.contains("@ID@") && !r.contains("@INLINE@"));
+        assert!(r.contains(&format!("$bytes.Length -gt {INLINE_MAX})")));
+    }
+
+    #[test]
+    fn an_inline_answer_fits_in_the_part_of_the_output_the_agent_keeps() {
+        let inline = INLINE_MAX.div_ceil(3) * 4 + MARK.len() + 1;
+        assert!(inline * 2 <= AGENT_OUTPUT_TAIL, "{inline}");
+        // Older agents keep the first 1 MiB: an inline answer leaves most of it to what the script prints.
+        assert!(inline <= (1 << 20) / 6);
     }
 
     #[test]
