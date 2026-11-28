@@ -476,10 +476,16 @@ fn stuck_waiting_for_gpu(system: &ops::System) -> bool {
 /// Turns off Windows' automatic repair in the boot configuration on the machine's disk (`offline::boot_without_repair`):
 /// after two power-offs soon after boot, it started Windows RE, which waits at a screen nobody sees. Whether it changed.
 pub fn boot_without_repair(m: &Machine) -> Result<bool, String> {
+    use crate::core::volume;
     let attached = disk::attach(&m.disk(), false)?;
     let bcd = Path::new(super::offline::BCD);
-    let volume = attached.volume_with(bcd, std::time::Duration::from_secs(5)).ok_or("no boot configuration on the machine's disk")?;
-    super::offline::boot_without_repair(Path::new(&volume), bcd)
+    // A disk still being installed has no EFI partition, or one without a boot configuration yet: no waiting then.
+    let esp = volume::efi_partition(attached.number)?.ok_or("no EFI partition on the machine's disk yet")?;
+    let found = volume::volume_at(attached.number, esp, std::time::Duration::from_secs(5)).map_err(|_| "the EFI partition's volume didn't appear".to_string())?;
+    if !Path::new(&found).join(bcd).is_file() {
+        return Err("no boot configuration on the machine's disk yet".into());
+    }
+    super::offline::boot_without_repair(Path::new(&found), bcd)
 }
 
 /// Turns the machine off at once (like pulling the plug) and frees its network port.
@@ -493,6 +499,26 @@ fn wait_gone(id: &str) {
 }
 
 pub fn power_off(m: &mut Machine) -> Result<(), String> {
+    power_off_then(m, true)
+}
+
+/// The machine's disk was replaced (a restore point went back): its boot configuration is checked again at the next
+/// start.
+pub fn disk_replaced(root: &Path, name: &str) -> Result<(), String> {
+    let mut m = load(root, name)?;
+    if !m.repair_off {
+        return Ok(());
+    }
+    m.repair_off = false;
+    m.save()
+}
+
+/// power_off for a machine whose disk is deleted next: its boot configuration isn't checked again.
+pub fn power_off_to_delete(m: &mut Machine) -> Result<(), String> {
+    power_off_then(m, false)
+}
+
+fn power_off_then(m: &mut Machine, check_boot: bool) -> Result<(), String> {
     let mut result = Ok(());
     let mut cut = false;
     if let Ok(sys) = ops::System::open(&m.system_id()) {
@@ -520,7 +546,7 @@ pub fn power_off(m: &mut Machine) -> Result<(), String> {
         let _ = net::delete_endpoint(&id);
         m.save()?;
     }
-    if cut && boot_without_repair(m).is_ok() {
+    if cut && check_boot && boot_without_repair(m).is_ok() {
         m.repair_off = true;
         let _ = m.save();
     }

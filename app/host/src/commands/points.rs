@@ -213,6 +213,9 @@ fn restore_core(m: &machine::Machine, saved: &mut Value, id: &str, ctx: &mut Ctx
     }
     let _ = std::fs::remove_file(&aside);
     let root = paths::default_root()?;
+    if let Err(e) = machine::disk_replaced(&root, &m.name) {
+        ctx.warning(&format!("Couldn't mark the boot configuration to be checked again: {e}"));
+    }
     let map = saved.as_object_mut().ok_or("The machine's state isn't an object.")?;
     for key in STATE_KEYS {
         match point["state"].get(*key) {

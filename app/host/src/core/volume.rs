@@ -237,6 +237,22 @@ fn same_guid(a: &GUID, b: &GUID) -> bool {
     (a.data1, a.data2, a.data3, a.data4) == (b.data1, b.data2, b.data3, b.data4)
 }
 
+// Where the EFI system partition of an attached disk starts; None while the disk has none (a machine still installing
+// Windows from an ISO).
+pub fn efi_partition(number: u32) -> Result<Option<i64>, String> {
+    let disk = open_disk(number)?;
+    let mut layout: Layout<16> = unsafe { std::mem::zeroed() };
+    ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, Some(&mut layout), "read the disk's layout")?;
+    if layout.style != PARTITION_STYLE_GPT as u32 {
+        return Ok(None);
+    }
+    let count = (layout.count as usize).min(16);
+    Ok(layout.entries[..count]
+        .iter()
+        .find(|e| e.PartitionStyle == PARTITION_STYLE_GPT && same_guid(&unsafe { e.Anonymous.Gpt.PartitionType }, &GPT_EFI))
+        .map(|e| e.StartingOffset))
+}
+
 // The largest basic-data partition of an attached disk: (start, length) and its number.
 pub fn largest_basic(number: u32) -> Result<(i64, i64, u32), String> {
     let disk = open_disk(number)?;

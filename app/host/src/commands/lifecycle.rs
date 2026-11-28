@@ -77,7 +77,7 @@ pub(super) fn remove_machine(root: &Path, name: &str, delete_disk: bool, ctx: &m
         }
         return Ok(());
     };
-    let _ = machine::power_off(&mut m);
+    let _ = if delete_disk { machine::power_off_to_delete(&mut m) } else { machine::power_off(&mut m) };
     if delete_disk {
         machine::delete(&m)?;
     } else {
