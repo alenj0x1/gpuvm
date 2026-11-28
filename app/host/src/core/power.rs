@@ -27,9 +27,9 @@ pub fn log(message: &str) {
 }
 
 // SYSTEM and Administrators only; None when it can't be had, and the transition then goes on unserialized.
-fn mutex() -> Option<HANDLE> {
+fn mutex(name: &str) -> Option<HANDLE> {
     unsafe {
-        let name = wide(MUTEX);
+        let name = wide(name);
         let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
         if !h.is_null() {
             return Some(h);
@@ -68,17 +68,63 @@ impl Drop for Turn {
 
 // Waits for the GPU's power turn. `warn` hears when the wait ran out and this machine goes ahead anyway.
 pub fn turn(name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
-    let Some(h) = mutex() else { return Turn { handle: None, held: false } };
+    turn_on(MUTEX, WAIT, name, warn)
+}
+
+fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
+    let Some(h) = mutex(mutex_name) else { return Turn { handle: None, held: false } };
     let start = Instant::now();
-    let r = unsafe { WaitForSingleObject(h, WAIT.as_millis() as u32) };
+    let r = unsafe { WaitForSingleObject(h, wait.as_millis() as u32) };
     let held = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
     let waited = start.elapsed().as_secs();
     if waited >= 5 {
         log(&format!("{name} waited {waited} s for another GPU machine's power change"));
     }
     if !held {
-        log(&format!("{name} went ahead after waiting {} s for another GPU machine's power change", WAIT.as_secs()));
-        warn(&format!("Another machine on the GPU kept changing power for {} s; '{name}' goes ahead anyway.", WAIT.as_secs()));
+        log(&format!("{name} went ahead after waiting {} s for another GPU machine's power change", wait.as_secs()));
+        warn(&format!("Another machine on the GPU kept changing power for {} s; '{name}' goes ahead anyway.", wait.as_secs()));
     }
     Turn { handle: Some(h), held }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn held_elsewhere(mutex_name: String, for_how_long: Duration) -> std::thread::JoinHandle<()> {
+        let (tx, rx) = mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let turn = turn_on(&mutex_name, WAIT, "first", &mut |_| {});
+            assert!(turn.held);
+            tx.send(()).unwrap();
+            std::thread::sleep(for_how_long);
+        });
+        rx.recv().unwrap();
+        t
+    }
+
+    #[test]
+    fn a_second_machine_waits_while_another_holds_the_turn() {
+        let name = format!(r"Local\GpuVM.PowerTest.{}.wait", std::process::id());
+        let first = held_elsewhere(name.clone(), Duration::from_millis(400));
+        let start = Instant::now();
+        let mut warned = Vec::new();
+        let turn = turn_on(&name, WAIT, "second", &mut |w| warned.push(w.to_string()));
+        assert!(turn.held && warned.is_empty());
+        assert!(start.elapsed() >= Duration::from_millis(300), "it waited {:?}", start.elapsed());
+        first.join().unwrap();
+    }
+
+    #[test]
+    fn a_machine_goes_ahead_with_a_warning_when_the_wait_runs_out() {
+        let name = format!(r"Local\GpuVM.PowerTest.{}.timeout", std::process::id());
+        let first = held_elsewhere(name.clone(), Duration::from_millis(1500));
+        let mut warned = Vec::new();
+        let turn = turn_on(&name, Duration::from_millis(200), "second", &mut |w| warned.push(w.to_string()));
+        assert!(!turn.held);
+        assert!(warned.len() == 1 && warned[0].contains("'second' goes ahead anyway"), "{warned:?}");
+        drop(turn);
+        first.join().unwrap();
+    }
 }

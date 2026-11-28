@@ -68,18 +68,43 @@ pub fn sync_isolation(root: &Path, name: &str, saved: Option<&Value>, ctx: &mut 
 
 // A power change: with the GPU's turn when the machine has the GPU, and (when asked) until Windows answers.
 pub fn transition<T>(m: &Machine, until_up: bool, ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> Result<T, String>) -> Result<T, String> {
-    if !has_gpu(m) {
-        return f(ctx);
-    }
-    let _turn = power::turn(&m.name, &mut |w| ctx.warning(w));
-    let out = f(ctx)?;
-    if until_up {
-        let deadline = Instant::now() + power::UP;
-        while Instant::now() < deadline && power_state(m) == "Running" && !agent_up(&m.name) {
-            std::thread::sleep(Duration::from_secs(1));
+    let steps = Steps {
+        gpu: has_gpu(m),
+        until_up,
+        turn: |ctx: &mut Ctx| power::turn(&m.name, &mut |w| ctx.warning(w)),
+        coming_up: || power_state(m) == "Running" && !agent_up(&m.name),
+        up: power::UP,
+        every: Duration::from_secs(1),
+    };
+    steps.run(ctx, f)
+}
+
+// A transition's parts, apart so its order can be tested: the GPU's turn is taken only for a GPU machine and is
+// held until Windows answers (or `up` runs out) when asked.
+struct Steps<G, Turn: FnOnce(&mut Ctx) -> G, Up: FnMut() -> bool> {
+    gpu: bool,
+    until_up: bool,
+    turn: Turn,
+    coming_up: Up,
+    up: Duration,
+    every: Duration,
+}
+
+impl<G, Turn: FnOnce(&mut Ctx) -> G, Up: FnMut() -> bool> Steps<G, Turn, Up> {
+    fn run<T>(mut self, ctx: &mut Ctx, f: impl FnOnce(&mut Ctx) -> Result<T, String>) -> Result<T, String> {
+        if !self.gpu {
+            return f(ctx);
         }
+        let _turn = (self.turn)(ctx);
+        let out = f(ctx)?;
+        if self.until_up {
+            let deadline = Instant::now() + self.up;
+            while Instant::now() < deadline && (self.coming_up)() {
+                std::thread::sleep(self.every);
+            }
+        }
+        Ok(out)
     }
-    Ok(out)
 }
 
 pub fn start_machine(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
@@ -179,4 +204,63 @@ pub fn invoke(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     let now = load(&root, name)?;
     Ok(vec![json!({ "name": name, "state": power_state(&now) })])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct Held<'a>(&'a RefCell<Vec<&'static str>>);
+    impl Drop for Held<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push("turn released");
+        }
+    }
+
+    fn ctx_run<T>(f: impl FnOnce(&mut Ctx) -> T) -> T {
+        let id = json!(1);
+        let mut out = Vec::new();
+        f(&mut Ctx::new(&id, &mut out))
+    }
+
+    #[test]
+    fn a_machine_without_the_gpu_doesnt_wait_for_the_turn() {
+        let log = RefCell::new(Vec::new());
+        let steps = Steps { gpu: false, until_up: true, turn: |_: &mut Ctx| { log.borrow_mut().push("turn"); Held(&log) }, coming_up: || true, up: Duration::from_secs(60), every: Duration::from_millis(1) };
+        let t = Instant::now();
+        ctx_run(|ctx| steps.run(ctx, |_| { log.borrow_mut().push("started"); Ok(()) })).unwrap();
+        assert_eq!(*log.borrow(), vec!["started"]);
+        assert!(t.elapsed() < Duration::from_secs(1), "nor for Windows");
+    }
+
+    #[test]
+    fn a_start_keeps_the_turn_until_windows_answers() {
+        let log = RefCell::new(Vec::new());
+        let mut polls = 0;
+        let steps = Steps {
+            gpu: true,
+            until_up: true,
+            turn: |_: &mut Ctx| { log.borrow_mut().push("turn taken"); Held(&log) },
+            coming_up: || { polls += 1; log.borrow_mut().push("asked Windows"); polls < 3 },
+            up: Duration::from_secs(60),
+            every: Duration::from_millis(1),
+        };
+        ctx_run(|ctx| steps.run(ctx, |_| { log.borrow_mut().push("started"); Ok(()) })).unwrap();
+        assert_eq!(*log.borrow(), vec!["turn taken", "started", "asked Windows", "asked Windows", "asked Windows", "turn released"]);
+    }
+
+    #[test]
+    fn the_turn_is_let_go_when_windows_never_answers_or_the_change_fails() {
+        let log = RefCell::new(Vec::new());
+        let steps = Steps { gpu: true, until_up: true, turn: |_: &mut Ctx| Held(&log), coming_up: || true, up: Duration::from_millis(50), every: Duration::from_millis(5) };
+        let t = Instant::now();
+        ctx_run(|ctx| steps.run(ctx, |_| Ok(()))).unwrap();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        let steps = Steps { gpu: true, until_up: true, turn: |_: &mut Ctx| Held(&log), coming_up: || panic!("not asked after a failed start"), up: Duration::from_secs(60), every: Duration::from_millis(1) };
+        assert_eq!(ctx_run(|ctx| steps.run(ctx, |_| Err::<(), _>("no memory".to_string()))).unwrap_err(), "no memory");
+        assert_eq!(*log.borrow(), vec!["turn released", "turn released"]);
+        let steps = Steps { gpu: true, until_up: false, turn: |_: &mut Ctx| Held(&log), coming_up: || panic!("a shutdown doesn't wait for Windows"), up: Duration::from_secs(60), every: Duration::from_millis(1) };
+        ctx_run(|ctx| steps.run(ctx, |_| Ok(()))).unwrap();
+    }
 }
