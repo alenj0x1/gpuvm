@@ -32,7 +32,10 @@ fn handle(pipe: HANDLE) {
         if (&mut reader).take(MAX_LINE).read_line(&mut line).unwrap_or(0) == 0 {
             return;
         }
-        let request = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        let mut request = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        if let (Some(cmd), Some(args)) = (request["cmd"].as_str().map(str::to_string), request.get_mut("args")) {
+            crate::worker::typed_args(&cmd, args);
+        }
         let id = request["id"].clone();
         let reply = match request["cmd"].as_str() {
             Some(cmd) if agent::is_command(cmd) => {

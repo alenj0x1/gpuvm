@@ -33,6 +33,26 @@ pub fn only(args: &Args, allowed: &[&str]) -> Result<(), String> {
     }
 }
 
+// Parameters typed as numbers: a number sent as text (as a terminal sends every value) reads as the number,
+// as PowerShell's typed parameters did. Names and other text stay text.
+const NUMERIC: &[&str] = &[
+    "After", "ApprovalTimeoutSec", "BitrateKbps", "Files", "Fps", "Height", "Hz", "Limit", "MaxMinutes", "MaxSteps",
+    "MemoryGB", "PromptId", "SizeBytes", "SizeGB", "TimeoutMs", "TimeoutSec", "Width",
+];
+
+pub fn typed_args(cmd: &str, args: &mut Value) {
+    let Value::Object(map) = args else { return };
+    for (key, value) in map.iter_mut() {
+        let numeric = NUMERIC.contains(&key.as_str()) || (cmd == "Get-GpuVMAgentCapture" && key == "Action");
+        let Some(text) = value.as_str().map(str::trim).filter(|_| numeric) else { continue };
+        if let Ok(n) = text.parse::<i64>() {
+            *value = json!(n);
+        } else if let Some(n) = text.parse::<f64>().ok().filter(|f| f.is_finite()).and_then(serde_json::Number::from_f64) {
+            *value = Value::Number(n);
+        }
+    }
+}
+
 pub fn pattern_error(param: &str, value: &str, pattern: &str) -> String {
     format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not match the \"{pattern}\" pattern. Supply an argument that matches \"{pattern}\" and try the command again.")
 }
@@ -121,6 +141,21 @@ mod tests {
         let events = run("{\"id\":1,\"cmd\":\"Get-Hello\",\"args\":{\"Name\":\"vm\"}}\n");
         assert_eq!(events[0], json!({ "id": 1, "type": "progress", "message": "saying hello" }));
         assert_eq!(events[1], json!({ "id": 1, "type": "result", "ok": true, "data": [{ "hello": "vm" }] }));
+    }
+
+    #[test]
+    fn numbers_sent_as_text_read_as_numbers_only_where_a_number_is_expected() {
+        let mut args = json!({ "ApprovalTimeoutSec": "60", "TimeoutSec": " 30 ", "Limit": "5", "SizeGB": "1.5", "Name": "007", "NewName": "12",
+            "MaxSteps": "many", "Fps": 60, "Override": { "TimeoutSec": "9" }, "Action": "3" });
+        typed_args("Set-GpuVMAgentSettings", &mut args);
+        assert_eq!(args, json!({ "ApprovalTimeoutSec": 60, "TimeoutSec": 30, "Limit": 5, "SizeGB": 1.5, "Name": "007", "NewName": "12",
+            "MaxSteps": "many", "Fps": 60, "Override": { "TimeoutSec": "9" }, "Action": "3" }));
+        let mut capture = json!({ "Connection": "c1", "Action": "2" });
+        typed_args("Get-GpuVMAgentCapture", &mut capture);
+        assert_eq!(capture, json!({ "Connection": "c1", "Action": 2 }));
+        let mut none = Value::Null;
+        typed_args("Get-GpuVM", &mut none);
+        assert_eq!(none, Value::Null);
     }
 
     #[test]

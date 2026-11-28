@@ -339,10 +339,13 @@ fn handle(pipe: HANDLE) {
             send(&mut out, &json!({ "type": "result", "ok": false, "error": "The request is too large." }));
             return;
         }
-        let Ok(request) = serde_json::from_str::<Value>(&line) else {
+        let Ok(mut request) = serde_json::from_str::<Value>(&line) else {
             send(&mut out, &json!({ "type": "result", "ok": false, "error": "Invalid request." }));
             continue;
         };
+        if let (Some(cmd), Some(args)) = (request["cmd"].as_str().map(str::to_string), request.get_mut("args")) {
+            crate::worker::typed_args(&cmd, args);
+        }
         let id = request["id"].clone();
         let fail = |out: &mut &File, error: String| send(out, &json!({ "id": id, "type": "result", "ok": false, "error": error }));
 
