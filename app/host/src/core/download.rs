@@ -93,12 +93,22 @@ fn fetch(url: &str, out: &mut std::fs::File) -> Result<(), String> {
 
 // Save-GpuVMComponent: the cached file, downloaded and checked first when it isn't there.
 pub fn component(name: &str, manifest: &Value, progress: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
+    component_in(&paths::data_root().join("cache"), name, manifest, &mut fetch, progress)
+}
+
+type Fetch<'a> = dyn FnMut(&str, &mut std::fs::File) -> Result<(), String> + 'a;
+
+fn same_hash(have: Option<&str>, want: &str) -> bool {
+    !want.is_empty() && have.is_some_and(|h| h.eq_ignore_ascii_case(want))
+}
+
+fn component_in(cache: &Path, name: &str, manifest: &Value, fetch: &mut Fetch, progress: &mut dyn FnMut(&str)) -> Result<PathBuf, String> {
     let c = manifest.get(name).filter(|c| c.is_object()).ok_or_else(|| format!("Unknown component '{name}'."))?;
     let text = |k: &str| c[k].as_str().unwrap_or_default().to_string();
     let (version, file, sha, url) = (text("version"), text("file"), text("sha256"), text("url"));
-    let dir = paths::data_root().join("cache").join(name).join(&version);
+    let dir = cache.join(name).join(&version);
     let path = dir.join(&file);
-    if path.exists() && file_sha256(&path).as_deref() == Some(sha.as_str()) {
+    if path.exists() && same_hash(file_sha256(&path).as_deref(), &sha) {
         return Ok(path);
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -109,10 +119,68 @@ pub fn component(name: &str, manifest: &Value, progress: &mut dyn FnMut(&str)) -
     drop(out);
     got.inspect_err(|_| { let _ = std::fs::remove_file(&partial); })?;
     let hash = file_sha256(&partial).unwrap_or_default();
-    if hash != sha {
+    if !same_hash(Some(&hash), &sha) {
         let _ = std::fs::remove_file(&partial);
         return Err(format!("The SHA-256 of {name} doesn't match (expected {sha}, got {hash}). The file won't be used."));
     }
     std::fs::rename(&partial, &path).map_err(|e| e.to_string())?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cache(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gpuvm-download-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn sha_of(bytes: &[u8]) -> String {
+        let mut s = Sha256::new();
+        s.update(bytes);
+        s.hex()
+    }
+
+    fn serve<'a>(bytes: &'a [u8], calls: &'a mut u32) -> impl FnMut(&str, &mut std::fs::File) -> Result<(), String> + 'a {
+        move |url, out| {
+            assert!(url.starts_with("https://"));
+            *calls += 1;
+            out.write_all(bytes).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn a_tampered_cached_file_is_downloaded_again() {
+        let dir = cache("tampered");
+        let good: &[u8] = b"the real installer";
+        let manifest = json!({ "vdd": { "version": "1.0", "file": "vdd.zip", "sha256": sha_of(good).to_uppercase(), "url": "https://example.invalid/vdd.zip" } });
+        let mut calls = 0;
+        let path = component_in(&dir, "vdd", &manifest, &mut serve(good, &mut calls), &mut |_| {}).unwrap();
+        assert_eq!(calls, 1, "an uppercase manifest hash still matches");
+        let again = component_in(&dir, "vdd", &manifest, &mut serve(good, &mut calls), &mut |_| {}).unwrap();
+        assert_eq!((calls, &again), (1, &path), "a good cached file is used as it is");
+        std::fs::write(&path, b"planted").unwrap();
+        component_in(&dir, "vdd", &manifest, &mut serve(good, &mut calls), &mut |_| {}).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(std::fs::read(&path).unwrap(), good, "the tampered file was replaced");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_download_that_doesnt_match_is_never_kept() {
+        let dir = cache("mismatch");
+        let manifest = json!({ "vdd": { "version": "1.0", "file": "vdd.zip", "sha256": sha_of(b"expected"), "url": "https://example.invalid/vdd.zip" } });
+        let mut calls = 0;
+        let e = component_in(&dir, "vdd", &manifest, &mut serve(b"something else", &mut calls), &mut |_| {}).unwrap_err();
+        assert!(e.contains("doesn't match"), "{e}");
+        let folder = dir.join("vdd").join("1.0");
+        assert!(!folder.join("vdd.zip").exists() && !folder.join("vdd.zip.part").exists());
+        let no_hash = json!({ "vdd": { "version": "1.0", "file": "vdd.zip", "url": "https://example.invalid/vdd.zip" } });
+        assert!(component_in(&dir, "vdd", &no_hash, &mut serve(b"x", &mut calls), &mut |_| {}).is_err(), "a component without a hash is never used");
+        assert!(component_in(&dir, "nope", &manifest, &mut serve(b"x", &mut calls), &mut |_| {}).unwrap_err().contains("Unknown"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
