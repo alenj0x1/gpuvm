@@ -1,5 +1,6 @@
 // What the module's commands share: where GpuVM keeps things, JSON files, profiles and facts about this PC.
 
+pub mod acl;
 pub mod broker;
 pub mod json;
 pub mod paths;

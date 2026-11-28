@@ -39,6 +39,11 @@ pub fn only(args: &Args, allowed: &[&str]) -> Result<(), String> {
     }
 }
 
+// The refusal PowerShell's ValidatePattern gives.
+pub fn pattern_error(param: &str, value: &str, pattern: &str) -> String {
+    format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not match the \"{pattern}\" pattern. Supply an argument that matches \"{pattern}\" and try the command again.")
+}
+
 pub trait Fallback {
     fn call(&mut self, line: &str, id: &Value, out: &mut dyn Write) -> Result<(), String>;
 }
