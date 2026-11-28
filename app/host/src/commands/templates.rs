@@ -254,6 +254,27 @@ mod tests {
     }
 
     #[test]
+    fn a_template_without_layers_is_its_one_disk_and_copies_sit_on_the_last_layer() {
+        let root = std::env::temp_dir().join(format!("gpuvm-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(".templates").join("tpl");
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = |v: Value| std::fs::write(dir.join("template.json"), v.to_string()).unwrap();
+        std::fs::write(dir.join("tpl.vhdx"), b"x").unwrap();
+        meta(json!({ "fromVM": "a" }));
+        assert_eq!(read(&root, "tpl").unwrap().layers, vec![dir.join("tpl.vhdx")]);
+        std::fs::write(dir.join("tpl.1.vhdx"), b"x").unwrap();
+        meta(json!({ "layers": ["tpl.vhdx", "tpl.1.vhdx"] }));
+        assert_eq!(read(&root, "tpl").unwrap().layers.last(), Some(&dir.join("tpl.1.vhdx")));
+        meta(json!({ "layers": ["tpl.vhdx", r"..\other\x.vhdx"] }));
+        assert!(read(&root, "tpl").err().unwrap().contains("names a disk GpuVM doesn't use"));
+        meta(json!({ "layers": ["tpl.vhdx", "tpl.2.vhdx"] }));
+        assert!(read(&root, "tpl").err().unwrap().contains("missing its disk (tpl.2.vhdx)"));
+        assert!(read(&root, "none").err().unwrap().contains("doesn't exist"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_template_is_stale_when_its_agent_differs() {
         let mut bundled = Map::new();
         bundled.insert(r"Program Files\GpuVM Agent\gpuvm-agent.exe".into(), json!("AA"));

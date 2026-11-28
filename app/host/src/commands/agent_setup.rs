@@ -633,6 +633,19 @@ mod tests {
     }
 
     #[test]
+    fn the_stream_mode_is_the_viewer_resolution_at_its_rate() {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let mut ctx = Ctx::new(&id, &mut out);
+        let saved = |fps: Value| json!({ "config": { "streaming": { "client": { "resolution": "2560x1440", "fps": fps } } } });
+        assert_eq!(stream_mode(&saved(json!(144)), &mut ctx), "2560x1440@144");
+        assert_eq!(stream_mode(&saved(json!(120.0)), &mut ctx), "2560x1440@120");
+        let mode = stream_mode(&saved(json!(0)), &mut ctx);
+        let hz: i64 = mode.strip_prefix("2560x1440@").unwrap().parse().unwrap();
+        assert!((30..=240).contains(&hz), "the monitor's rate, within what the agent takes: {mode}");
+    }
+
+    #[test]
     fn the_winget_stamp_names_each_package_and_the_policies() {
         let manifest = json!({ "winget": { "sha256": "a" }, "winget-dependencies": { "sha256": "b" }, "winget-license": { "sha256": "c" } });
         assert_eq!(winget_stamp_text(&manifest).unwrap(), "winget=a;winget-dependencies=b;winget-license=c;policy=1");

@@ -270,6 +270,13 @@ pub fn installed_apps(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     Ok(installed.iter().filter_map(|id| lookup(&catalog, id).map(|e| json!({ "id": id, "name": e["name"] }))).collect())
 }
 
+// A reinstall installs again only what its uninstall removed; an app whose uninstall failed is reported as it is.
+fn reinstall_split(removed: Vec<Value>) -> (Vec<String>, Vec<Value>) {
+    let gone = |r: &Value| ["uninstalled", "absent"].iter().any(|s| ps_string(&r["status"]).eq_ignore_ascii_case(s));
+    let again = removed.iter().filter(|r| gone(r)).map(|r| ps_string(&r["app"])).collect();
+    (again, removed.into_iter().filter(|r| !gone(r)).collect())
+}
+
 pub fn install_app(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "App", "Reinstall"])?;
     let name = name_arg(args, "Name")?;
@@ -278,10 +285,9 @@ pub fn install_app(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     start_for_app(&root, name, ctx)?;
     let mut out = Vec::new();
     if args.get("Reinstall").is_some_and(js::truthy) {
-        let removed = uninstall_apps(&root, name, &apps, ctx)?;
-        let gone = |r: &Value| ["uninstalled", "absent"].iter().any(|s| ps_string(&r["status"]).eq_ignore_ascii_case(s));
-        apps = removed.iter().filter(|r| gone(r)).map(|r| ps_string(&r["app"])).collect();
-        out.extend(removed.into_iter().filter(|r| !gone(r)));
+        let (again, failed) = reinstall_split(uninstall_apps(&root, name, &apps, ctx)?);
+        apps = again;
+        out.extend(failed);
         if apps.is_empty() {
             return Ok(out);
         }
@@ -526,7 +532,11 @@ pub fn set_use(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let name = name_arg(args, "Name")?;
     let usage = name_arg(args, "Use")?;
     in_set("Use", usage, &["agent", "none"])?;
-    let root = paths::default_root()?;
+    set_use_in(&paths::default_root()?, name, usage, ctx)
+}
+
+fn set_use_in(root: &Path, name: &str, usage: &str, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    let root = root.to_path_buf();
     let saved = load_state(&root, name)?;
     if usage.eq_ignore_ascii_case("none") {
         if js::truthy(&saved["agent"]) {
@@ -842,6 +852,71 @@ mod tests {
         let hex = protect("pässword").unwrap();
         assert!(hex.starts_with("01000000d08c9ddf0115d1118c7a00c04fc297eb"), "{hex}");
         assert!(hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    }
+
+    // A machine that is off (its system id has no compute system) with its state, in a folder of its own.
+    fn off_machine(tag: &str, saved: Value) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("gpuvm-inside-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("m1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = Machine { name: "m1".into(), dir, memory_mb: 4096, cpus: 2, mac: "00-15-5D-01-02-03".into(), gpu: None, services: Vec::new(), isolated: false,
+            ip: None, endpoint: None, vm_id: None, system: Some(format!("gpuvm-m1-{:08x}", std::process::id())), disks: Vec::new(), repair_off: false };
+        m.save().unwrap();
+        state::save(&root, "m1", &saved).unwrap();
+        root
+    }
+
+    fn quiet<T>(f: impl FnOnce(&mut Ctx) -> T) -> (T, String) {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let r = f(&mut Ctx::new(&id, &mut out));
+        (r, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn apps_are_remembered_per_machine_and_the_list_keeps_changes() {
+        let root = off_machine("apps", json!({ "name": "m1", "installedApps": ["steam", "", null] }));
+        update_installed(&root, "m1", &["vlc".into(), "steam".into()], &[], false).unwrap();
+        assert_eq!(load_state(&root, "m1").unwrap()["installedApps"], json!(["steam", "vlc"]));
+        update_installed(&root, "m1", &[], &["STEAM".into()], false).unwrap();
+        assert_eq!(load_state(&root, "m1").unwrap()["installedApps"], json!(["vlc"]));
+        update_installed(&root, "m1", &["7zip".into(), "7zip".into()], &[], true).unwrap();
+        assert_eq!(load_state(&root, "m1").unwrap()["installedApps"], json!(["7zip"]), "what the machine says replaces the list");
+        assert!(update_installed(&root, "m2", &["vlc".into()], &[], false).is_err(), "another machine isn't touched");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reinstall_never_installs_over_an_app_whose_uninstall_failed() {
+        let removed = vec![
+            json!({ "app": "steam", "status": "uninstalled" }),
+            json!({ "app": "vlc", "status": "Absent" }),
+            json!({ "app": "obs", "status": "failed" }),
+        ];
+        let (again, failed) = reinstall_split(removed);
+        assert_eq!(again, vec!["steam", "vlc"]);
+        assert_eq!(failed, vec![json!({ "app": "obs", "status": "failed" })]);
+    }
+
+    #[test]
+    fn with_the_machine_off_the_agent_use_waits_for_the_next_start_and_isolates_it() {
+        let root = off_machine("use", json!({ "name": "m1", "config": { "vm": { "network": { "isolation": false } } }, "agent": { "signInAs": "own" } }));
+        let (r, events) = quiet(|ctx| set_use_in(&root, "m1", "agent", ctx));
+        assert_eq!(r.unwrap(), vec![json!({ "name": "m1", "use": "agent", "pending": true })]);
+        assert!(events.contains("is off: the agent is installed the next time"));
+        let s = load_state(&root, "m1").unwrap();
+        assert_eq!((s["use"].clone(), s["agent"].clone()), (json!("agent"), json!({ "signInAs": "own", "pending": true })));
+        assert_eq!(s["config"]["vm"]["network"]["isolation"], json!(true));
+        assert!(load_vm(&root, "m1").unwrap().isolated, "the machine's record follows");
+
+        let (r, events) = quiet(|ctx| set_use_in(&root, "m1", "none", ctx));
+        assert_eq!(r.unwrap(), vec![json!({ "name": "m1", "use": "none" })]);
+        assert!(events.contains("removed the next time the machine is opened"));
+        let s = load_state(&root, "m1").unwrap();
+        assert!(s.get("use").is_none() && s.get("agent").is_none());
+        assert_eq!(s["agentRemovalPending"], json!(true));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

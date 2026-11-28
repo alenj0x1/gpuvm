@@ -121,6 +121,11 @@ pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result
 
 /// A file of this PC copied to `dest` in machine `name`, in pieces of 8 MiB each written at its place.
 pub fn send_file(name: &str, source: &std::path::Path, dest: &str) -> Result<(), String> {
+    send_in_pieces(source, &mut |offset, piece| broker::agent_blob(name, "sys.write", json!({ "path": dest, "offset": offset }), Some(piece), 120).map(|_| ()))
+}
+
+// An empty file still goes as one empty piece, so the machine gets the file.
+fn send_in_pieces(source: &std::path::Path, write: &mut dyn FnMut(u64, &[u8]) -> Result<(), String>) -> Result<(), String> {
     use std::io::Read;
     let mut f = std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let length = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -135,7 +140,7 @@ pub fn send_file(name: &str, source: &std::path::Path, dest: &str) -> Result<(),
             }
             n += got;
         }
-        broker::agent_blob(name, "sys.write", json!({ "path": dest, "offset": offset }), Some(&buf[..n]), 120)?;
+        write(offset, &buf[..n])?;
         offset += n as u64;
         if n == 0 || offset >= length {
             return Ok(());
@@ -199,6 +204,34 @@ mod tests {
         assert_eq!(big[0].as_str().unwrap().len(), 1 << 20);
         assert_eq!(run(&vm, "param($s) $s.Length", &[json!("y".repeat(20 << 20))], 120).unwrap(), [json!(20 << 20)]);
         assert!(run(&vm, "Start-Sleep 5", &[], 2).unwrap_err().contains("didn't finish in 2 s"));
+    }
+
+    #[test]
+    fn files_go_in_8_mib_pieces_each_at_its_place_and_an_empty_file_still_goes() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-pieces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sent = |bytes: usize| {
+            let f = dir.join(format!("{bytes}.bin"));
+            std::fs::write(&f, (0..bytes).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+            let mut pieces = Vec::new();
+            let mut joined = Vec::new();
+            send_in_pieces(&f, &mut |offset, piece| {
+                assert_eq!(offset as usize, joined.len(), "each piece is written at its place");
+                pieces.push(piece.len());
+                joined.extend_from_slice(piece);
+                Ok(())
+            }).unwrap();
+            assert_eq!(joined, std::fs::read(&f).unwrap());
+            pieces
+        };
+        assert_eq!(sent(0), vec![0]);
+        assert_eq!(sent(1), vec![1]);
+        assert_eq!(sent(8 << 20), vec![8 << 20]);
+        assert_eq!(sent((16 << 20) + 1), vec![8 << 20, 8 << 20, 1]);
+        let f = dir.join("1.bin");
+        assert_eq!(send_in_pieces(&f, &mut |_, _| Err("the agent went away".into())).unwrap_err(), "the agent went away");
+        assert!(send_in_pieces(&dir.join("missing.bin"), &mut |_, _| Ok(())).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
