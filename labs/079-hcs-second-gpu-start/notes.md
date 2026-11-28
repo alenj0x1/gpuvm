@@ -22,5 +22,5 @@ took, when B's agent answered, and B's processor time (`hcs props`, `Statistics.
   0 of 10 starts were slow. Three needed a restart (start call 7.5-12.2 s instead of ~1.8 s; one restarted twice);
   the agent then answered within 2 s every time. The stuck start hadn't run any guest code, so nothing is lost.
 
-Product: `machine::start` restarts a start stuck waiting for its GPU (up to 4 attempts) and logs it in the service's
+Product: `machine::start` restarts a start stuck waiting for its GPU (up to 3 attempts, its guest and runtime state files made again before each one) and logs it in the service's
 log. Known: a start can take 5-12 s more while Windows holds the GPU, instead of two minutes.

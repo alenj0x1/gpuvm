@@ -24,7 +24,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Folders GpuVM writes into a machine's Windows before it starts are owned by its Administrators (the agent's installer refused them).
 - The app's **Restart now** (after turning on Virtual Machine Platform) works: its module command wasn't exported.
 - An isolated machine whose name is longer than nine letters didn't start ("no host adapter"): Windows cuts the adapter's name at 15 characters.
-- When an agent shut its machine down, the "Recording saved" notice flashed for a moment as the viewer closed; agent recordings are listed in Agents → History.
+- When an agent shut its machine down, the "Recording saved" notice flashed for a moment as the viewer closed; it no longer shows when the viewer closes with it.
 
 ## [1.1.0] - 2026-11-24
 
