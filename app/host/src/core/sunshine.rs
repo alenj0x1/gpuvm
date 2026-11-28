@@ -1,5 +1,9 @@
-// Sunshine's web API inside a machine: HTTPS with basic authentication on its self-signed certificate (accepted: the
-// connection is to the local machine), never following a redirect, which would send the credentials elsewhere.
+// Sunshine's web API inside a machine: HTTPS with basic authentication on its self-signed certificate, never
+// following a redirect, which would send the credentials elsewhere. The certificate is the machine's own: GpuVM
+// keeps its SHA-256 from the first contact and checks it before each request is sent, so another machine taking
+// the address on the network never receives the login.
+
+use std::cell::RefCell;
 
 use serde_json::Value;
 use windows_sys::Win32::Networking::WinHttp::*;
@@ -13,6 +17,49 @@ pub struct Api {
     pub address: String,
     pub user: String,
     pub password: String,
+    // The certificate's SHA-256 (hex) this machine's Sunshine must show; None until the first contact.
+    pub pin: Option<String>,
+    // What the last connection showed, to keep after a first contact.
+    pub seen: RefCell<Option<String>>,
+}
+
+struct Check {
+    expected: Option<String>,
+    seen: Option<String>,
+    refused: bool,
+}
+
+unsafe fn server_sha256(request: *mut core::ffi::c_void) -> Option<String> {
+    use windows_sys::Win32::Security::Cryptography::{CertFreeCertificateContext, CERT_CONTEXT};
+    let mut cert: *const CERT_CONTEXT = std::ptr::null();
+    let mut size = std::mem::size_of::<*const CERT_CONTEXT>() as u32;
+    if WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, (&mut cert as *mut *const CERT_CONTEXT).cast(), &mut size) == 0 || cert.is_null() {
+        return None;
+    }
+    let der = std::slice::from_raw_parts((*cert).pbCertEncoded, (*cert).cbCertEncoded as usize);
+    let hex = crate::wire::hex(&crate::wire::sha256(der));
+    CertFreeCertificateContext(cert);
+    Some(hex)
+}
+
+// Called once the TLS handshake is done and before the request (with its login) is written: a certificate other than
+// the kept one closes the request there.
+unsafe extern "system" fn on_status(handle: *mut core::ffi::c_void, context: usize, status: u32, _: *mut core::ffi::c_void, _: u32) {
+    if status != WINHTTP_CALLBACK_STATUS_SENDING_REQUEST || context == 0 {
+        return;
+    }
+    let check = &mut *(context as *mut Check);
+    let seen = server_sha256(handle);
+    let ok = match (&check.expected, &seen) {
+        (Some(expected), Some(s)) => expected.eq_ignore_ascii_case(s),
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    check.seen = seen;
+    if !ok {
+        check.refused = true;
+        WinHttpCloseHandle(handle);
+    }
 }
 
 struct Net(*mut core::ffi::c_void);
@@ -32,7 +79,8 @@ fn os_error(what: &str) -> String {
     reason
 }
 
-fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, headers: &str, payload: Option<&[u8]>) -> Result<String, String> {
+// A certificate check is given for the web API, whose requests carry the login; serverinfo (plain HTTP) has none.
+fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, headers: &str, payload: Option<&[u8]>, check: Option<&mut Check>) -> Result<String, String> {
     unsafe {
         let session = WinHttpOpen(wide("GpuVM").as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null(), std::ptr::null(), 0);
         if session.is_null() {
@@ -40,6 +88,9 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
         }
         let session = Net(session);
         WinHttpSetTimeouts(session.0, 15000, 15000, 15000, 15000);
+        if check.is_some() {
+            WinHttpSetStatusCallback(session.0, Some(on_status), WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, 0);
+        }
         let connect = WinHttpConnect(session.0, wide(address).as_ptr(), port, 0);
         if connect.is_null() {
             return Err(os_error("connect"));
@@ -48,6 +99,11 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
         let request = WinHttpOpenRequest(connect.0, wide(method).as_ptr(), wide(path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { 0 });
         if request.is_null() {
             return Err(os_error("request"));
+        }
+        let check_ptr = check.map(|c| c as *mut Check);
+        if let Some(c) = check_ptr {
+            let mut context = c as usize;
+            WinHttpSetOption(request, WINHTTP_OPTION_CONTEXT_VALUE, (&mut context as *mut usize).cast(), std::mem::size_of::<usize>() as u32);
         }
         let request = Net(request);
         if secure {
@@ -62,7 +118,12 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
             None => (std::ptr::null(), 0),
         };
         if WinHttpSendRequest(request.0, h.as_ptr(), (h.len() - 1) as u32, data, len, len, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
-            return Err(os_error("request"));
+            let e = os_error("request");
+            if check_ptr.is_some_and(|c| (*c).refused) {
+                // Already closed by the check.
+                std::mem::forget(request);
+            }
+            return Err(e);
         }
         let mut status = 0u32;
         let mut size = 4u32;
@@ -89,7 +150,7 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
 /// The id the machine's Sunshine streams under (serverinfo's uniqueid): the viewer pairs with and opens that host,
 /// whatever other machine once had this address.
 pub fn host_id(address: &str) -> Result<String, String> {
-    let info = send(address, STREAM_PORT, false, "GET", "/serverinfo", "", None)?;
+    let info = send(address, STREAM_PORT, false, "GET", "/serverinfo", "", None, None)?;
     server_unique_id(&info).ok_or_else(|| format!("Sunshine at {address} didn't say its id."))
 }
 
@@ -104,16 +165,38 @@ pub fn host_id_shape(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
+const CERTIFICATE_CHANGED: &str = "showed another certificate than the one GpuVM keeps";
+
+pub fn is_certificate_error(e: &str) -> bool {
+    e.contains(CERTIFICATE_CHANGED)
+}
+
 impl Api {
+    pub fn new(address: &str, user: &str, password: String, pin: Option<String>) -> Api {
+        Api { address: address.to_string(), user: user.to_string(), password, pin, seen: RefCell::new(None) }
+    }
+
     /// The answer's text, or an error like Invoke-RestMethod's for a failed status.
     pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<String, String> {
+        self.request_at(WEB_PORT, method, path, body)
+    }
+
+    fn request_at(&self, port: u16, method: &str, path: &str, body: Option<&Value>) -> Result<String, String> {
         let token = crate::wire::base64(format!("{}:{}", self.user, self.password).as_bytes());
         let mut headers = format!("Authorization: Basic {token}\r\n");
         let payload = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
         if payload.is_some() {
             headers.push_str("Content-Type: application/json\r\n");
         }
-        send(&self.address, WEB_PORT, true, method, path, &headers, payload.as_deref())
+        let mut check = Box::new(Check { expected: self.pin.clone(), seen: None, refused: false });
+        let result = send(&self.address, port, true, method, path, &headers, payload.as_deref(), Some(&mut check));
+        if check.refused {
+            return Err(format!("Sunshine at {} {CERTIFICATE_CHANGED} for this machine; the login wasn't sent. If streaming was reinstalled in it, pair the viewer again.", self.address));
+        }
+        if check.seen.is_some() {
+            *self.seen.borrow_mut() = check.seen.clone();
+        }
+        result
     }
 
     pub fn get(&self, path: &str) -> Result<String, String> {
@@ -172,6 +255,24 @@ fn is_log_line(l: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // Lab (needs the internet): the certificate check runs on a real TLS server. A wrong pin stops the request
+    // before it is written; the certificate seen at first contact lets later requests through.
+    #[test]
+    #[ignore]
+    fn lab_certificate_pin_on_a_real_server() {
+        let host = "www.microsoft.com";
+        let first = Api::new(host, "gpuvm-lab", "x".into(), None);
+        let _ = first.request_at(443, "GET", "/robots.txt", None);
+        let seen = first.seen.borrow().clone().expect("a certificate at first contact");
+        assert_eq!(seen.len(), 64);
+        let wrong = Api::new(host, "gpuvm-lab", "x".into(), Some("0".repeat(64)));
+        let e = wrong.request_at(443, "GET", "/robots.txt", None).unwrap_err();
+        assert!(is_certificate_error(&e), "{e}");
+        let kept = Api::new(host, "gpuvm-lab", "x".into(), Some(seen.to_uppercase()));
+        assert!(kept.request_at(443, "GET", "/robots.txt", None).is_ok_and(|t| !t.is_empty()));
+        println!("@@pinned {seen}: wrong pin refused, kept pin answered");
+    }
 
     #[test]
     fn reads_the_last_display_list_from_the_log() {

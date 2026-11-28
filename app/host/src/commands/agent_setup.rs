@@ -296,8 +296,10 @@ fn streaming_for_agent(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), Str
         }
     }
     let address = super::connect::endpoint(root, name, 120, ctx)?.address;
-    let api = super::connect::sunshine_api(&saved, &address)?;
+    let mut api = super::connect::sunshine_api(&saved, &address)?;
     super::connect::wait_sunshine(&api, 180, "Waiting for Sunshine", None, ctx)?;
+    super::connect::keep_certificate(root, name, &api)?;
+    api.pin = api.seen.borrow().clone().or(api.pin.take());
     guestops::capture_mode(name, false, ctx)?;
     super::connect::wait_sunshine(&api, 120, "Sunshine is restarting with the new settings", None, ctx)?;
     super::connect::set_virtual_display(&api, true, Some(name), ctx)

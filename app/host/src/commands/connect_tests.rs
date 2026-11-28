@@ -19,7 +19,7 @@ fn root_with(tag: &str, machine: Option<&str>) -> PathBuf {
 
 // Nothing listens on this PC's Sunshine port: every request fails at once, as when the machine's Sunshine isn't up.
 fn silent_sunshine() -> Api {
-    Api { address: "127.0.0.1".into(), user: "gpuvm".into(), password: "x".into() }
+    Api::new("127.0.0.1", "gpuvm", "x".into(), None)
 }
 
 fn waited(f: impl FnOnce(&mut Ctx) -> Result<(), String>) -> (Result<(), String>, Duration) {

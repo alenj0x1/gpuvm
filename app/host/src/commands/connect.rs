@@ -23,7 +23,25 @@ fn now() -> String {
 // Get-SunshineCredential: GpuVM's account on the machine's Sunshine (its password kept with DPAPI).
 pub fn sunshine_api(saved: &Value, address: &str) -> Result<Api, String> {
     let s = &saved["streaming"];
-    Ok(Api { address: address.to_string(), user: ps_string(&s["user"]), password: secure::unprotect(s["password"].as_str().unwrap_or_default())? })
+    let pin = s["certSha256"].as_str().filter(|p| p.len() == 64).map(str::to_string);
+    Ok(Api::new(address, &ps_string(&s["user"]), secure::unprotect(s["password"].as_str().unwrap_or_default())?, pin))
+}
+
+// After the first contact with a machine's Sunshine, its certificate is the one every later request must meet.
+pub fn keep_certificate(root: &Path, name: &str, api: &Api) -> Result<(), String> {
+    let Some(seen) = api.seen.borrow().clone() else { return Ok(()) };
+    if api.pin.as_deref() == Some(seen.as_str()) {
+        return Ok(());
+    }
+    save_with(root, name, |s| s["streaming"]["certSha256"] = json!(seen)).map(|_| ())
+}
+
+fn forget_certificate(root: &Path, name: &str) -> Result<(), String> {
+    save_with(root, name, |s| {
+        if let Some(o) = s["streaming"].as_object_mut() {
+            o.shift_remove("certSha256");
+        }
+    }).map(|_| ())
 }
 
 // Assert-GuestStillOn.
@@ -42,6 +60,7 @@ pub fn wait_sunshine(api: &Api, timeout_sec: u64, message: &str, machine: Option
     loop {
         match api.get("/api/clients/list") {
             Ok(_) => return Ok(()),
+            Err(e) if sunshine::is_certificate_error(&e) => return Err(e),
             Err(e) => {
                 if let Some((root, name)) = machine {
                     still_on(root, name, false)?;
@@ -607,6 +626,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             let web = sunshine_api(&saved, "")?;
             guestops::reset_streaming_identity(name, &web.user, &web.password)?;
             save_with(&root, name, |s| s["pendingIdentityReset"] = json!(false))?;
+            forget_certificate(&root, name)?;
             ctx.progress("Restarting Windows to finish");
             // The next checks must see the restarted Windows, not the one still shutting down.
             power::restart_machine(&root, name, ctx)?;
@@ -779,9 +799,15 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
         let ep = endpoint(&root, name, 1200, ctx)?;
         address = ep.address.clone();
-        let api = sunshine_api(&saved, &address)?;
+        let mut api = sunshine_api(&saved, &address)?;
+        // Pairing again is the person's way to accept a new certificate (streaming reinstalled in the machine).
+        if r.pair {
+            api.pin = None;
+        }
         let waiting = if !guest { "Waiting for Sunshine (the first start installs Windows and streaming; it can take several minutes)" } else { "Waiting for Sunshine" };
         wait_sunshine(&api, 900, waiting, Some((&root, name)), ctx)?;
+        keep_certificate(&root, name, &api)?;
+        api.pin = api.seen.borrow().clone().or(api.pin.take());
         if js::truthy(&streaming_cfg["virtualDisplay"]) {
             let only = js::truthy(&streaming_cfg["disableHyperVVideo"]) || saved["use"].as_str() == Some("agent");
             set_virtual_display(&api, only, guest.then_some(name), ctx)?;
@@ -925,9 +951,9 @@ mod tests {
             ("bitrateKbps", json!(10)), ("bitrateKbps", json!("9999999")), ("codec", json!("HEVC --x")), ("codec", json!("--display-mode"))] {
             let mut client = json!({ "app": "Desktop" });
             client[key] = value.clone();
-            assert!(stream_arguments("ip", client.as_object().unwrap()).unwrap_err().starts_with("Invalid"), "{key}: {value}");
+            assert!(stream_arguments("ip", "", client.as_object().unwrap()).unwrap_err().starts_with("Invalid"), "{key}: {value}");
         }
-        let fine = stream_arguments("ip", json!({ "app": "Desktop", "codec": "av1", "bitrateKbps": "20000" }).as_object().unwrap()).unwrap();
+        let fine = stream_arguments("ip", "", json!({ "app": "Desktop", "codec": "av1", "bitrateKbps": "20000" }).as_object().unwrap()).unwrap();
         assert_eq!(&fine[3..7], ["--bitrate", "20000", "--video-codec", "AV1"]);
     }
 
