@@ -356,16 +356,15 @@ pub fn resolve_admin_prompt(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
     if !["Allow", "Deny"].iter().any(|a| a.eq_ignore_ascii_case(answer)) {
         return Err(format!("Cannot validate argument on parameter 'Answer'. The argument \"{answer}\" does not belong to the set \"Allow,Deny\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again."));
     }
-    let prompt_id = match args.get("PromptId") {
-        Some(Value::Number(n)) if n.as_i64().is_some() => n.as_i64().unwrap_or_default(),
-        Some(Value::String(s)) if s.trim().parse::<i64>().is_ok() => s.trim().parse().unwrap_or_default(),
-        _ => return Err(PASS.into()),
+    // [int] as PowerShell binds it: a list of one is its item, halves round to even, text is parsed.
+    let raw = match args.get("PromptId") {
+        Some(Value::Array(a)) if a.len() == 1 => a[0].clone(),
+        Some(v) => v.clone(),
+        None => Value::Null,
     };
+    let prompt_id = super::library::ps_int(&raw).map_err(|e| format!("Cannot process argument transformation on parameter 'PromptId'. {e}"))?;
     if prompt_id < 1 {
         return Err(format!("Cannot validate argument on parameter 'PromptId'. The {prompt_id} argument is less than the minimum allowed range of 1. Supply an argument that is greater than or equal to 1 and then try the command again."));
-    }
-    if prompt_id > i32::MAX as i64 {
-        return Err(PASS.into());
     }
     let reply = if answer.eq_ignore_ascii_case("Allow") { "yes" } else { "no" };
     let changed = || "The prompt changed or closed. Check the new one before answering.".to_string();
@@ -401,10 +400,15 @@ fn protect(text: &str) -> Result<String, String> {
 pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Credential"])?;
     let name = name_arg(args, "Name")?;
-    let credential = args.get("Credential").and_then(Value::as_object);
-    let (Some(user), Some(password)) = (credential.and_then(|c| c.get("user")).and_then(Value::as_str), credential.and_then(|c| c.get("password")).and_then(Value::as_str)) else {
-        return Err(PASS.into());
+    // The bridge made a credential of {user, password} only; anything else made PowerShell ask for one, which no one
+    // can answer here.
+    let credential = match args.get("Credential") {
+        None | Some(Value::Null) => return Err("Cannot bind argument to parameter 'Credential' because it is null.".into()),
+        Some(Value::Object(c)) if c.contains_key("user") && c.contains_key("password") => c,
+        Some(_) => return Err("Cannot process argument transformation on parameter 'Credential'. A credential with a user and a password is needed.".into()),
     };
+    let (user, password) = (ps_string(&credential["user"]), ps_string(&credential["password"]));
+    let (user, password) = (user.as_str(), password.as_str());
     let root = paths::default_root()?;
     let mut saved = load_state(&root, name)?;
     if power_state(&load_vm(&root, name)?) == "Running" {
