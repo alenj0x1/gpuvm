@@ -19,6 +19,9 @@ const APP_UNINSTALL: &str = include_str!("../../../../guest/run/app-uninstall.ps
 const PROMPT_ANSWER: &str = include_str!("../../../../guest/run/admin-prompt-answer.ps1");
 const SHARED_DISK_SETUP: &str = include_str!("../../../../guest/run/shared-disk-setup.ps1");
 const SHARED_DISK_CLOSE: &str = include_str!("../../../../guest/run/shared-disk-close.ps1");
+const BOOT_TIME: &str = include_str!("../../../../guest/run/boot-time.ps1");
+const AGENT_REMOVAL: &str = include_str!("../../../../guest/run/agent-removal.ps1");
+const AGENT_INSTALLER: &str = include_str!("../../../../guest/agent/install.ps1");
 const ADMIN_PROMPT_DIR: &str = r"C:\Program Files\GpuVM\AdminPrompt";
 // Invoke-Guest's own limit: the longest a guest script may run.
 const GUEST_TIMEOUT: u64 = 585;
@@ -422,6 +425,162 @@ pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
     saved["guest"] = json!({ "user": user, "password": protect(password)? });
     state::save(&root, name, &saved)?;
     Ok(vec![json!({ "name": name, "guestCredential": true })])
+}
+
+fn boot_time(name: &str) -> Result<String, String> {
+    Ok(guest::text(guest::run(name, BOOT_TIME, &[], GUEST_TIMEOUT)?.first().unwrap_or(&Value::Null), 40))
+}
+
+fn agent_removal(name: &str) -> Result<Value, String> {
+    Ok(guest::run(name, AGENT_REMOVAL, &[json!(AGENT_INSTALLER)], GUEST_TIMEOUT)?.pop().unwrap_or(Value::Null))
+}
+
+fn reboot_needed(r: &Value) -> bool {
+    r.is_object() && js::truthy(&r["rebootNeeded"])
+}
+
+// After the restart the removal runs again to delete the user and its profile; false when that is left for later.
+fn complete_agent_removal(root: &Path, name: &str, boot_before: &str, ctx: &mut Ctx) -> Result<bool, String> {
+    if !boot_before.is_empty() {
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while Instant::now() < deadline {
+            if boot_time(name).is_ok_and(|now| !now.is_empty() && now != boot_before) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        wait_ready(root, name, ctx, 1800, "Waiting for Windows")?;
+    }
+    let r = match agent_removal(name) {
+        Ok(r) => r,
+        Err(e) => {
+            ctx.warning(&format!("Couldn't finish removing the agent inside '{name}': {e}"));
+            return Ok(false);
+        }
+    };
+    let signed_in = list_of(&r["notes"]).iter().any(|n| ps_string(n).to_lowercase().contains("signed in"));
+    Ok(!(reboot_needed(&r) && signed_in))
+}
+
+fn uninstall_agent_in(root: &Path, name: &str, ctx: &mut Ctx) -> Result<Value, String> {
+    let saved = load_state(root, name)?;
+    let vm = load_vm(root, name)?;
+    let mut pending = false;
+    if power_state(&vm) == "Running" {
+        if js::truthy(&saved["guest"]) {
+            ctx.progress("Removing the agent from the machine");
+            let removed = (|| -> Result<bool, String> {
+                let boot = boot_time(name).unwrap_or_default();
+                let r = agent_removal(name)?;
+                if reboot_needed(&r) {
+                    ctx.progress("Restarting Windows in the machine to finish");
+                    let _ = guest::run(name, "Restart-Computer -Force", &[], GUEST_TIMEOUT);
+                    return complete_agent_removal(root, name, &boot, ctx);
+                }
+                Ok(true)
+            })();
+            match removed {
+                Ok(done) => pending = !done,
+                Err(e) => {
+                    ctx.warning(&format!("Couldn't remove the agent inside '{name}': {e}"));
+                    pending = true;
+                }
+            }
+        }
+    } else {
+        ctx.warning(&format!("'{name}' is off: the agent's user is removed the next time the machine is opened."));
+        pending = true;
+    }
+    let mut saved = load_state(root, name)?;
+    if let Some(o) = saved.as_object_mut() {
+        o.shift_remove("agent");
+        o.shift_remove("use");
+        if pending {
+            o.insert("agentRemovalPending".into(), json!(true));
+        } else {
+            o.shift_remove("agentRemovalPending");
+        }
+    }
+    state::save(root, name, &saved)?;
+    Ok(json!({ "name": name, "removalPending": pending }))
+}
+
+pub fn uninstall_agent(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name"])?;
+    let name = name_arg(args, "Name")?;
+    let root = paths::default_root()?;
+    uninstall_agent_in(&root, name, ctx).map(|v| vec![v])
+}
+
+fn in_set(param: &str, value: &str, set: &[&str]) -> Result<(), String> {
+    if set.iter().any(|s| s.eq_ignore_ascii_case(value)) {
+        return Ok(());
+    }
+    Err(format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not belong to the set \"{}\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again.", set.join(",")))
+}
+
+// Installing the agent in a running machine (Install-GpuVMAgent) still runs in the module, with its streaming setup.
+pub fn set_use(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Use"])?;
+    let name = name_arg(args, "Name")?;
+    let usage = name_arg(args, "Use")?;
+    in_set("Use", usage, &["agent", "none"])?;
+    let root = paths::default_root()?;
+    let saved = load_state(&root, name)?;
+    if usage.eq_ignore_ascii_case("none") {
+        if js::truthy(&saved["agent"]) {
+            uninstall_agent_in(&root, name, ctx)?;
+        }
+        let mut saved = load_state(&root, name)?;
+        if let Some(o) = saved.as_object_mut() {
+            o.shift_remove("use");
+        }
+        state::save(&root, name, &saved)?;
+        return Ok(vec![json!({ "name": name, "use": "none" })]);
+    }
+    if power_state(&load_vm(&root, name)?) == "Running" {
+        return Err(PASS.into());
+    }
+    let mut saved = saved;
+    saved["use"] = json!("agent");
+    if saved["config"]["vm"]["network"]["isolation"] == json!(false) {
+        saved["config"]["vm"]["network"]["isolation"] = json!(true);
+    }
+    let user = match &saved["agent"]["signInAs"] {
+        v if js::truthy(v) => v.clone(),
+        _ => json!("agent"),
+    };
+    state::save(&root, name, &saved)?;
+    power::sync_isolation(&root, name, Some(&saved), ctx)?;
+    let mut saved = load_state(&root, name)?;
+    if !js::truthy(&saved["agent"]) {
+        saved["agent"] = json!({});
+    }
+    saved["agent"]["pending"] = json!(true);
+    saved["agent"]["signInAs"] = user;
+    state::save(&root, name, &saved)?;
+    ctx.warning(&format!("'{name}' is off: the agent is installed the next time this runs with the machine on."));
+    Ok(vec![json!({ "name": name, "use": "agent", "pending": true })])
+}
+
+pub fn set_agent_user(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "User"])?;
+    let name = name_arg(args, "Name")?;
+    let user = name_arg(args, "User")?;
+    in_set("User", user, &["agent", "own"])?;
+    let root = paths::default_root()?;
+    let mut saved = load_state(&root, name)?;
+    if !js::truthy(&saved["agent"]) {
+        return Err(format!("'{name}' doesn't have GpuVM's agent. Set its use to Agent first."));
+    }
+    if power_state(&load_vm(&root, name)?) == "Running" {
+        return Err(PASS.into());
+    }
+    saved["agent"]["signInAs"] = json!(user);
+    saved["agent"]["pending"] = json!(true);
+    state::save(&root, name, &saved)?;
+    ctx.warning(&format!("'{name}' is off: the change is made the next time the agent is installed with the machine on."));
+    Ok(vec![json!({ "name": name, "user": user, "pending": true })])
 }
 
 // A shared disk on a running machine: online with a drive letter (and Steam's library for games). The letter, or "".
