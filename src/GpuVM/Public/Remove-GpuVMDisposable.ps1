@@ -2,7 +2,7 @@ function Remove-GpuVMDisposable {
     <#
     .SYNOPSIS
     Deletes the disposable machines that were used and are off, with their disks, and the folders of disposable
-    machines left behind (Hyper-V no longer knows them). Running ones are never touched. The app runs it when a
+    machines left behind (no machine record names them). Running ones are never touched. The app runs it when a
     disposable machine turns off and when it starts.
     With -Name, only that machine, at once (without the grace a disposable machine that never started gets): it must
     be disposable and off; anything else is refused. An agent session may only name a copy it made itself (the

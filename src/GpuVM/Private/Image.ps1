@@ -78,7 +78,7 @@ function New-WindowsVhdx {
     if (Test-Path -LiteralPath $Path) { throw "The disk $Path already exists." }
     $base = Get-WindowsBaseDisk -ImageFile $ImageFile -ImageIndex $ImageIndex -Edition $Edition -Language $Language
     if ($Type -eq 'Fixed') {
-        # Hyper-V writes the whole fixed disk; it can't be run at low priority.
+        # A fixed disk is written whole; it can't be run at low priority.
         Write-Step "Creating a fixed $SizeGB GB disk (it writes the whole disk; takes a few minutes)"
         Convert-VHD -Path $base -DestinationPath $Path -VHDType Fixed -ErrorAction Stop
         (Get-Item -LiteralPath $Path).IsReadOnly = $false

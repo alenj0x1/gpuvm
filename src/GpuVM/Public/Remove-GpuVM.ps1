@@ -1,7 +1,7 @@
 function Remove-GpuVM {
     <#
     .SYNOPSIS
-    Removes the VM from Hyper-V. With -DeleteDisk it also deletes its folder and disk (cannot be undone).
+    Removes the VM from GpuVM. With -DeleteDisk it also deletes its folder and disk (cannot be undone).
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param(

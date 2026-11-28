@@ -73,7 +73,7 @@ function Protect-GpuVMSharedFolder {
     if ($LASTEXITCODE -ne 0) { throw "Couldn't set the permissions of $Path." }
 }
 
-# Hyper-V can't be trusted to grow a differencing disk: exactly the template's size.
+# A differencing disk isn't grown afterwards: exactly the template's size.
 function New-TemplateCloneConfig {
     param(
         [Parameter(Mandatory)][System.Collections.IDictionary]$Config,

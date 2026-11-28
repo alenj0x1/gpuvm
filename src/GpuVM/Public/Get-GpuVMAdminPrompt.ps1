@@ -2,8 +2,8 @@ function Get-GpuVMAdminPrompt {
     <#
     .SYNOPSIS
     Windows administrator prompts open in running GpuVM machines captured with WGC (which can't stream them):
-    name, prompt id, program, publisher and whether those two are still being read. Light (Hyper-V data exchange, no
-    PowerShell Direct): the app polls it.
+    name, prompt id, program, publisher and whether those two are still being read. Light (one read through GpuVM's
+    agent): the app polls it.
     .PARAMETER WithWatched
     Returns { watched, prompts } instead: also how many machines are watched (on, streaming with WGC), so the app's
     notices-only mode knows when to end.

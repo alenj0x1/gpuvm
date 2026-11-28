@@ -1,7 +1,7 @@
 ﻿function Get-GpuVMOverview {
     <#
     .SYNOPSIS
-    All Hyper-V VMs with their state and live usage (CPU, memory, GPU), whether created with GpuVM or not.
+    All GpuVM machines with their state and live usage (CPU, memory, GPU).
     This is what the app polls every few seconds.
     #>
     [CmdletBinding()]

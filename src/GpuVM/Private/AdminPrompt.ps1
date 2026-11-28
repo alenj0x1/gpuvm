@@ -34,7 +34,7 @@ function Install-GuestAdminPrompt {
 # Guest-controlled: callers rebuild what they use from short, checked strings.
 function Get-GuestKvpJson {
     param([Parameter(Mandatory)]$VM, [Parameter(Mandatory)][string]$Key)
-    # The agent reads the guest's GpuVM registry items (what Hyper-V's data exchange carried before).
+    # The agent reads the guest's GpuVM registry items.
     $text = try { [string](Invoke-GpuVMHcsAgent -Name $VM.Name -Method 'sys.kvp' -Params @{ op = 'get'; key = $Key } -TimeoutSec 5).Result['value'] } catch { '' }
     if (-not $text -or $text.Length -gt 2048) { return $null }
     $(try { $text | ConvertFrom-Json } catch { $null })

@@ -36,7 +36,7 @@ function Import-GpuVMSharedDisk {
     $partition = $null
     $mounted = $false
     try {
-        # Hyper-V keeps the disk open while attached, even with the VM off; it is attached again in finally.
+        # A machine keeps the disk open while attached, even when it is off; it is attached again in finally.
         if ($attachment) { $attachment | Remove-VMHardDiskDrive }
         New-Item -ItemType Directory -Path $accessPath | Out-Null
         Mount-VHD -Path $disk['path'] -NoDriveLetter

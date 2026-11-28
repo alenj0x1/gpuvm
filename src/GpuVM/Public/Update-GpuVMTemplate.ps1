@@ -74,7 +74,7 @@ function Add-TemplateLayer {
     $index = $Template['layerPaths'].Count
     $layerName = "$n.$index.vhdx"
     $layer = Join-Path $Template['dir'] $layerName
-    # Hyper-V only opens a disk whose name ends in .vhdx.
+    # Windows' disk engine only opens a disk whose name ends in .vhdx.
     $building = Join-Path $Template['dir'] "$n.$index.building.vhdx"
     $metaPath = Join-Path $Template['dir'] 'template.json'
     # Only one update per template: the marker is created, never overwritten (a second run stops here).
