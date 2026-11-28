@@ -39,15 +39,15 @@ InModuleScope GpuVM {
         It 'max-performance inherits from balanced and base' {
             $p = Resolve-GpuVMProfile -Name 'max-performance'
             ($p['chain'] -join ',') | Should Be 'base,balanced,max-performance'
-            $p['vm']['cpu']['reservePercent'] | Should Be 100
-            $p['vm']['network']['switch'] | Should Be 'Default Switch'
-            $p['backend'] | Should Be 'hyperv-gpup'
+            $p['vm']['cpu']['count'] | Should Be 8
+            $p['vm']['network']['isolation'] | Should Be $true
+            $p['backend'] | Should Be 'hcs'
         }
 
         It 'the override wins without touching the rest' {
             $p = Resolve-GpuVMProfile -Name 'balanced' -Override @{ vm = @{ cpu = @{ count = 4 } } }
             $p['vm']['cpu']['count'] | Should Be 4
-            $p['vm']['cpu']['relativeWeight'] | Should Be 100
+            $p['vm']['memoryGB'] | Should Be 8
         }
 
         It 'lists are replaced entirely' {
@@ -113,7 +113,7 @@ InModuleScope GpuVM {
             $new = Resolve-GpuVMSettings -State @{ config = $config } -Profile 'balanced'
             $new['vm']['disk']['type'] | Should Be 'Fixed'
             $new['streaming']['client']['fps'] | Should Be 120
-            $new['vm']['cpu']['reservePercent'] | Should Be 0
+            $new['vm']['cpu']['count'] | Should Be 8
         }
 
         It 'validates before applying: rejects memory that leaves no headroom for the host' {
@@ -256,17 +256,6 @@ InModuleScope GpuVM {
     }
 
     Describe 'GPU-P' {
-        It 'at 100 % uses the maximum of each resource' {
-            $s = Get-GpuPartitionSettings -Percent 100
-            $s['MaxPartitionVRAM'] | Should Be 1000000000
-            $s['MaxPartitionEncode'] | Should Be ([uint64]::MaxValue)
-            $s.Count | Should Be 12
-        }
-
-        It 'at 50 % assigns half' {
-            (Get-GpuPartitionSettings -Percent 50)['OptimalPartitionCompute'] | Should Be 500000000
-        }
-
         It 'copies the DriverStore to HostDriverStore and loose files to the same path' {
             $store = Join-Path $TestDrive 'src\nv_dispi.inf_amd64_test'
             New-Item -ItemType Directory $store -Force | Out-Null
@@ -308,9 +297,12 @@ InModuleScope GpuVM {
             Test-Path (Join-Path $outside 'keep.txt') | Should Be $true
         }
 
-        It 'the hyperv-gpup backend implements every operation' {
-            $b = Get-GpuVMBackend 'hyperv-gpup'
+        It 'the hcs backend implements every operation, and machines and profiles naming older backends get it' {
+            $b = Get-GpuVMBackend 'hcs'
             foreach ($op in $script:BackendOperations) { $b.Operations.ContainsKey($op) | Should Be $true }
+            (Get-GpuVMBackend 'hyperv-gpup').Name | Should Be 'hcs'
+            (Get-GpuVMBackend 'auto').Name | Should Be 'hcs'
+            Test-Throws { Get-GpuVMBackend 'other' } | Should Be $true
         }
     }
 
@@ -704,20 +696,7 @@ InModuleScope GpuVM {
     }
 
     Describe 'Network isolation' {
-        $acl = { param($w, $action, $dir, $ip, $proto = 'ANY', $local = 'ANY', $remote = 'ANY', $stateful = $false)
-            [pscustomobject]@{ Weight = $w; Action = $action; Direction = $dir; RemoteIPAddress = $ip; Protocol = $proto; LocalPort = $local; RemotePort = $remote; Stateful = $stateful } }
-        $applied = { param($ip, $base)
-            $rules = @(Get-GpuVMIsolationRules -HostAddress $ip)
-            $w = $base + $rules.Count
-            foreach ($r in $rules) {
-                $p = if ($r.Contains('Protocol')) { $r['Protocol'] } else { 'ANY' }
-                $l = if ($r.Contains('LocalPort')) { $r['LocalPort'] } else { 'ANY' }
-                $rp = if ($r.Contains('RemotePort')) { $r['RemotePort'] } else { 'ANY' }
-                & $acl $w $r['Action'] $r['Direction'] $r['RemoteIPAddress'] $p $l $rp ([bool]$r['Stateful'])
-                $w--
-            }
-        }
-        $state = @{ config = @{ vm = @{ network = @{ switch = 'Default Switch' } } } }
+        $state = @{ config = @{ vm = @{ network = @{ isolation = $true } } } }
 
         It 'is on unless it was turned off explicitly' {
             Get-GpuVMNetworkIsolation -State $state | Should Be $true
@@ -725,71 +704,14 @@ InModuleScope GpuVM {
             Get-GpuVMNetworkIsolation -State @{ config = @{ vm = @{ network = @{ isolation = $false } } } } | Should Be $false
         }
 
-        It 'blocks private networks, multicast and IPv6, and lets only DHCP, DNS and Moonlight replies reach the host' {
-            $rules = @(Get-GpuVMIsolationRules -HostAddress '172.29.96.1')
-            $deny = @($rules | Where-Object { $_['Action'] -eq 'Deny' })
-            foreach ($range in '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10', '224.0.0.0/4', '::/0') {
-                @($deny | Where-Object { $_['RemoteIPAddress'] -eq $range -and $_['Direction'] -eq 'Outbound' }).Count | Should Be 1
-            }
-            $allow = @($rules | Where-Object { $_['Action'] -eq 'Allow' })
-            @($allow | Where-Object { $_['RemoteIPAddress'] -ne '172.29.96.1' }).Count | Should Be 0
-            (@($allow | Where-Object { $_['Direction'] -eq 'Outbound' } | ForEach-Object { $_['RemotePort'] } | Sort-Object -Unique) -join ',') | Should Be '53,67'
-            @($allow | Where-Object { $_['Direction'] -eq 'Inbound' -and -not $_['Stateful'] }).Count | Should Be 0
-            $rules[0]['Action'] | Should Be 'Allow'
-            $rules[-1]['Action'] | Should Be 'Deny'
-        }
-
-        It 'does nothing when the rules already match the host address' {
-            Mock Get-VMNetworkAdapterExtendedAcl { & $applied '172.29.96.1' 20000 }
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'Default Switch' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ SwitchType = 'Internal' } }
-            Mock Get-GpuVMHostNetwork { [pscustomobject]@{ Address = '172.29.96.1'; PrefixLength = 20 } }
-            Mock Add-VMNetworkAdapterExtendedAcl {}
-            Mock Remove-VMNetworkAdapterExtendedAcl {}
+        It 'is applied by the machine''s record, at its next start' {
+            Mock Sync-HcsIsolation { }
             Update-GpuVMNetworkIsolation -Name 'vm' -State $state
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 0 -Exactly -Scope It
-            Assert-MockCalled Remove-VMNetworkAdapterExtendedAcl -Times 0 -Exactly -Scope It
+            Assert-MockCalled Sync-HcsIsolation -Times 1 -Exactly -Scope It -ParameterFilter { $Name -eq 'vm' }
         }
 
-        It 'adds the new rules in the free block before removing the old ones when the host address changed' {
-            $script:calls = [System.Collections.Generic.List[string]]::new()
-            Mock Get-VMNetworkAdapterExtendedAcl { & $applied '172.29.96.1' 20000 }
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'Default Switch' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ SwitchType = 'Internal' } }
-            Mock Get-GpuVMHostNetwork { [pscustomobject]@{ Address = '172.18.0.1'; PrefixLength = 20 } }
-            Mock Add-VMNetworkAdapterExtendedAcl { $script:calls.Add("add $Weight $RemoteIPAddress") }
-            Mock Remove-VMNetworkAdapterExtendedAcl { $script:calls.Add('remove') }
-            Update-GpuVMNetworkIsolation -Name 'vm' -State $state
-            $adds = @($script:calls | Where-Object { $_ -like 'add *' })
-            $adds.Count | Should Be 12
-            @($adds | Where-Object { [int]($_ -split ' ')[1] -lt 20100 }).Count | Should Be 0
-            @($adds | Where-Object { $_ -like '*172.29.96.1' }).Count | Should Be 0
-            $script:calls.IndexOf('remove') | Should BeGreaterThan $script:calls.LastIndexOf($adds[-1])
-        }
-
-        It 'removes its rules, and only its own, when turned off or on an external switch' {
-            Mock Get-VMNetworkAdapterExtendedAcl { @(& $applied '172.29.96.1' 20000) + @(& $acl 500 'Deny' 'Outbound' '8.8.8.8') }
-            Mock Remove-VMNetworkAdapterExtendedAcl {}
-            Mock Add-VMNetworkAdapterExtendedAcl {}
-            Update-GpuVMNetworkIsolation -Name 'vm' -State @{ config = @{ vm = @{ network = @{ isolation = $false } } } }
-            Assert-MockCalled Remove-VMNetworkAdapterExtendedAcl -Times 12 -Exactly -Scope It -ParameterFilter { $Weight -ge 20000 }
-            Assert-MockCalled Remove-VMNetworkAdapterExtendedAcl -Times 0 -Exactly -Scope It -ParameterFilter { $Weight -eq 500 }
-
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'LAN' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ SwitchType = 'External' } }
-            Update-GpuVMNetworkIsolation -Name 'vm' -State $state -WarningAction SilentlyContinue
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 0 -Exactly -Scope It
-        }
-
-        It 'without the host address it still applies the blocks' {
-            Mock Get-VMNetworkAdapterExtendedAcl { @() }
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'Default Switch' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ SwitchType = 'Internal' } }
-            Mock Get-GpuVMHostNetwork { throw 'no address' }
-            Mock Add-VMNetworkAdapterExtendedAcl {}
-            Update-GpuVMNetworkIsolation -Name 'vm' -State $state -WarningAction SilentlyContinue
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 7 -Exactly -Scope It -ParameterFilter { $Action -eq 'Deny' }
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 0 -Exactly -Scope It -ParameterFilter { $Action -eq 'Allow' }
+        It 'an agent machine is isolated whatever its config says' {
+            Get-GpuVMNetworkIsolation -State @{ use = 'agent'; config = @{ vm = @{ network = @{ isolation = $false } } } } | Should Be $true
         }
     }
 
@@ -965,18 +887,17 @@ InModuleScope GpuVM {
     Describe 'Rename' {
         $global:RenameTestId = [guid]'6b0a8f1e-3c55-4c1e-9a7a-1f2d3e4c5b6a'
 
-        # A VM folder as Hyper-V and GpuVM leave it: configuration, disk named after the VM and gpuvm.json.
+        # A machine folder as GpuVM leaves it: disk.vhdx, restore points and gpuvm.json.
         function New-RenameFixture {
             $root = [IO.Path]::GetFullPath((Join-Path $TestDrive ([guid]::NewGuid().ToString('n'))))
             $dir = Join-Path $root 'win10'
-            New-Item -ItemType Directory (Join-Path $dir 'Virtual Machines'), (Join-Path $dir 'Virtual Hard Disks') | Out-Null
-            'config' | Set-Content (Join-Path $dir "Virtual Machines\$global:RenameTestId.vmcx")
-            'disk' | Set-Content (Join-Path $dir 'Virtual Hard Disks\win10.vhdx')
+            New-Item -ItemType Directory $dir | Out-Null
+            'disk' | Set-Content (Join-Path $dir 'disk.vhdx')
             $state = [ordered]@{
                 name         = 'win10'
-                backend      = 'hyperv-gpup'
+                backend      = 'hcs'
                 vmDir        = $dir
-                vhdPath      = Join-Path $dir 'Virtual Hard Disks\win10.vhdx'
+                vhdPath      = Join-Path $dir 'disk.vhdx'
                 lastOpenedAt = '2026-11-01T10:00:00.0000000-05:00'
                 streaming    = [ordered]@{ user = 'gpuvm'; password = 'x'; pairedClient = 'HOST-PC' }
                 config       = [ordered]@{ streaming = [ordered]@{ client = [ordered]@{ fps = 120; monitor = 'primary' } } }
@@ -986,73 +907,39 @@ InModuleScope GpuVM {
             [pscustomobject]@{ Root = $root; Dir = $dir; State = $state }
         }
 
-        function Set-HyperVMocks([string]$Dir) {
-            $global:RenameTestDir = $Dir
-            Mock Get-VM { [pscustomobject]@{ Name = 'win10'; Id = $global:RenameTestId; State = 'Off'; ConfigurationLocation = $global:RenameTestDir
-                    SnapshotFileLocation = $global:RenameTestDir; SmartPagingFilePath = $global:RenameTestDir } }
-            Mock Rename-VM { }
-            # Hyper-V moves the configuration folder itself.
-            Mock Move-VMStorage {
-                $from = @(Get-ChildItem (Split-Path $VirtualMachinePath -Parent) -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'Virtual Machines') })[0]
-                Move-Item (Join-Path $from.FullName 'Virtual Machines') (Join-Path $VirtualMachinePath 'Virtual Machines')
-            }
-            Mock Get-VMHardDiskDrive {
-                [pscustomobject]@{ Path = Join-Path $global:RenameTestDir 'Virtual Hard Disks\win10.vhdx'; ControllerType = 'SCSI'; ControllerNumber = 0; ControllerLocation = 0 }
-                [pscustomobject]@{ Path = 'C:\GpuVM\.shared\juegos.vhdx'; ControllerType = 'SCSI'; ControllerNumber = 0; ControllerLocation = 1 }
-            }
-            Mock Set-VMHardDiskDrive { }
-        }
-
-        It 'renames the VM, its folder, disk and state, keeping pairing, client settings and last opened' {
+        It 'the service moves the folder; the state follows it, keeping pairing, client settings and last opened' {
             $f = New-RenameFixture
-            Set-HyperVMocks $f.Dir
-            $new = Rename-HyperVGpuPVM -Name 'win10' -NewName 'juegos' -State $f.State 6>$null
+            Mock Get-GpuVMHcsRoot { $f.Root }
+            # The service's rename moves the whole folder (gpuvm.json with it).
+            Mock Invoke-GpuVMHcs { Move-Item (Join-Path $f.Root $Arguments[2]) (Join-Path $f.Root $Arguments[3]); @{ name = $Arguments[3] } } -ParameterFilter { $Arguments[0] -eq 'rename' }
+            $new = Invoke-GpuVMBackend -Backend 'hcs' -Operation Rename -Arguments 'win10', 'juegos', $f.State 6>$null
             $newDir = Join-Path $f.Root 'juegos'
             $new['vmDir'] | Should Be $newDir
-            $new['vhdPath'] | Should Be (Join-Path $newDir 'Virtual Hard Disks\juegos.vhdx')
+            $new['vhdPath'] | Should Be (Join-Path $newDir 'disk.vhdx')
             Test-Path $f.Dir | Should Be $false
-            Test-Path $new['vhdPath'] | Should Be $true
-            Test-Path (Join-Path $newDir "Virtual Machines\$global:RenameTestId.vmcx") | Should Be $true
             $saved = Read-JsonFile (Join-Path $newDir 'gpuvm.json')
             $saved['name'] | Should Be 'juegos'
             $saved['vhdPath'] | Should Be $new['vhdPath']
             $saved['streaming']['pairedClient'] | Should Be 'HOST-PC'
             $saved['config']['streaming']['client']['fps'] | Should Be 120
             $saved['lastOpenedAt'] | Should Not BeNullOrEmpty
-            Assert-MockCalled Rename-VM -Times 1 -Exactly -Scope It -ParameterFilter { $NewName -eq 'juegos' }
-            Assert-MockCalled Move-VMStorage -Times 1 -Exactly -Scope It -ParameterFilter { $VirtualMachinePath -eq $newDir -and $SnapshotFilePath -eq $newDir }
-            Assert-MockCalled Set-VMHardDiskDrive -Times 1 -Exactly -Scope It -ParameterFilter { $VMName -eq 'juegos' -and $Path -eq $new['vhdPath'] }
+            Assert-MockCalled Invoke-GpuVMHcs -Times 1 -Exactly -Scope It -ParameterFilter { $Arguments[0] -eq 'rename' -and $Arguments[2] -eq 'win10' -and $Arguments[3] -eq 'juegos' }
         }
 
-        It 'undoes every step when one fails, leaving the VM as it was' {
+        It 'a failed rename in the service leaves the state as it was' {
             $f = New-RenameFixture
-            Set-HyperVMocks $f.Dir
+            Mock Get-GpuVMHcsRoot { $f.Root }
+            Mock Invoke-GpuVMHcs { throw 'win10 is running; it is renamed with it off' } -ParameterFilter { $Arguments[0] -eq 'rename' }
             $before = Get-Content -Raw $f.State['statePath']
-            Mock Set-VMHardDiskDrive { throw 'disk busy' } -ParameterFilter { $Path -like '*juegos.vhdx' }
-            $message = try { Rename-HyperVGpuPVM -Name 'win10' -NewName 'juegos' -State $f.State 6>$null; '' } catch { $_.Exception.Message }
-            $message | Should Match 'disk busy'
-            $message | Should Match 'left as it was'
-            Test-Path (Join-Path $f.Root 'juegos') | Should Be $false
-            Test-Path (Join-Path $f.Dir 'Virtual Hard Disks\win10.vhdx') | Should Be $true
+            $message = try { Invoke-GpuVMBackend -Backend 'hcs' -Operation Rename -Arguments 'win10', 'juegos', $f.State 6>$null; '' } catch { $_.Exception.Message }
+            $message | Should Match 'running'
             Get-Content -Raw $f.State['statePath'] | Should Be $before
-            Assert-MockCalled Rename-VM -Times 1 -Exactly -Scope It -ParameterFilter { $NewName -eq 'win10' }
-            Assert-MockCalled Move-VMStorage -Times 2 -Exactly -Scope It
-        }
-
-        It 'only changes the name when it differs in case, keeping the folder' {
-            $f = New-RenameFixture
-            Set-HyperVMocks $f.Dir
-            $new = Rename-HyperVGpuPVM -Name 'win10' -NewName 'Win10' -State $f.State 6>$null
-            $new['vmDir'] | Should Be $f.Dir
-            (Read-JsonFile $f.State['statePath'])['name'] | Should Be 'Win10'
-            Assert-MockCalled Move-VMStorage -Times 0 -Exactly -Scope It
         }
 
         It 'validates the new name as creating does and only renames a VM that is off' {
             $f = New-RenameFixture
             Mock Assert-Admin { }
             Mock Get-GpuVMState { $f.State }
-            Mock Get-VMSnapshot { }
             Mock Invoke-GpuVMBackend { }
             Mock Get-VM { }
             Mock Get-VM { [pscustomobject]@{ Name = 'win10'; Id = $global:RenameTestId; State = 'Off' } } -ParameterFilter { $Name -eq 'win10' }
@@ -1082,12 +969,6 @@ InModuleScope GpuVM {
     }
 
     Describe 'Administrator prompts' {
-        It 'escapes the host item it sends to the guest' {
-            $xml = [xml](ConvertTo-KvpItemText -Key 'GpuVMAdminPromptAnswer' -Value '{"a":"<b>&"}')
-            $xml.SelectSingleNode("/INSTANCE/PROPERTY[@NAME='Data']/VALUE").InnerText | Should Be '{"a":"<b>&"}'
-            $xml.SelectSingleNode("/INSTANCE/PROPERTY[@NAME='Source']/VALUE").InnerText | Should Be '0'
-        }
-
         It 'reads a prompt from a watcher with or without a one-time code' {
             Mock Get-VM { [pscustomobject]@{ State = 'Running'; Id = [guid]::NewGuid() } }
             Mock Get-GuestKvpJson { [pscustomobject]@{ open = $true; id = 42; app = 'cmd'; publisher = 'Microsoft Windows' } }
@@ -1502,7 +1383,6 @@ InModuleScope GpuVM {
             Mock New-PSSession { [pscustomobject]@{ Name = 'fake' } }
             Mock Close-AgentSession { }
             Mock Wait-GuestReady { }
-            Mock Assert-AgentSwitch { $script:calls.Add('switch checked') }
             Mock Enable-GuestHyperVVideo { $script:calls.Add('video on'); 'ok' }
             Mock Restart-GpuVMCold { $script:calls.Add('restart') }
             Mock Update-GpuVMNetworkIsolation { $script:calls.Add('isolated') }
@@ -1536,7 +1416,7 @@ InModuleScope GpuVM {
             $r = Install-GpuVMAgent -Name vm1
             $r.vmId | Should Be '0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b'
             $r.exeSent | Should Be $true
-            ($script:calls -join ',') | Should Be 'switch checked,video on,setup,copy-to-session C:\Windows\Temp\GpuVMAgentSetup-1\gpuvm-agent.exe,copy-to-session C:\Windows\Temp\GpuVMAgentSetup-1\VERSION,install,cleanup,winget,isolated,restart'
+            ($script:calls -join ',') | Should Be 'video on,setup,copy-to-session C:\Windows\Temp\GpuVMAgentSetup-1\gpuvm-agent.exe,copy-to-session C:\Windows\Temp\GpuVMAgentSetup-1\VERSION,install,cleanup,winget,isolated,restart'
             $r.winget | Should Be 'current'
             $script:sentSecret.GetType().Name | Should Be 'Byte[]'
             $script:sentSecret.Length | Should Be 32
@@ -1551,7 +1431,7 @@ InModuleScope GpuVM {
             $script:sameBuild = $true
             $r = Install-GpuVMAgent -Name vm1
             $r.exeSent | Should Be $false
-            ($script:calls -join ',') | Should Be 'switch checked,video on,setup,fast-copy,install,cleanup,winget,isolated,restart'
+            ($script:calls -join ',') | Should Be 'video on,setup,fast-copy,install,cleanup,winget,isolated,restart'
         }
         It 'a failed winget install leaves the agent installed and says so' {
             Mock Install-GuestWinget { throw 'no room' }
@@ -2046,7 +1926,7 @@ InModuleScope GpuVM {
             Mock Assert-GpuVMNameFree { }
             Mock Read-GpuVMTemplate { @{ name = 't'; sizeGB = 64; edition = 'Pro'; streaming = @{}; guest = @{}; vhdPath = 'x' } }
             Mock Test-GpuVMHost { @() }
-            Mock Resolve-GpuVMProfile { @{ backend = 'hyperv-gpup' } }
+            Mock Resolve-GpuVMProfile { @{ backend = 'hcs' } }
             Mock New-TemplateCloneConfig { @{ backend = 'hyperv-gpup' } }
             Mock Invoke-GpuVMBackend { [ordered]@{ name = 'copy1' } }
             Mock Save-GpuVMState { }
@@ -2065,7 +1945,7 @@ InModuleScope GpuVM {
 InModuleScope GpuVM {
     Describe 'Memory of template copies and agent machines' {
         It 'a copy keeps the template''s memory and processors; the override wins' {
-            $tpl = @{ config = @{ vm = @{ memoryGB = 4; cpu = @{ count = 4; reservePercent = 0 } } } }
+            $tpl = @{ config = @{ vm = @{ memoryGB = 4; cpu = @{ count = 4 } } } }
             $o = Get-TemplateMachineOverride -Template $tpl -Override $null
             "$($o.vm.memoryGB) $($o.vm.cpu.count)" | Should Be '4 4'
             $o = Get-TemplateMachineOverride -Template $tpl -Override @{ vm = @{ memoryGB = 6 } }
@@ -2196,7 +2076,7 @@ InModuleScope GpuVM {
             Mock Assert-Admin { }
             Mock Assert-GpuVMNameFree { }
             Mock Test-GpuVMHost { @() }
-            Mock Resolve-GpuVMProfile { @{ backend = 'hyperv-gpup' } }
+            Mock Resolve-GpuVMProfile { @{ backend = 'hcs' } }
             Mock New-TemplateCloneConfig { @{ backend = 'hyperv-gpup'; vm = @{ network = @{ isolation = $false } } } }
             Mock Invoke-GpuVMBackend { $script:cloneConfig = $Arguments[0].Config; [ordered]@{ name = 'copy1' } }
             Mock Save-GpuVMState { $script:saved = $State }
@@ -2219,27 +2099,21 @@ InModuleScope GpuVM {
 
 InModuleScope GpuVM {
     Describe 'Deleting a machine never stops half-way on its agent registration' {
-        It 'the VM and its folder go even when the registration can''t be removed; a warning says so' {
-            New-Item -ItemType Directory (Join-Path $TestDrive 'GpuVM') -Force | Out-Null
-            # The long form of the path (TestDrive can be an 8.3 short path; the backend compares full paths).
-            $script:testRoot = (Get-Item -LiteralPath (Join-Path $TestDrive 'GpuVM')).FullName
-            $script:testRoot = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($script:testRoot).Path
-            $script:testRoot = [IO.Path]::GetFullPath($script:testRoot)
-            $dir = Join-Path $script:testRoot 'copy1'
+        It 'a machine removed keeping its disk loses its record even when the registration can''t be removed' {
+            $root = Join-Path $TestDrive 'GpuVM-keep'
+            $dir = Join-Path $root 'copy1'
             New-Item -ItemType Directory $dir -Force | Out-Null
-            Set-Content (Join-Path $dir 'copy1.vhdx') 'disk'
-            Set-Content (Join-Path $dir 'gpuvm.json') '{}'
-            Mock Get-GpuVMDefaultRoot { $script:testRoot }
-            Mock Get-VM { [pscustomobject]@{ State = 'Off'; Id = [guid]'0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b' } }
-            Mock Stop-VM { }
-            Mock Remove-VM { $script:vmRemoved = $true }
+            Set-Content (Join-Path $dir 'disk.vhdx') 'disk'
+            Set-Content (Join-Path $dir 'hcs-machine.json') '{"vmId":"0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b"}'
+            Mock Get-GpuVMHcsRoot { $root }
+            Mock Test-GpuVMHcsMachine { $true }
+            Mock Invoke-GpuVMHcs { @{} }
             Mock Remove-GpuVMAgentRegistration { throw 'Access to the path secret is denied.' }
-            $script:vmRemoved = $false
-            $w = Invoke-GpuVMBackend -Backend 'hyperv-gpup' -Operation Remove -Arguments 'copy1', @{ vmDir = $dir }, $true 3>&1
-            $script:vmRemoved | Should Be $true
-            Test-Path $dir | Should Be $false
-            ($w | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }).Message | Should Match 'within the hour'
+            Invoke-GpuVMBackend -Backend 'hcs' -Operation Remove -Arguments 'copy1', @{ vmDir = $dir }, $false
+            Test-Path (Join-Path $dir 'hcs-machine.json') | Should Be $false
+            Test-Path (Join-Path $dir 'disk.vhdx') | Should Be $true
             Assert-MockCalled Remove-GpuVMAgentRegistration -Times 1 -Exactly -Scope It
+            Assert-MockCalled Invoke-GpuVMHcs -Times 0 -Exactly -Scope It -ParameterFilter { $Arguments[0] -eq 'delete' }
         }
     }
 }
@@ -2250,59 +2124,20 @@ InModuleScope GpuVM {
             Get-GpuVMNetworkIsolation -State @{ use = 'agent'; config = @{ vm = @{ network = @{ isolation = $false } } } } | Should Be $true
             Get-GpuVMNetworkIsolation -State @{ config = @{ vm = @{ network = @{ isolation = $false } } } } | Should Be $false
         }
-        It 'an agent machine refuses a switch where it can''t be isolated' {
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'LAN' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ Name = 'LAN'; SwitchType = 'External' } }
-            Test-Throws { Assert-AgentSwitch -Name a } | Should Be $true
-            Mock Get-VMSwitch { [pscustomobject]@{ Name = 'Default Switch'; SwitchType = 'Internal' } }
-            Assert-AgentSwitch -Name a
-            Mock Get-VMSwitch { $null }
-            Test-Throws { Assert-AgentSwitch -Name a } | Should Be $true
-        }
-        It 'an agent machine is checked on every adapter, not only the first (security review 2026-11-21)' {
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'Default Switch' }; [pscustomobject]@{ SwitchName = 'LAN' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ Name = $Name; SwitchType = $(if ($Name -eq 'LAN') { 'External' } else { 'Internal' }) } }
-            Mock Get-VMNetworkAdapterExtendedAcl { @() }
-            Mock Get-GpuVMHostNetwork { [pscustomobject]@{ Address = '172.29.96.1'; PrefixLength = 20 } }
-            Mock Add-VMNetworkAdapterExtendedAcl { }
-            Mock Remove-VMNetworkAdapterExtendedAcl { }
-            Test-Throws { Update-GpuVMNetworkIsolation -Name a -State @{ use = 'agent'; config = @{ vm = @{} } } } | Should Be $true
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 0 -Scope It
-            Update-GpuVMNetworkIsolation -Name a -State @{ config = @{ vm = @{} } } -WarningAction SilentlyContinue
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 12 -Exactly -Scope It
-        }
-        It 'a disconnected first adapter doesn''t leave the others without rules' {
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = '' }; [pscustomobject]@{ SwitchName = 'Default Switch' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ Name = 'Default Switch'; SwitchType = 'Internal' } }
-            Mock Get-VMNetworkAdapterExtendedAcl { @() }
-            Mock Get-GpuVMHostNetwork { [pscustomobject]@{ Address = '172.29.96.1'; PrefixLength = 20 } }
-            Mock Add-VMNetworkAdapterExtendedAcl { }
-            Update-GpuVMNetworkIsolation -Name a -State @{ use = 'agent'; config = @{ vm = @{} } }
-            Assert-MockCalled Add-VMNetworkAdapterExtendedAcl -Times 12 -Exactly -Scope It
-        }
-        It 'the module''s Start-VM and Restart-VM refuse an agent machine on a LAN switch, whoever calls them' {
-            Mock Get-GpuVMState { @{ use = 'agent'; config = @{ vm = @{} } } }
-            Mock Get-VMNetworkAdapter { [pscustomobject]@{ SwitchName = 'Default Switch' }; [pscustomobject]@{ SwitchName = 'LAN' } }
-            Mock Get-VMSwitch { [pscustomobject]@{ Name = $Name; SwitchType = $(if ($Name -eq 'LAN') { 'External' } else { 'Internal' }) } }
-            Mock Invoke-GpuPowerTransition { $script:powered = $true }
-            $script:powered = $false
-            Test-Throws { Start-VM -Name a } | Should Be $true
-            Test-Throws { Restart-VM -Name a -Force } | Should Be $true
-            $script:powered | Should Be $false
-            Mock Get-GpuVMState { @{ config = @{ vm = @{} } } }
+        It 'the module''s Start-VM starts the machine from its record, one GPU machine at a time' {
+            Mock Start-HcsMachine { $script:started = $Name }
+            Mock Invoke-GpuPowerTransition { & $Do }
+            $script:started = $null
             Start-VM -Name a
-            $script:powered | Should Be $true
-            Mock Get-GpuVMState { throw 'not a GpuVM machine' }
-            $script:powered = $false
-            Start-VM -Name a
-            $script:powered | Should Be $true
+            $script:started | Should Be 'a'
+            Assert-MockCalled Invoke-GpuPowerTransition -Times 1 -Exactly -Scope It -ParameterFilter { $UntilUp }
         }
         It 'an agent session copies only a template made for agents' {
             Mock Assert-Admin { }
             Mock Assert-GpuVMNameFree { }
             Mock Test-GpuVMHost { @() }
-            Mock Resolve-GpuVMProfile { @{ backend = 'hyperv-gpup' } }
-            Mock New-TemplateCloneConfig { @{ backend = 'hyperv-gpup'; vm = @{} } }
+            Mock Resolve-GpuVMProfile { @{ backend = 'hcs' } }
+            Mock New-TemplateCloneConfig { @{ backend = 'hcs'; vm = @{} } }
             Mock Invoke-GpuVMBackend { [ordered]@{ name = 'copy1' } }
             Mock Save-GpuVMState { $script:saved = $State }
             Mock Write-Step { }
@@ -2433,44 +2268,23 @@ InModuleScope GpuVM {
             $script:saved -join ',' | Should Be 'True,False'
             Test-GpuVMDisposableDone -State $script:st -VMState 'Off' | Should Be $true
         }
-        It 'removes a finished stop job, and leaves one Hyper-V hasn''t completed (removing it ends the process)' {
-            $script:removed = [System.Collections.Generic.List[string]]::new()
-            Mock Remove-Job { foreach ($j in @($Job)) { if ($j) { $script:removed.Add("$($j.State)") } } }
-            # Real jobs (Remove-Job only takes those): one already finished, one still going.
-            $done = Start-ThreadJob { 1 }
-            $null = $done | Microsoft.PowerShell.Core\Wait-Job
-            $going = Start-ThreadJob { Start-Sleep -Seconds 30 }
-            foreach ($script:jobNow in $done, $going) {
-                Mock Stop-VM { $script:jobNow }
-                $script:states = [System.Collections.Generic.Queue[string]]::new([string[]]@('Running', 'Off', 'Off'))
-                Mock Get-VM { [pscustomobject]@{ State = $script:states.Dequeue() } }
-                Stop-GpuVMBounded -Name c
-            }
-            $seen = $script:removed -join ','
-            $going | Stop-Job; $done, $going | Microsoft.PowerShell.Core\Remove-Job -Force
-            $seen | Should Be 'Completed'
-        }
         It 'turns it off when Windows doesn''t shut down in time' {
             Mock Write-Warning { }
-            Mock Stop-VM { $script:calls.Add("stop $([bool]$TurnOff)"); if ($TurnOff) { $script:offNow = $true }; [pscustomobject]@{ State = 'Completed' } }
+            Mock Stop-VM { $script:calls.Add("stop $([bool]$TurnOff)"); if ($TurnOff) { $script:offNow = $true } }
             $script:offNow = $false
             Mock Get-VM { [pscustomobject]@{ State = $(if ($script:offNow) { 'Off' } else { 'Running' }); Id = [guid]::Empty } }
-            Restart-GpuVMCold -Name c -ShutdownTimeoutSec 0
+            Restart-GpuVMCold -Name c -ShutdownTimeoutSec 5
             ($script:calls -join ',') | Should Be 'stop False,stop True,start'
-        }
-        It 'ends its worker process when Hyper-V won''t turn it off, and says so when even that fails' {
-            Mock Write-Warning { }
-            Mock Stop-VM { $script:calls.Add("stop $([bool]$TurnOff)"); [pscustomobject]@{ State = 'Running' } }
-            $script:offNow = $false
-            $script:vmId = [guid]'12039a8d-294d-4b80-a677-40d70914339e'
-            Mock Get-VM { [pscustomobject]@{ State = $(if ($script:offNow) { 'Off' } else { 'Running' }); Id = $script:vmId } }
-            Mock Get-CimInstance { @([pscustomobject]@{ ProcessId = 42; CommandLine = "vmwp.exe 12039a8d-294d-4b80-a677-40d70914339e" }, [pscustomobject]@{ ProcessId = 7; CommandLine = 'vmwp.exe another' }) }
-            Mock Stop-Process { $script:calls.Add("kill $Id"); $script:offNow = $true }
-            Restart-GpuVMCold -Name c -ShutdownTimeoutSec 0 -TurnOffTimeoutSec 0
-            ($script:calls -join ',') | Should Be 'stop False,stop True,kill 42,start'
-            Mock Stop-Process { }
-            $script:offNow = $false
             $script:calls.Clear()
+            $script:offNow = $false
+            # No time for Windows: it is turned off at once.
+            Restart-GpuVMCold -Name c -ShutdownTimeoutSec 0
+            ($script:calls -join ',') | Should Be 'stop True,start'
+        }
+        It 'says so, and never starts it, when it can''t be turned off' {
+            Mock Write-Warning { }
+            Mock Stop-VM { $script:calls.Add("stop $([bool]$TurnOff)") }
+            Mock Get-VM { [pscustomobject]@{ State = 'Running'; Id = [guid]::Empty } }
             Test-Throws { Restart-GpuVMCold -Name c -ShutdownTimeoutSec 0 -TurnOffTimeoutSec 0 } | Should Be $true
             $script:calls -contains 'start' | Should Be $false
             Test-GpuVMDisposableDone -State $script:st -VMState 'Off' | Should Be $true
@@ -2729,6 +2543,98 @@ InModuleScope GpuVM {
             Mock Invoke-HcsGuest { 'hcs' }
             Mock Microsoft.PowerShell.Core\Invoke-Command { 'core' }
             Invoke-Command -ScriptBlock { 1 } | Should Be 'core'
+        }
+    }
+}
+
+Describe 'No Hyper-V' {
+    It 'every machine and disk command the module calls is its own (none goes to Hyper-V''s module)' {
+        $root = Join-Path $repo 'src\GpuVM'
+        $defined = @{}
+        $calls = [Collections.Generic.List[string]]::new()
+        foreach ($f in Get-ChildItem $root -Recurse -Filter *.ps1) {
+            $ast = [Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+            foreach ($fn in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $defined[$fn.Name] = $true }
+            foreach ($c in $ast.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true)) {
+                $n = $c.GetCommandName()
+                if ($n -and ($n -like 'Hyper-V\*' -or $n -match '^[A-Za-z]+-(VM|VHD)[A-Za-z]*$')) { $calls.Add("$n ($($f.Name):$($c.Extent.StartLineNumber))") }
+            }
+        }
+        (@($calls | Where-Object { -not $defined[($_ -split ' ')[0]] }) -join '; ') | Should Be ''
+    }
+}
+
+InModuleScope GpuVM {
+    Describe 'Moving machines made with Hyper-V' {
+        BeforeEach {
+            $script:root = Join-Path $TestDrive ([guid]::NewGuid().ToString('n'))
+            $script:dir = Join-Path $script:root 'old1'
+            New-Item -ItemType Directory (Join-Path $script:dir 'Virtual Hard Disks') -Force | Out-Null
+            Set-Content (Join-Path $script:dir 'Virtual Hard Disks\old1.vhdx') 'disk'
+            $script:oldId = '0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b'
+            $state = [ordered]@{ name = 'old1'; backend = 'hyperv-gpup'; vmDir = $script:dir; vhdPath = (Join-Path $script:dir 'Virtual Hard Disks\old1.vhdx')
+                config = @{ vm = @{ memoryGB = 4; cpu = @{ count = 2 } }; gpu = @{ match = 'NVIDIA' } }; agentChannel = @{ vmId = $script:oldId }
+                streaming = @{ pairedClient = 'HOST-PC' }; statePath = (Join-Path $script:dir 'gpuvm.json') }
+            Save-GpuVMState $state
+            Mock Assert-Admin { }
+            Mock Write-Step { }
+            Mock Get-GpuVMDefaultRoot { $script:root }
+            Mock Get-GpuVMHcsRoot { $script:root }
+            Mock New-HcsMachineFromDisk { Set-Content (Join-Path $script:dir 'hcs-machine.json') '{}'; $script:dir }
+            Mock Install-HcsAgent { [ordered]@{ vmId = 'c4db4891-b8bd-52a3-8e0f-c1831f1a6050'; version = '0.5.0'; offline = $true } }
+            Mock Remove-GpuVMAgentRegistration { }
+            Mock Remove-HyperVLegacyMachine { }
+        }
+
+        It 'leaves a machine that is on in Hyper-V, and says why' {
+            Mock Get-HyperVLegacyMachine { [pscustomobject]@{ Name = 'old1'; Id = $script:oldId; State = 'Running'; Disks = 1 } }
+            $r = @(Move-GpuVMHyperVMachine -Confirm:$false)
+            $r[0].moved | Should Be $false
+            $r[0].reason | Should Match 'running in Hyper-V'
+            Assert-MockCalled New-HcsMachineFromDisk -Times 0 -Exactly -Scope It
+            Test-Path (Join-Path $script:dir 'Virtual Hard Disks\old1.vhdx') | Should Be $true
+        }
+
+        It 'keeps the disk and settings, gets a new agent, and forgets Hyper-V''s machine and registration' {
+            Mock Get-HyperVLegacyMachine { [pscustomobject]@{ Name = 'old1'; Id = $script:oldId; State = 'Off'; Disks = 2 } }
+            $r = @(Move-GpuVMHyperVMachine -Confirm:$false)
+            $r[0].moved | Should Be $true
+            @($r[0].notes).Count | Should Be 1
+            Test-Path (Join-Path $script:dir 'disk.vhdx') | Should Be $true
+            $saved = Read-JsonFile (Join-Path $script:dir 'gpuvm.json')
+            $saved['backend'] | Should Be 'hcs'
+            Split-Path $saved['vhdPath'] -Leaf | Should Be 'disk.vhdx'
+            Split-Path (Split-Path $saved['vhdPath'] -Parent) -Leaf | Should Be 'old1'
+            $saved['agentChannel']['vmId'] | Should Be 'c4db4891-b8bd-52a3-8e0f-c1831f1a6050'
+            $saved['streaming']['pairedClient'] | Should Be 'HOST-PC'
+            Assert-MockCalled New-HcsMachineFromDisk -Times 1 -Exactly -Scope It -ParameterFilter { $InPlace -and $Name -eq 'old1' }
+            Assert-MockCalled Remove-GpuVMAgentRegistration -Times 1 -Exactly -Scope It -ParameterFilter { $VMId -eq $script:oldId }
+            Assert-MockCalled Remove-HyperVLegacyMachine -Times 1 -Exactly -Scope It -ParameterFilter { $Id -eq $script:oldId }
+            # Moved already: a second pass does nothing.
+            @(Move-GpuVMHyperVMachine -Confirm:$false).Count | Should Be 0
+        }
+
+        It 'puts the disk back where it was when the agent can''t be installed' {
+            Mock Get-HyperVLegacyMachine { $null }
+            Mock Install-HcsAgent { throw 'no Windows volume on the machine''s disk' }
+            $r = @(Move-GpuVMHyperVMachine -Confirm:$false)
+            $r[0].moved | Should Be $false
+            $r[0].reason | Should Match 'no Windows volume'
+            Test-Path (Join-Path $script:dir 'Virtual Hard Disks\old1.vhdx') | Should Be $true
+            Test-Path (Join-Path $script:dir 'disk.vhdx') | Should Be $false
+            Test-Path (Join-Path $script:dir 'hcs-machine.json') | Should Be $false
+            (Read-JsonFile (Join-Path $script:dir 'gpuvm.json'))['backend'] | Should Be 'hyperv-gpup'
+        }
+
+        It 'refuses a disk outside the machine''s folder' {
+            Mock Get-HyperVLegacyMachine { $null }
+            $state = Read-JsonFile (Join-Path $script:dir 'gpuvm.json')
+            $state['vhdPath'] = 'D:\elsewhere\old1.vhdx'
+            $state['statePath'] = Join-Path $script:dir 'gpuvm.json'
+            Save-GpuVMState $state
+            $r = @(Move-GpuVMHyperVMachine -Confirm:$false)
+            $r[0].reason | Should Match 'isn''t in its folder'
+            Assert-MockCalled New-HcsMachineFromDisk -Times 0 -Exactly -Scope It
         }
     }
 }

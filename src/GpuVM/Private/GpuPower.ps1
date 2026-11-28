@@ -1,5 +1,5 @@
-﻿# One GPU-P machine changes power at a time: overlapping transitions on one GPU hung a guest into a 0x9F blue screen.
-# Start-VM, Stop-VM and Restart-VM below shadow Hyper-V's own inside this module, so every caller takes the mutex.
+﻿# One GPU machine changes power at a time: overlapping transitions on one GPU hung a guest into a 0x9F blue screen.
+# Every caller goes through Start-VM, Stop-VM and Restart-VM below, so every caller takes the mutex.
 
 $script:GpuPowerMutexName = 'Global\GpuVM.GpuPower'
 $script:GpuPowerWaitSec = 300
@@ -67,30 +67,20 @@ function Invoke-GpuPowerTransition {
 function Start-VM {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Name)
-    # HCS machines share the GPU the same way: their power changes wait their turn too.
-    if (Test-GpuVMHcsMachine -Name $Name) { return Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Start-HcsMachine -Name $Name } }
-    # An agent machine never starts with an adapter on a switch where it isn't isolated (Network.ps1).
-    Assert-AgentMachineSwitch -Name $Name
-    Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Invoke-WithGpuChoice -Name $Name -Do { Hyper-V\Start-VM -Name $Name } }
+    Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Start-HcsMachine -Name $Name }
 }
 
+# -AsJob only asks Windows to shut down (or pulls the plug with -TurnOff) and returns: the caller waits for the
+# machine to be off and decides what to do when it isn't.
 function Stop-VM {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Name, [switch]$Force, [switch]$TurnOff, [switch]$AsJob)
-    if (Test-GpuVMHcsMachine -Name $Name) { return Invoke-GpuPowerTransition -Name $Name -Do { Stop-HcsMachine -Name $Name -TurnOff:$TurnOff } }
-    $splat = @{ Name = $Name; Force = $Force; TurnOff = $TurnOff }
-    # A job goes on after this returns: its caller holds the mutex around it when it matters (Stop-GpuVMBounded).
-    if ($AsJob) { return Hyper-V\Stop-VM @splat -AsJob }
-    Invoke-GpuPowerTransition -Name $Name -Do { Hyper-V\Stop-VM @splat }
+    if ($AsJob) { return Request-HcsShutdown -Name $Name -TurnOff:$TurnOff }
+    Invoke-GpuPowerTransition -Name $Name -Do { Stop-HcsMachine -Name $Name -TurnOff:$TurnOff }
 }
 
 function Restart-VM {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Name, [string]$Type, [switch]$Force, [switch]$Wait, [string]$For, [int]$Timeout)
-    if (Test-GpuVMHcsMachine -Name $Name) { return Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Restart-HcsMachine -Name $Name -Wait:$Wait } }
-    $splat = @{ Name = $Name; Force = $Force }
-    if ($Type) { $splat['Type'] = $Type }
-    if ($Wait) { $splat['Wait'] = $true; $splat['For'] = $For; $splat['Timeout'] = $Timeout }
-    Assert-AgentMachineSwitch -Name $Name
-    Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Hyper-V\Restart-VM @splat }
+    Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Restart-HcsMachine -Name $Name -Wait:$Wait }
 }

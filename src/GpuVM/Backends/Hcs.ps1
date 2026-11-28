@@ -35,12 +35,14 @@ function Get-HcsChecks {
     $checks
 }
 
+# -InPlace: the machine is made around the disk.vhdx already in its folder.
 function New-HcsMachineFromDisk {
-    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][System.Collections.IDictionary]$Config, [Parameter(Mandatory)][string]$Source, [switch]$Own)
+    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][System.Collections.IDictionary]$Config, [string]$Source, [switch]$Own, [switch]$InPlace)
     $root = Get-GpuVMHcsRoot
     $memory = [string]([int64]$Config['vm']['memoryGB'] * 1024)
     $cpus = [string]$Config['vm']['cpu']['count']
-    $arguments = @('create', $root, $Name, $Source, $memory, $cpus, '--gpu', (Get-HcsGpuChoice -Config $Config))
+    $from = if ($InPlace) { '--in-place' } elseif ($Source) { $Source } else { throw 'A disk for the machine is needed.' }
+    $arguments = @('create', $root, $Name, $from, $memory, $cpus, '--gpu', (Get-HcsGpuChoice -Config $Config))
     if ($Own) { $arguments += '--own-disk' }
     $null = Invoke-GpuVMHcs $arguments
     Clear-GpuVMHcsCache
@@ -55,7 +57,7 @@ function Install-HcsAgent {
     [ordered]@{ vmId = $r['vmId']; version = $package.Version; installedAt = (Get-Date).ToString('o'); offline = $true }
 }
 
-Register-GpuVMBackend -Name 'hcs' -Description 'Host Compute Service with GPU-PV; works on every Windows edition (no Hyper-V needed).' -Operations @{
+Register-GpuVMBackend -Name 'hcs' -Description 'Host Compute Service with GPU-PV; works on every Windows edition.' -Operations @{
     Test       = { param($Config) Get-HcsChecks -Config $Config }
 
     New        = {
@@ -125,12 +127,27 @@ Register-GpuVMBackend -Name 'hcs' -Description 'Host Compute Service with GPU-PV
         $null = Invoke-GpuVMHcs @('set', $root, $Name, '--memory-mb', [string]([int64]$Config['vm']['memoryGB'] * 1024), '--cpus', [string]$Config['vm']['cpu']['count'], '--gpu', (Get-HcsGpuChoice -Config $Config))
         Clear-GpuVMHcsCache
         $disk = Join-Path (Join-Path $root $Name) 'disk.vhdx'
-        if ($Config['vm']['disk']['sizeGB']) { Expand-HyperVGpuPDisk -Path $disk -SizeGB $Config['vm']['disk']['sizeGB'] }
+        if ($Config['vm']['disk']['sizeGB']) { Expand-GpuVMDisk -Path $disk -SizeGB $Config['vm']['disk']['sizeGB'] }
     }
 
-    SyncDriver = { param($Name, $State) Sync-HyperVGpuPDriver -Name $Name -State $State }
+    SyncDriver = { param($Name, $State) Sync-GpuVMDriverFiles -Name $Name -State $State }
 
-    Rename     = { param($Name, $NewName, $State) throw 'Renaming isn''t available yet for machines that run without Hyper-V.' }
+    Rename     = {
+        param($Name, $NewName, $State)
+        $root = Get-GpuVMHcsRoot
+        Write-Step "Renaming the machine to '$NewName'"
+        # The service moves the folder, points the restore points at it and keeps the machine's agent.
+        $null = Invoke-GpuVMHcs @('rename', $root, $Name, $NewName)
+        Clear-GpuVMHcsCache
+        $dir = Join-Path $root $NewName
+        $renamed = Merge-Hashtable -Base $State
+        $renamed['name'] = $NewName
+        $renamed['vmDir'] = $dir
+        $renamed['vhdPath'] = Join-Path $dir 'disk.vhdx'
+        $renamed['statePath'] = Join-Path $dir 'gpuvm.json'
+        Save-GpuVMState $renamed
+        $renamed
+    }
 
     Remove     = {
         param($Name, $State, $DeleteDisk)

@@ -34,22 +34,10 @@ function Install-GuestAdminPrompt {
 # Guest-controlled: callers rebuild what they use from short, checked strings.
 function Get-GuestKvpJson {
     param([Parameter(Mandatory)]$VM, [Parameter(Mandatory)][string]$Key)
-    # Machines without Hyper-V have no data exchange: their agent reads the same registry items.
-    if (Test-HcsVMObject $VM) {
-        $text = try { [string](Invoke-GpuVMHcsAgent -Name $VM.Name -Method 'sys.kvp' -Params @{ op = 'get'; key = $Key } -TimeoutSec 5).Result['value'] } catch { '' }
-        if (-not $text -or $text.Length -gt 2048) { return $null }
-        return $(try { $text | ConvertFrom-Json } catch { $null })
-    }
-    $kvp = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_KvpExchangeComponent -Filter "SystemName='$($VM.Id.Guid.ToUpper())'" -ErrorAction SilentlyContinue
-    foreach ($item in @($kvp.GuestExchangeItems)) {
-        if (-not $item) { continue }
-        $xml = [xml]$item
-        if ($xml.SelectSingleNode("/INSTANCE/PROPERTY[@NAME='Name']/VALUE").InnerText -ne $Key) { continue }
-        $text = $xml.SelectSingleNode("/INSTANCE/PROPERTY[@NAME='Data']/VALUE").InnerText
-        if (-not $text -or $text.Length -gt 2048) { return $null }
-        return $(try { $text | ConvertFrom-Json } catch { $null })
-    }
-    $null
+    # The agent reads the guest's GpuVM registry items (what Hyper-V's data exchange carried before).
+    $text = try { [string](Invoke-GpuVMHcsAgent -Name $VM.Name -Method 'sys.kvp' -Params @{ op = 'get'; key = $Key } -TimeoutSec 5).Result['value'] } catch { '' }
+    if (-not $text -or $text.Length -gt 2048) { return $null }
+    $(try { $text | ConvertFrom-Json } catch { $null })
 }
 
 function Get-GuestAdminPromptState {
@@ -79,34 +67,13 @@ function Get-GuestAdminPrompt {
     [pscustomobject]@{ id = $state.id; app = $state.app; publisher = $state.publisher; reading = $state.reading }
 }
 
-# Host KVP items appear in the guest under HKLM\SOFTWARE\Microsoft\Virtual Machine\External, writable only by SYSTEM and administrators.
-function ConvertTo-KvpItemText {
-    param([Parameter(Mandatory)][string]$Key, [AllowEmptyString()][string]$Value)
-    $k = [Security.SecurityElement]::Escape($Key)
-    $v = [Security.SecurityElement]::Escape($Value)
-    "<INSTANCE CLASSNAME=`"Msvm_KvpExchangeDataItem`"><PROPERTY NAME=`"Data`" TYPE=`"string`"><VALUE>$v</VALUE></PROPERTY><PROPERTY NAME=`"Name`" TYPE=`"string`"><VALUE>$k</VALUE></PROPERTY><PROPERTY NAME=`"Source`" TYPE=`"uint16`"><VALUE>0</VALUE></PROPERTY></INSTANCE>"
-}
-
+# Host items appear in the guest under HKLM\SOFTWARE\Microsoft\Virtual Machine\External (the agent writes them there,
+# where only SYSTEM and administrators can).
 function Invoke-HostKvpMethod {
     param([Parameter(Mandatory)]$VM, [Parameter(Mandatory)][ValidateSet('AddKvpItems', 'ModifyKvpItems', 'RemoveKvpItems')][string]$Method,
         [Parameter(Mandatory)][string]$Key, [AllowEmptyString()][string]$Value = '')
-    if (Test-HcsVMObject $VM) {
-        $op = if ($Method -eq 'RemoveKvpItems') { 'remove' } else { 'set' }
-        $null = Invoke-GpuVMHcsAgent -Name $VM.Name -Method 'sys.kvp' -Params @{ op = $op; key = $Key; value = $Value } -TimeoutSec 10
-        return
-    }
-    $svc = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_VirtualSystemManagementService
-    $system = Get-CimInstance -Namespace root\virtualization\v2 -ClassName Msvm_ComputerSystem -Filter "Name='$($VM.Id.Guid.ToUpper())'"
-    $r = Invoke-CimMethod -InputObject $svc -MethodName $Method -Arguments @{ TargetSystem = $system; DataItems = @(ConvertTo-KvpItemText $Key $Value) }
-    if ($r.ReturnValue -eq 4096) {
-        for ($i = 0; $i -lt 200; $i++) {
-            $job = Get-CimInstance -InputObject $r.Job
-            if ($job.JobState -ge 7) { if ($job.JobState -ne 7) { throw "$Method`: $($job.ErrorDescription)" }; return }
-            Start-Sleep -Milliseconds 10
-        }
-        throw "$Method`: no answer"
-    }
-    if ($r.ReturnValue -ne 0) { throw "$Method`: $($r.ReturnValue)" }
+    $op = if ($Method -eq 'RemoveKvpItems') { 'remove' } else { 'set' }
+    $null = Invoke-GpuVMHcsAgent -Name $VM.Name -Method 'sys.kvp' -Params @{ op = $op; key = $Key; value = $Value } -TimeoutSec 10
 }
 
 function Set-HostKvpItem {

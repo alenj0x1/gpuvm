@@ -23,7 +23,6 @@ function Install-GpuVMAgent {
     $vm = Get-VM -Name $Name -ErrorAction Stop
     if ($vm.State -ne 'Running') { throw "Start '$Name' first: the agent is installed into the running machine." }
     $credential = Get-GpuVMGuestCredential -State $state
-    Assert-AgentSwitch -Name $Name
     if (-not $credential) { throw "GpuVM doesn't know the account of '$Name'. Save it first (Set-GpuVMGuestCredential)." }
     $package = Get-AgentPackage
     $vmId = $vm.Id.Guid.ToLowerInvariant()

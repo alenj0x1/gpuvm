@@ -13,9 +13,11 @@ function Stop-GpuVMAll {
     if (-not $running) { return }
     Write-Step "Shutting down $(($running.Name) -join ', ')"
     foreach ($vm in $running) { $null = Register-GuestUpdateBeforeShutdown -Name $vm.Name }
-    $jobs = foreach ($vm in $running) { Stop-VM -Name $vm.Name -Force -AsJob }
-    $null = $jobs | Wait-Job -Timeout $TimeoutSec
-    # Only finished jobs: removing one Hyper-V hasn't completed yet ends the PowerShell process.
-    $jobs | Where-Object { $_.State -in 'Completed', 'Failed', 'Stopped' } | Remove-Job -Force
+    foreach ($vm in $running) { Stop-VM -Name $vm.Name -Force -AsJob }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline -and @($running | Where-Object { (Get-VM -Name $_.Name -ErrorAction SilentlyContinue).State -ne 'Off' }).Count) {
+        Clear-GpuVMHcsCache
+        Start-Sleep -Seconds 2
+    }
     foreach ($vm in $running) { [ordered]@{ name = $vm.Name; state = (Get-VM -Name $vm.Name).State.ToString() } }
 }

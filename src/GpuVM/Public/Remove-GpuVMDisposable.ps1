@@ -37,8 +37,8 @@ function Remove-GpuVMDisposable {
             Stop-VM -Name $vm.Name -Force -AsJob | Out-Null
         }
     }
-    # If Hyper-V doesn't answer, nothing is swept: an empty list would make every disposable machine's folder look left behind.
-    $all = try { @(Get-VM -ErrorAction Stop) } catch { Write-Warning "Hyper-V didn't answer; nothing is deleted now: $($_.Exception.Message)"; return }
+    # If the service doesn't answer, nothing is swept: an empty list would make every disposable machine's folder look left behind.
+    $all = try { @(Get-VM -ErrorAction Stop) } catch { Write-Warning "GpuVM's service didn't answer; nothing is deleted now: $($_.Exception.Message)"; return }
     foreach ($vm in $all) {
         $known[$vm.Name] = $true
         $state = try { Get-GpuVMState -Name $vm.Name } catch { $null }

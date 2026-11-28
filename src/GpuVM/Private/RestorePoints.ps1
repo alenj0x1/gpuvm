@@ -1,4 +1,5 @@
-# Hyper-V refuses checkpoints on a VM with a GPU partition (even Off, even Standard): points are differencing disks.
+# Restore points are differencing disks: the machine's disk becomes the point and a new, empty disk on top of it takes
+# its place (the machine's record names the disk by its path, which doesn't change).
 
 $script:MaxRestorePoints = 10
 $script:RestorePointFreeGB = 10
@@ -41,7 +42,7 @@ function Stop-GpuVMForDisk {
     $true
 }
 
-# Hyper-V grants a VM access to its disk file only on first attach: a file made again at that path needs the old one's entries.
+# A file made again at a disk's path keeps the old one's entries (the machine's worker is granted access at each start).
 function Copy-GpuVMDiskAccess {
     param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
     $source = Get-Acl -LiteralPath $From
@@ -55,13 +56,12 @@ function Copy-GpuVMDiskAccess {
     if ($changed) { Set-Acl -LiteralPath $To -AclObject $target }
 }
 
+# The machine opens its disk by path at every start: a disk made again at that path is the one it uses.
 function Update-GpuVMDiskAttachment {
     param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Path)
     $full = [IO.Path]::GetFullPath($Path)
     $drive = Get-VMHardDiskDrive -VMName $Name | Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -eq $full } | Select-Object -First 1
     if (-not $drive) { throw "The disk $Path isn't connected to the machine '$Name'." }
-    Set-VMHardDiskDrive -VMName $Name -ControllerType $drive.ControllerType -ControllerNumber $drive.ControllerNumber `
-        -ControllerLocation $drive.ControllerLocation -Path $Path -ErrorAction Stop
 }
 
 function Set-FileReadOnly {
@@ -180,7 +180,7 @@ function Restore-GpuVMRestorePointCore {
     $point
 }
 
-# Reparenting onto the merged disk skips Hyper-V's identity check on purpose: the content is the same.
+# Reparenting onto the merged disk skips the identity check on purpose: the content is the same.
 function Remove-GpuVMRestorePointCore {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -231,26 +231,6 @@ function Remove-GpuVMRestorePointCore {
     }
     $State['restorePoints'] = @($points | Where-Object { $_['id'] -ne $Id })
     Save-GpuVMState $State
-}
-
-function Repair-GpuVMDiskChain {
-    param(
-        [Parameter(Mandatory)][System.Collections.IDictionary]$State,
-        [Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To,
-        [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$NewName
-    )
-    $disks = @($State['vhdPath']) + @(Get-GpuVMRestorePointList -State $State | ForEach-Object { Get-RestorePointPath -State $State -Id $_['id'] })
-    foreach ($disk in $disks) {
-        if (-not (Test-Path -LiteralPath $disk)) { continue }
-        $vhd = Get-VHD -Path $disk -ErrorAction SilentlyContinue
-        if (-not $vhd -or -not $vhd.ParentPath) { continue }
-        $parent = Get-RenamedVMPath -Path $vhd.ParentPath -From $From -To $To -Name $Name -NewName $NewName
-        if (-not $parent -or $parent -eq $vhd.ParentPath -or -not (Test-Path -LiteralPath $parent)) { continue }
-        $ro = (Get-Item -LiteralPath $disk).IsReadOnly
-        Set-FileReadOnly -Path $disk -Value $false
-        try { Set-VHD -Path $disk -ParentPath $parent -ErrorAction Stop }
-        finally { if ($ro) { Set-FileReadOnly -Path $disk -Value $true } }
-    }
 }
 
 function Get-GpuVMRestorePointView {

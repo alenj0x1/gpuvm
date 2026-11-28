@@ -160,13 +160,13 @@ function Get-GpuVMEndpoint {
         if ($stopped.ContainsKey([string]$vm.State)) { throw "The VM '$Name' is $($stopped[[string]$vm.State]). Open it from GpuVM to turn it on." }
         if (((Get-Date) - $lastReport).TotalSeconds -ge 60) {
             $heartbeat = (Get-VMIntegrationService -VMName $Name | Where-Object { $_.Id -like '*84EAAE65-2F2E-45F5-9BB5-0E857DC8EB47*' }).PrimaryStatusDescription
-            Write-Step ("Waiting for Windows on '{0}' ({1:N0} min; state {2}, CPU {3} %, heartbeat{4}). To see its screen: vmconnect.exe localhost {0}" -f
+            Write-Step ("Waiting for Windows on '{0}' ({1:N0} min; state {2}, CPU {3} %, heartbeat{4})." -f
                 $Name, ((Get-Date) - $started).TotalMinutes, $vm.State, $vm.CPUUsage, ($heartbeat ? " $heartbeat" : ': no data'))
             $lastReport = Get-Date
         }
         Start-Sleep -Seconds 5
     } while ((Get-Date) -lt $deadline)
-    throw "The VM '$Name' didn't get an IP address in $([int]($TimeoutSec / 60)) min. See its screen with: vmconnect.exe localhost $Name"
+    throw "The VM '$Name' didn't get an IP address in $([int]($TimeoutSec / 60)) min."
 }
 
 function Get-GpuVMAddress {

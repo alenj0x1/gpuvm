@@ -28,11 +28,10 @@ function Resolve-GpuVMProfile {
     $resolved
 }
 
-# Hyper-V where Windows has it; otherwise (Windows Home, or Hyper-V turned off) the Host Compute Service.
+# Every machine runs on the Host Compute Service; profiles and machines made before it name older backends.
 function Resolve-GpuVMBackendName {
     param([string]$Requested)
-    if ($Requested -eq 'auto' -or ($Requested -eq 'hyperv-gpup' -and -not (Test-HyperVRole))) { return 'hcs' }
-    if (-not $Requested) { return $(if (Test-HyperVRole) { 'hyperv-gpup' } else { 'hcs' }) }
+    if (-not $Requested -or $Requested -in 'auto', 'hyperv-gpup') { return 'hcs' }
     $Requested
 }
 
@@ -41,8 +40,6 @@ function Get-VirtualMachinePlatformState {
     $f = Get-CimInstance Win32_OptionalFeature -Filter "Name='VirtualMachinePlatform'" -ErrorAction SilentlyContinue
     switch ([int]$(if ($f) { $f.InstallState } else { 4 })) { 1 { 'Enabled' } 2 { 'Disabled' } 3 { 'Disabled' } default { 'Unknown' } }
 }
-
-function Test-HyperVRole { $script:HyperVAvailable -and [bool](Get-Service vmms -ErrorAction SilentlyContinue) }
 
 function Resolve-ProfileChain {
     param(
@@ -80,10 +77,6 @@ function Test-GpuVMProfileData {
     if ($HostLogicalProcessors -and $cpu -ge $HostLogicalProcessors) {
         $problems.Add("vm.cpu.count ($cpu) must leave at least one thread to the host (it has $HostLogicalProcessors).")
     }
-    $reserve = $vm['cpu']['reservePercent']
-    if ($reserve -lt 0 -or $reserve -gt 100) { $problems.Add('vm.cpu.reservePercent goes from 0 to 100.') }
-    $weight = $vm['cpu']['relativeWeight']
-    if ($weight -lt 1 -or $weight -gt 10000) { $problems.Add('vm.cpu.relativeWeight goes from 1 to 10000.') }
 
     $mem = $vm['memoryGB']
     if ($mem -lt 4) { $problems.Add('vm.memoryGB must be at least 4 (Windows 11 requires it).') }

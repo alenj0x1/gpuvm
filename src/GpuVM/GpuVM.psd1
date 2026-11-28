@@ -34,6 +34,7 @@
         'Remove-GpuVMIso'
         'Get-GpuVMDisk'
         'Restore-GpuVM'
+        'Move-GpuVMHyperVMachine'
         'Remove-GpuVMDisk'
         'Save-GpuVMProfile'
         'Remove-GpuVMProfile'

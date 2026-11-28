@@ -13,9 +13,8 @@ function Test-GpuVMHost {
     $checks = [System.Collections.Generic.List[object]]::new()
 
     $os = Get-CimInstance Win32_OperatingSystem
-    # Every edition works: Hyper-V where Windows has it, the Host Compute Service elsewhere (Home).
-    $backendName = Resolve-GpuVMBackendName -Requested ''
-    $checks.Add((New-CheckResult 'Windows' Ok "$($os.Caption) (build $($os.BuildNumber)); machines run with $(if ($backendName -eq 'hcs') { 'the Host Compute Service' } else { 'Hyper-V' })"))
+    # Every edition works: machines run on the Host Compute Service.
+    $checks.Add((New-CheckResult 'Windows' Ok "$($os.Caption) (build $($os.BuildNumber)); machines run with the Host Compute Service"))
     $checks.Add((New-CheckResult 'Administrator' ((Test-IsAdmin) ? 'Ok' : 'Warn') ((Test-IsAdmin) ? '' : 'Creating and changing VMs needs PowerShell as administrator.')))
 
     $cs = Get-CimInstance Win32_ComputerSystem
@@ -40,7 +39,7 @@ function Test-GpuVMHost {
         return $checks
     }
 
-    # Hyper-V fixed memory must be free when the VM powers on, not just installed.
+    # A machine's memory is fixed and must be free when the VM powers on, not just installed.
     $freeGB = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
     $memGB = $config['vm']['memoryGB']
     $memStatus = if ($freeGB -ge $memGB + 0.5) { 'Ok' } else { 'Warn' }

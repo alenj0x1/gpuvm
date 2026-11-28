@@ -1,9 +1,7 @@
-# Machines run by the Host Compute Service (backend 'hcs'), for Windows editions without Hyper-V. The engine lives in
-# the service (gpuvm-host.exe hcs ...); the guest is reached through GpuVM's agent (sys.* methods) instead of
-# PowerShell Direct, KVP and the Hyper-V heartbeat. The Get-VM* functions below shadow Hyper-V's inside this module:
-# Hyper-V machines pass through untouched, HCS machines are added with the properties the module reads.
+# GpuVM's machines run on the Host Compute Service: the engine lives in the service (gpuvm-host.exe hcs ...) and the
+# guest is reached through GpuVM's agent (sys.* methods). The Get-VM* style functions below are the module's own: they
+# answer with the properties the rest of the module reads, so it never needs Hyper-V's PowerShell module.
 
-$script:HyperVAvailable = [bool](Get-Module -ListAvailable -Name Hyper-V)
 $script:HcsRecord = 'hcs-machine.json'
 $script:HcsStateCache = @{ At = [datetime]::MinValue; Machines = @() }
 
@@ -26,12 +24,6 @@ function Invoke-GpuVMHcs {
 }
 
 function Get-GpuVMHcsRoot { Get-GpuVMDefaultRoot }
-
-# What machines without Hyper-V can't do yet, said plainly instead of failing inside a Hyper-V command.
-function Assert-HyperVMachine {
-    param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$What)
-    if (Test-GpuVMHcsMachine -Name $Name) { throw "$What isn't available yet for machines that run without Hyper-V." }
-}
 
 function Test-GpuVMHcsMachine {
     param([Parameter(Mandatory)][string]$Name)
@@ -145,12 +137,13 @@ function ConvertTo-HcsVMObject {
     $memory = [int64]$Machine['memoryMB'] * 1MB
     $id = if ($Machine['vmId']) { [guid]$Machine['vmId'] } else { [guid]::Empty }
     $folder = Get-Item -LiteralPath $dir -ErrorAction SilentlyContinue
+    $state = if (-not $running) { 'Off' } elseif ($Machine['paused']) { 'Paused' } else { 'Running' }
     [pscustomobject]@{
         PSTypeName            = 'GpuVM.HcsMachine'
         Name                  = [string]$Machine['name']
         Id                    = $id
         VMId                  = $id
-        State                 = if ($running) { 'Running' } else { 'Off' }
+        State                 = $state
         Path                  = $root
         ConfigurationLocation = $dir
         SnapshotFileLocation  = $dir
@@ -173,29 +166,14 @@ function Get-VM {
     [CmdletBinding()]
     param([Parameter(Position = 0)][string[]]$Name, [guid]$Id)
     $found = [Collections.Generic.List[object]]::new()
-    if ($script:HyperVAvailable) {
-        $splat = @{ ErrorAction = 'SilentlyContinue' }
-        if ($Name) { $splat['Name'] = $Name }
-        if ($Id -and $Id -ne [guid]::Empty) { $splat['Id'] = $Id }
-        $splat['ErrorVariable'] = 'hvErrors'
-        foreach ($vm in @(Hyper-V\Get-VM @splat)) { if ($vm) { $found.Add($vm) } }
-        # Only "no machine with that name" is left out (an HCS machine may have it); Hyper-V failing is reported,
-        # so callers asking with -ErrorAction Stop still stop instead of seeing an empty list.
-        foreach ($e in @($hvErrors)) {
-            # Recognized by its id, not its (translated) text.
-            if ($Name -and $e.FullyQualifiedErrorId -like 'InvalidParameter,Microsoft.HyperV.PowerShell.Commands.GetVM*') { continue }
-            $PSCmdlet.WriteError($e)
-        }
-    }
     foreach ($m in @(Get-GpuVMHcsMachines)) {
-        # Wildcards as Hyper-V's Get-VM takes them (Get-GpuVM asks for '*').
+        # Wildcards are taken (Get-GpuVM asks for '*').
         if ($Name -and -not @($Name | Where-Object { $m['name'] -like $_ })) { continue }
         if ($Id -and $Id -ne [guid]::Empty -and $m['vmId'] -ne $Id.Guid) { continue }
-        if ($found | Where-Object Name -eq $m['name']) { continue }
         $found.Add((ConvertTo-HcsVMObject $m))
     }
     if ($Name -and $found.Count -eq 0 -and -not @($Name | Where-Object { [WildcardPattern]::ContainsWildcardCharacters($_) })) {
-        $err = [Management.Automation.ErrorRecord]::new([Management.Automation.ItemNotFoundException]::new("Hyper-V was unable to find a virtual machine with name `"$($Name -join ', ')`"."), 'InvalidParameter', 'ObjectNotFound', $Name)
+        $err = [Management.Automation.ErrorRecord]::new([Management.Automation.ItemNotFoundException]::new("GpuVM was unable to find a virtual machine with name `"$($Name -join ', ')`"."), 'InvalidParameter', 'ObjectNotFound', $Name)
         $PSCmdlet.WriteError($err)
         return
     }
@@ -204,6 +182,7 @@ function Get-VM {
 
 function Get-HcsVMByName { param([string]$Name) if (Test-GpuVMHcsMachine -Name $Name) { Get-VM -Name $Name -ErrorAction SilentlyContinue | Where-Object { Test-HcsVMObject $_ } | Select-Object -First 1 } }
 
+# A machine's disks: its own at slot 0, then its extra disks (shared disks) at theirs.
 function Get-VMHardDiskDrive {
     [CmdletBinding()]
     param([Parameter(ValueFromPipeline)]$VM, [string[]]$VMName, [string]$ControllerType, $ControllerNumber, $ControllerLocation)
@@ -211,16 +190,35 @@ function Get-VMHardDiskDrive {
         $targets = if ($VM) { @($VM) } else { @($VMName | ForEach-Object { $_ }) }
         foreach ($t in $targets) {
             $name = if ($t -is [string]) { $t } else { $t.Name }
-            if (Test-GpuVMHcsMachine -Name $name) {
-                if ($ControllerType -and $ControllerType -ne 'SCSI') { continue }
-                [pscustomobject]@{ VMName = $name; Path = Join-Path (Join-Path (Get-GpuVMHcsRoot) $name) 'disk.vhdx'; ControllerType = 'SCSI'; ControllerNumber = 0; ControllerLocation = 0 }
-                continue
+            if (-not (Test-GpuVMHcsMachine -Name $name)) { continue }
+            if ($ControllerType -and $ControllerType -ne 'SCSI') { continue }
+            $own = [pscustomobject]@{ VMName = $name; Path = Join-Path (Join-Path (Get-GpuVMHcsRoot) $name) 'disk.vhdx'; ControllerType = 'SCSI'; ControllerNumber = 0; ControllerLocation = 0 }
+            $m = @(Get-GpuVMHcsMachines | Where-Object { $_['name'] -eq $name })[0]
+            $extra = @(if ($m -and $m.Contains('disks')) { foreach ($d in @($m['disks'])) { if ($d) { [pscustomobject]@{ VMName = $name; Path = [string]$d['path']; ControllerType = 'SCSI'; ControllerNumber = 0; ControllerLocation = [int]$d['slot'] } } } })
+            foreach ($drive in @($own) + $extra) {
+                if ($PSBoundParameters.ContainsKey('ControllerLocation') -and $drive.ControllerLocation -ne $ControllerLocation) { continue }
+                $drive
             }
-            if (-not $script:HyperVAvailable) { continue }
-            $splat = @{}
-            foreach ($k in 'ControllerType', 'ControllerNumber', 'ControllerLocation') { if ($PSBoundParameters.ContainsKey($k)) { $splat[$k] = $PSBoundParameters[$k] } }
-            if ($t -is [string]) { Hyper-V\Get-VMHardDiskDrive -VMName $t @splat } else { Hyper-V\Get-VMHardDiskDrive -VM $t @splat }
         }
+    }
+}
+
+function Add-VMHardDiskDrive {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$VMName, [string]$ControllerType, [Parameter(Mandatory)][string]$Path)
+    $null = Invoke-GpuVMHcs @('disk-add', (Get-GpuVMHcsRoot), $VMName, [IO.Path]::GetFullPath($Path))
+    Clear-GpuVMHcsCache
+}
+
+function Remove-VMHardDiskDrive {
+    [CmdletBinding()]
+    param([Parameter(ValueFromPipeline)]$Drive, [string]$VMName, [string]$Path)
+    process {
+        $vmName = if ($Drive) { $Drive.VMName } else { $VMName }
+        $diskPath = if ($Drive) { $Drive.Path } else { $Path }
+        if ([IO.Path]::GetFullPath($diskPath) -eq [IO.Path]::GetFullPath((Join-Path (Join-Path (Get-GpuVMHcsRoot) $vmName) 'disk.vhdx'))) { throw "That is the machine's own disk." }
+        $null = Invoke-GpuVMHcs @('disk-remove', (Get-GpuVMHcsRoot), $vmName, $diskPath)
+        Clear-GpuVMHcsCache
     }
 }
 
@@ -238,7 +236,6 @@ function Get-VMNetworkAdapter {
             $mac = if ($m) { ([string]$m['mac']) -replace '-', '' } else { '' }
             return [pscustomobject]@{ VMName = $target; Name = 'Network Adapter'; SwitchName = $switch; IPAddresses = $ips; MacAddress = $mac }
         }
-        if ($script:HyperVAvailable) { Hyper-V\Get-VMNetworkAdapter @PSBoundParameters }
     }
 }
 
@@ -250,9 +247,7 @@ function Get-VMGpuPartitionAdapter {
         if ($target -and (Test-GpuVMHcsMachine -Name $target)) {
             $m = Get-GpuVMHcsMachines | Where-Object { $_['name'] -eq $target } | Select-Object -First 1
             if ($m -and [string]$m['gpu'] -ne 'none') { return [pscustomobject]@{ VMName = $target; InstancePath = [string]$m['gpu'] } }
-            return
         }
-        if ($script:HyperVAvailable) { Hyper-V\Get-VMGpuPartitionAdapter @PSBoundParameters }
     }
 }
 
@@ -266,7 +261,6 @@ function Get-VMIntegrationService {
             return [pscustomobject]@{ VMName = $target; Name = 'Heartbeat'; Id = 'Microsoft:00000000-0000-0000-0000-000000000000\84EAAE65-2F2E-45F5-9BB5-0E857DC8EB47'
                 Enabled = $true; PrimaryOperationalStatus = if ($up) { 'Ok' } else { 'NoContact' }; PrimaryStatusDescription = if ($up) { 'OK (GpuVM agent)' } else { 'No contact' } }
         }
-        if ($script:HyperVAvailable) { Hyper-V\Get-VMIntegrationService @PSBoundParameters }
     }
 }
 
@@ -314,6 +308,30 @@ function Stop-HcsMachine {
     Clear-GpuVMHcsCache
 }
 
+function Request-HcsShutdown {
+    param([Parameter(Mandatory)][string]$Name, [switch]$TurnOff)
+    if (-not $TurnOff) {
+        try { $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.power' -Params @{ action = 'shutdown' } -TimeoutSec 15; return }
+        catch { Write-PowerLog "$Name's agent didn't take the shutdown ($($_.Exception.Message)); turned off" }
+    }
+    $null = Invoke-GpuVMHcs @('off', (Get-GpuVMHcsRoot), $Name)
+    Clear-GpuVMHcsCache
+}
+
+function Suspend-VM {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name)
+    $null = Invoke-GpuVMHcs @('pause', (Get-GpuVMHcsRoot), $Name)
+    Clear-GpuVMHcsCache
+}
+
+function Resume-VM {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name)
+    $null = Invoke-GpuVMHcs @('resume', (Get-GpuVMHcsRoot), $Name)
+    Clear-GpuVMHcsCache
+}
+
 function Restart-HcsMachine {
     param([Parameter(Mandatory)][string]$Name, [switch]$Wait)
     # A restart inside Windows keeps the machine's network: when its isolation must change, it starts again instead.
@@ -335,8 +353,8 @@ function Restart-HcsMachine {
     }
 }
 
-# PowerShell Direct for HCS machines: a script block sent to a machine by name runs through the agent instead.
-# Everything else (sessions to Hyper-V machines, local blocks, jobs) goes to PowerShell's own Invoke-Command.
+# A script block sent to a machine by name (or to its "session") runs in the guest through the agent. Everything else
+# (local blocks, jobs) goes to PowerShell's own Invoke-Command.
 function Invoke-Command {
     [CmdletBinding(DefaultParameterSetName = 'Local')]
     param(
@@ -365,8 +383,8 @@ function Invoke-Command {
     Microsoft.PowerShell.Core\Invoke-Command @PSBoundParameters
 }
 
-# A machine without Hyper-V has no PowerShell Direct: its "session" names the machine, and Invoke-Command and
-# Copy-Item reach it through the agent. Each command runs on its own, so nothing is kept between commands.
+# A machine's "session" names the machine: Invoke-Command and Copy-Item reach it through the agent. Each command runs
+# on its own, so nothing is kept between commands.
 function New-PSSession {
     [CmdletBinding()]
     param([string[]]$VMName, [pscredential]$Credential, [string]$Name)

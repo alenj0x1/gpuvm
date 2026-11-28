@@ -1,13 +1,10 @@
 {
   "description": "Values shared by all profiles. Not used directly.",
-  "backend": "hyperv-gpup",
+  "backend": "hcs",
   "vm": {
     "root": "C:\\GpuVM",
     "cpu": {
-      "count": 6,
-      "reservePercent": 0,
-      "relativeWeight": 100,
-      "hwThreadsPerCore": null
+      "count": 6
     },
     "memoryGB": 8,
     "disk": {
@@ -15,14 +12,7 @@
       "type": "Dynamic"
     },
     "network": {
-      "switch": "Default Switch",
       "isolation": true
-    },
-    "secureBoot": true,
-    "tpm": true,
-    "mmio": {
-      "lowGB": 1,
-      "highGB": 32
     }
   },
   "gpu": {

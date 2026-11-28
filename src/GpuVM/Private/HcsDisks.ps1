@@ -1,12 +1,11 @@
-# Disk commands without Hyper-V's module (Windows Home): the same names the module already uses, served by Hyper-V
-# when it is there and otherwise by GpuVM's own disk engine (gpuvm-host hcs vhd-*) and Windows' Storage module.
+# Disk commands served by GpuVM's own disk engine (gpuvm-host hcs vhd-*) and Windows' Storage module, under the names
+# the module uses everywhere.
 
 function Get-VHD {
     [CmdletBinding()]
     param([Parameter(Mandatory, ValueFromPipelineByPropertyName)][Alias('FullName')][string]$Path)
     process {
-        if ($script:HyperVAvailable) { return Hyper-V\Get-VHD -Path $Path }
-        # A query: its failures are non-terminating like Hyper-V's, so callers' -ErrorAction applies.
+        # A query: its failures are non-terminating, so callers' -ErrorAction applies.
         try {
             $full = (Get-Item -LiteralPath $Path -ErrorAction Stop).FullName
             $info = Invoke-GpuVMHcs @('vhd-info', $full)
@@ -32,7 +31,6 @@ function Get-VHD {
 function New-VHD {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [uint64]$SizeBytes, [string]$ParentPath, [switch]$Dynamic, [switch]$Differencing, [switch]$Fixed)
-    if ($script:HyperVAvailable) { return Hyper-V\New-VHD @PSBoundParameters }
     if ($ParentPath) { $null = Invoke-GpuVMHcs @('vhd-new', $Path, '--parent', $ParentPath) }
     else { $null = Invoke-GpuVMHcs @('vhd-new', $Path, '--size-gb', [string][math]::Ceiling($SizeBytes / 1GB)) }
     Get-VHD -Path $Path
@@ -41,14 +39,12 @@ function New-VHD {
 function Resize-VHD {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][uint64]$SizeBytes)
-    if ($script:HyperVAvailable) { return Hyper-V\Resize-VHD @PSBoundParameters }
     $null = Invoke-GpuVMHcs @('vhd-resize', $Path, [string]$SizeBytes)
 }
 
 function Mount-VHD {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [switch]$NoDriveLetter, [switch]$ReadOnly, [switch]$Passthru)
-    if ($script:HyperVAvailable) { return Hyper-V\Mount-VHD @PSBoundParameters }
     $splat = @{ ImagePath = $Path; NoDriveLetter = $NoDriveLetter; ErrorAction = 'Stop' }
     if ($ReadOnly) { $splat['Access'] = 'ReadOnly' }
     $image = Mount-DiskImage @splat
@@ -58,14 +54,37 @@ function Mount-VHD {
 function Dismount-VHD {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
-    if ($script:HyperVAvailable) { return Hyper-V\Dismount-VHD @PSBoundParameters }
     $null = Dismount-DiskImage -ImagePath $Path -ErrorAction Stop
 }
 
-# Without Hyper-V the result is a dynamic disk that holds the whole chain (a differencing disk comes out standalone).
+# The result is a dynamic disk that holds the whole chain (a differencing disk comes out standalone).
 function Convert-VHD {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$DestinationPath, [string]$VHDType)
-    if ($script:HyperVAvailable) { return Hyper-V\Convert-VHD @PSBoundParameters }
     $null = Invoke-GpuVMHcs @('vhd-convert', [IO.Path]::GetFullPath($Path), [IO.Path]::GetFullPath($DestinationPath))
+}
+
+# Writes a differencing disk into its parent and deletes it.
+function Merge-VHD {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [string]$DestinationPath)
+    $full = [IO.Path]::GetFullPath($Path)
+    if ($DestinationPath) {
+        $parent = (Get-VHD -Path $full -ErrorAction Stop).ParentPath
+        if (-not $parent -or [IO.Path]::GetFullPath($parent) -ne [IO.Path]::GetFullPath($DestinationPath)) { throw "$DestinationPath isn't the parent of $Path." }
+    }
+    $null = Invoke-GpuVMHcs @('vhd-merge', $full)
+}
+
+# Points a differencing disk at another file with the same content (the id check is skipped on purpose).
+function Set-VHD {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$ParentPath, [switch]$IgnoreIdMismatch)
+    $null = Invoke-GpuVMHcs @('vhd-set-parent', [IO.Path]::GetFullPath($Path), [IO.Path]::GetFullPath($ParentPath))
+}
+
+# Gives back the blocks Windows inside no longer uses (the disk must not be in use).
+function Optimize-GpuVMDisk {
+    param([Parameter(Mandatory)][string]$Path)
+    Invoke-GpuVMHcs @('vhd-compact', [IO.Path]::GetFullPath($Path))
 }

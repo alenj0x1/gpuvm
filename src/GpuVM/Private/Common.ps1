@@ -32,7 +32,6 @@ function Assert-VMCanStart {
     param([Parameter(Mandatory)][string]$Name)
     $vm = Get-VM -Name $Name
     if ($vm.State -eq 'Off') { Assert-FreeMemory -RequiredGB ($vm.MemoryStartup / 1GB) }
-    # The Default Switch changes the host's address on every restart.
     $state = try { Get-GpuVMState -Name $Name } catch { $null }
     if ($state) { Update-GpuVMNetworkIsolation -Name $Name -State $state }
 }
@@ -53,7 +52,8 @@ function Test-GpuVMRootAcl {
 }
 
 # C:\GpuVM inherits "Authenticated Users: Modify" from C:\ and the app runs elevated over it: only Administrators and
-# SYSTEM write; Hyper-V VMs (S-1-5-83-0) read. A folder a user created beforehand is taken back, not trusted.
+# SYSTEM write (each machine's worker gets access to its own files when it starts). A folder a user created beforehand
+# is taken back, not trusted.
 function Initialize-GpuVMRoot {
     param([Parameter(Mandatory)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
@@ -66,11 +66,11 @@ function Initialize-GpuVMRoot {
         & takeown.exe /F $Path /A | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Couldn't take back ownership of $Path for Administrators." }
     }
-    & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-83-0:(OI)(CI)RX' /Q | Out-Null
+    & icacls.exe $Path /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Couldn't restrict the permissions of $Path." }
     $acl = Get-Acl -LiteralPath $Path
     $extra = @($acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
-        Where-Object { $_.IdentityReference.Value -notin ($script:AdminSids + 'S-1-5-83-0') })
+        Where-Object { $_.IdentityReference.Value -notin $script:AdminSids })
     if ($extra.Count) {
         foreach ($rule in $extra) { $acl.RemoveAccessRuleSpecific($rule) }
         Set-Acl -LiteralPath $Path -AclObject $acl

@@ -47,24 +47,28 @@ function Import-GpuVM {
 
         Initialize-GpuVMRoot -Path $root
         $vmDir = Join-Path $root $vmName
-        $vhdPath = Join-Path $vmDir "Virtual Hard Disks\$vmName.vhdx"
-        New-Item -ItemType Directory -Path (Split-Path $vhdPath -Parent) -Force | Out-Null
+        if (Test-Path -LiteralPath $vmDir) { throw "The folder $vmDir already exists. Choose another name or delete it." }
+        $staging = Join-Path $root ".staging-import-$vmName.vhdx"
+        Remove-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue
         $in = $archive.DiskEntry.Open()
-        $out = [IO.File]::Open($vhdPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $out = [IO.File]::Open($staging, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try { $copy = Copy-StreamWithHash -Source $in -Destination $out -Length $diskBytes -Limit $diskBytes -Label 'Importando' }
         finally { $out.Dispose(); $in.Dispose() }
         if ($copy.Bytes -ne $diskBytes -or $copy.Sha256 -ne $manifest['disk']['sha256']) {
             throw 'The file''s disk doesn''t match its fingerprint: the file is damaged or was changed. It isn''t imported.'
         }
         Write-Step 'Disk fingerprint checked'
-        $vhd = Get-VHD -Path $vhdPath
+        $vhd = Get-VHD -Path $staging
         if ($vhd.VhdType -eq 'Differencing') { throw 'The file''s disk depends on another disk; it isn''t imported.' }
 
-        # The disk comes from a file of unknown origin: it is never mounted on this PC.
+        # The disk comes from a file of unknown origin: its volumes are never given a letter or browsed here. GpuVM's
+        # agent goes in through the service's writer, which refuses links and reads the registry hive in user mode.
         $webPassword = New-RandomPassword
 
-        Write-Step "Registering the machine '$vmName' in Hyper-V"
-        New-VM -Name $vmName -Generation 2 -MemoryStartupBytes ([int64]$config['vm']['memoryGB'] * 1GB) -VHDPath $vhdPath -Path $root | Out-Null
+        Write-Step "Registering the machine '$vmName'"
+        $null = New-HcsMachineFromDisk -Name $vmName -Config $config -Source $staging -Own
+        $vhdPath = Join-Path $vmDir 'disk.vhdx'
+        $agent = Install-HcsAgent -Name $vmName -Root $root
         Invoke-GpuVMBackend -Backend $config['backend'] -Operation Apply -Arguments $vmName, $config
 
         $streamingProvider = if ($config['streaming']) { $config['streaming']['provider'] } else { 'sunshine' }
@@ -87,6 +91,7 @@ function Import-GpuVM {
             pendingRename = $true
             pendingApps   = @($manifest['pendingApps'])
             installedApps = @($manifest['installedApps'])
+            agentChannel  = $agent
         }
         $state['guest'] = [ordered]@{ user = $Credential.UserName; password = $Credential.Password | ConvertFrom-SecureString }
         Save-GpuVMState $state
@@ -94,10 +99,9 @@ function Import-GpuVM {
     catch {
         if ($vmName -and $vmDir) {
             Write-Step 'The import failed; cleaning up what was made'
-            if (Get-VM -Name $vmName -ErrorAction SilentlyContinue) { Remove-VM -Name $vmName -Force -ErrorAction SilentlyContinue }
-            $disk = Join-Path $vmDir "Virtual Hard Disks\$vmName.vhdx"
-            $vhdInfo = Get-VHD -Path $disk -ErrorAction SilentlyContinue; if ($vhdInfo -and $vhdInfo.Attached) { Dismount-VHD -Path $disk -ErrorAction SilentlyContinue }
+            if (Test-GpuVMHcsMachine -Name $vmName) { try { $null = Invoke-GpuVMHcs @('delete', $root, $vmName) } catch { } }
             Remove-Item -LiteralPath $vmDir -Recurse -Force -ErrorAction SilentlyContinue
+            if ($staging) { Remove-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue }
         }
         throw
     }

@@ -1,6 +1,5 @@
 $script:TransferChunk = 4MB
 $script:TransferDirectMin = 16MB
-$script:TransferLanes = 8
 # Names and counts a guest (the source of a VM -> VM copy) may report: anything else stops the copy.
 $script:TransferMaxEntries = 200000
 $script:TransferMaxName = 1024
@@ -167,34 +166,39 @@ function Open-GuestReceiver {
             }
         }
         finally { & $guard.Close }
-        # On the destination's volume, so what is unpacked there moves into place without being copied.
-        $staging = New-GpuVMAdminFolder -Volume ([IO.Path]::GetPathRoot($dest)) -Prefix 'GpuVM-receive'
-        $psi = [Diagnostics.ProcessStartInfo]::new($tar, "-x -f - -C `"$staging`"")
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardError = $true
-        if (-not (Test-Path variable:global:GpuVMReceive)) { $global:GpuVMReceive = @{} }
-        $process = [Diagnostics.Process]::Start($psi)
-        $global:GpuVMReceive[$id] = @{ process = $process; dest = $dest; staging = $staging; error = $process.StandardError.ReadToEndAsync()
-            profile = $profilePath; desktop = $desktop; folder = $folder; sid = $sid }
-        $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($dest))
-        @{ dest = $dest; staging = $staging; free = [int64]$drive.AvailableFreeSpace }
+        # On the destination's volume, so what is unpacked there moves into place without being copied. The archive
+        # arrives in a folder of its own and is unpacked when the copy closes.
+        $volume = [IO.Path]::GetPathRoot($dest)
+        $staging = New-GpuVMAdminFolder -Volume $volume -Prefix 'GpuVM-receive'
+        $archive = New-GpuVMAdminFolder -Volume $volume -Prefix 'GpuVM-receive-tar'
+        $drive = [IO.DriveInfo]::new($volume)
+        @{ dest = $dest; staging = $staging; archive = (Join-Path $archive 'in.tar'); free = [int64]$drive.AvailableFreeSpace
+            profile = $profilePath; desktop = $desktop; sid = $sid }
     }
     $answer = @($answer)[-1]
     if ($answer['error']) { throw (ConvertTo-GuestString $answer['error'] -MaxLength 400) }
-    [pscustomobject]@{ Dest = ConvertTo-GuestString $answer['dest'] -MaxLength 400; Staging = ConvertTo-GuestString $answer['staging'] -MaxLength 460; Free = [int64]$answer['free'] }
+    $receiver = [pscustomobject]@{
+        Name = $Session.VMName; Id = $Id; Folder = $Folder; Offset = [int64]0
+        Dest = ConvertTo-GuestString $answer['dest'] -MaxLength 400; Staging = ConvertTo-GuestString $answer['staging'] -MaxLength 460
+        Archive = ConvertTo-GuestString $answer['archive'] -MaxLength 480; Free = [int64]$answer['free']
+        Profile = ConvertTo-GuestString $answer['profile'] -MaxLength 400; Desktop = ConvertTo-GuestString $answer['desktop'] -MaxLength 400
+        Sid = ConvertTo-GuestString $answer['sid'] -MaxLength 200
+    }
+    $script:GuestReceivers[$Id] = $receiver
+    $receiver
 }
+
+$script:GuestReceivers = @{}
 
 function Send-GuestBytes {
     param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$Id, [Parameter(Mandatory)][byte[]]$Bytes)
-    Invoke-Command -Session $Session -ErrorAction Stop -ArgumentList $Id, $Bytes -ScriptBlock {
-        param($id, [byte[]]$b)
-        $global:GpuVMReceive[$id].process.StandardInput.BaseStream.Write($b, 0, $b.Length)
-    }
+    $r = $script:GuestReceivers[$Id]
+    if (-not $r) { throw 'Nothing is receiving in the machine.' }
+    $null = Invoke-GpuVMHcsAgent -Name $r.Name -Method 'sys.write' -Params @{ path = $r.Archive; offset = $r.Offset } -Blob $Bytes -TimeoutSec 120
+    $r.Offset += $Bytes.Length
 }
 
-# REG_EXPAND_SZ read unexpanded: Get-ItemProperty would expand it with the PowerShell Direct user's variables.
+# REG_EXPAND_SZ read unexpanded: Get-ItemProperty would expand it with the variables of the account running it (SYSTEM).
 $script:GuestDesktopResolver = {
     param([string]$KeyPath, [string]$ProfilePath)
     $key = Get-Item -LiteralPath $KeyPath -ErrorAction SilentlyContinue
@@ -207,18 +211,32 @@ $script:GuestDesktopResolver = {
 
 function Close-GuestReceiver {
     param([Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$Id, [switch]$Cancel)
-    $answer = Invoke-Command -Session $Session -ErrorAction Stop -ArgumentList @($Id, $Cancel.IsPresent, $script:GuestFolderCode) -ScriptBlock {
-        param($id, $cancel, $folderCode)
+    $receiver = $script:GuestReceivers[$Id]
+    if (-not $receiver) { throw 'Nothing is receiving in the machine.' }
+    $script:GuestReceivers.Remove($Id)
+    $info = @{ dest = $receiver.Dest; staging = $receiver.Staging; archive = $receiver.Archive; profile = $receiver.Profile
+        desktop = $receiver.Desktop; folder = $receiver.Folder; sid = $receiver.Sid }
+    $answer = Invoke-Command -Session $Session -ErrorAction Stop -ArgumentList @($Id, $Cancel.IsPresent, $script:GuestFolderCode, $info) -ScriptBlock {
+        param($id, $cancel, $folderCode, $r)
         . ([scriptblock]::Create($folderCode))
-        $r = $global:GpuVMReceive[$id]
-        if (-not $r) { return @{ ok = $false; error = 'nothing was receiving' } }
-        $global:GpuVMReceive.Remove($id)
-        $p = $r.process
-        try { $p.StandardInput.Close() } catch { }
-        if ($cancel) { try { $p.Kill() } catch { } }
-        $null = $p.WaitForExit(60000)
-        $ok = -not $cancel -and $p.HasExited -and $p.ExitCode -eq 0
-        $err = if ($ok -or $cancel) { '' } else { "tar $(if ($p.HasExited) { $p.ExitCode } else { 'still running' }): $("$($r.error.Result)".Trim())" }
+        $ok = $false
+        $err = ''
+        if (-not $cancel) {
+            if (Test-Path -LiteralPath $r.archive) {
+                $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+                $psi = [Diagnostics.ProcessStartInfo]::new($tar, "-x -f `"$($r.archive)`" -C `"$($r.staging)`"")
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $psi.RedirectStandardError = $true
+                $p = [Diagnostics.Process]::Start($psi)
+                $stderr = $p.StandardError.ReadToEndAsync()
+                $null = $p.WaitForExit(600000)
+                $ok = $p.HasExited -and $p.ExitCode -eq 0
+                if (-not $ok) { try { $p.Kill() } catch { }; $err = "tar $(if ($p.HasExited) { $p.ExitCode } else { 'still running' }): $("$($stderr.Result)".Trim())" }
+            }
+            else { $ok = $true }
+        }
+        Remove-GpuVMFolder -Path (Split-Path $r.archive -Parent)
         $names = @()
         $bytes = [int64]0; $files = 0
         if ($ok) {
@@ -333,8 +351,6 @@ function Write-TransferProgress {
 
 function Open-TransferSession {
     param([Parameter(Mandatory)][string]$Name)
-    # Sending files keeps state between commands in one PowerShell Direct session, which machines without Hyper-V lack.
-    Assert-HyperVMachine -Name $Name -What 'Sending files to the machine'
     $state = Get-GpuVMState -Name $Name
     $guest = Get-GpuVMGuestCredential -State $state
     if (-not $guest) { throw "Save the Windows password of '$Name' to send files to it." }
@@ -419,6 +435,7 @@ function Copy-GuestFilesToPipe {
     }
 }
 
+# Big files go straight to their place in the receiver's admin-only folder, piece by piece through the agents.
 function Copy-TransferBigFiles {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -427,93 +444,42 @@ function Copy-TransferBigFiles {
         [Parameter(Mandatory)][string]$Staging,
         [Parameter(Mandatory)][hashtable]$Pipe
     )
-    $sum = [int64]($Big | Measure-Object -Property Size -Sum | ForEach-Object Sum)
-    $lanes = [int][math]::Min($script:TransferLanes, [math]::Max(1, [math]::Ceiling($sum / 64MB)))
-    $targetCred = Get-GpuVMGuestCredential -State (Get-GpuVMState -Name $Name)
-    $targets = @(1..$lanes | ForEach-Object { New-PSSession -VMName $Name -Credential $targetCred -ErrorAction Stop })
-    $sources = @()
-    if ($FromVM) {
-        $sourceCred = Get-GpuVMGuestCredential -State (Get-GpuVMState -Name $FromVM)
-        $sources = @(1..$lanes | ForEach-Object { New-PSSession -VMName $FromVM -Credential $sourceCred -ErrorAction Stop })
-    }
-    $chunkSize = $script:TransferChunk
+    $piece = $script:HcsCopyPiece
     $marker = $Pipe.Marker
-    try {
-        foreach ($file in $Big) {
-            # Inside the admin-only hidden folder (Open-GuestReceiver): no user can have put a junction on this path.
-            $dest = Join-Path $Staging $file.Rel
-            Invoke-Command -Session $targets[0] -ErrorAction Stop -ArgumentList $dest, $file.Size -ScriptBlock {
-                param($p, [int64]$len)
-                New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null
-                $s = [IO.File]::Create($p); $s.SetLength($len); $s.Dispose()
-            }
-            $state = [hashtable]::Synchronized(@{ bytes = [int64]0; error = $null })
-            $job = 0..($lanes - 1) | ForEach-Object -ThrottleLimit $lanes -AsJob -Parallel {
-                $lane = $_
-                $entry = $using:file; $count = $using:lanes; $size = $using:chunkSize; $state = $using:state; $stop = $using:marker
-                $t = ($using:targets)[$lane]
-                $src = if ($using:FromVM) { ($using:sources)[$lane] } else { $null }
-                $local = $null
-                try {
-                    Invoke-Command -Session $t -ErrorAction Stop -ArgumentList $using:dest -ScriptBlock { param($p) $global:lane = [IO.File]::Open($p, 'Open', 'Write', 'ReadWrite') }
-                    # This PC's files: with the person's rights, and only if still under the folder that was checked.
-                    if (-not $src) { $local = [GpuVM.UserFiles]::OpenFile($entry.Full, $entry.Root) }
-                    $buf = [byte[]]::new($size)
-                    for ($at = [int64]$lane * $size; $at -lt $entry.Size; $at += [int64]$count * $size) {
-                        if ($state.error -or (Test-Path -LiteralPath $stop)) { break }
-                        $want = [int][math]::Min($size, $entry.Size - $at)
-                        if ($src) {
-                            $bytes = (Invoke-Command -Session $src -ErrorAction Stop -ArgumentList $entry.Full, $at, $want -ScriptBlock {
-                                param($path, [int64]$from, [int]$n)
-                                $s = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
-                                try {
-                                    $null = $s.Seek($from, 'Begin')
-                                    $b = [byte[]]::new($n); $got = 0
-                                    while ($got -lt $n -and ($r = $s.Read($b, $got, $n - $got)) -gt 0) { $got += $r }
-                                    if ($got -lt $n) { $c = [byte[]]::new($got); [Array]::Copy($b, $c, $got); $b = $c }
-                                    , $b
-                                }
-                                finally { $s.Dispose() }
-                            })
-                            # One byte[] back (not wrapped in @(): that would unroll it into its bytes).
-                            if ($bytes -isnot [byte[]] -and $bytes -is [Array]) { $bytes = $bytes[-1] }
-                        }
-                        else {
-                            $null = $local.Seek($at, 'Begin')
-                            $got = 0
-                            while ($got -lt $want -and ($r = $local.Read($buf, $got, $want - $got)) -gt 0) { $got += $r }
-                            if ($got -eq $buf.Length) { $bytes = $buf } else { $bytes = [byte[]]::new($got); [Array]::Copy($buf, $bytes, $got) }
-                        }
-                        # Exactly the measured size: more or less means it changed (or the source VM lies), and the copy stops.
-                        if ($bytes -isnot [byte[]] -or $bytes.Length -ne $want) { $state.error = "$($entry.Rel) changed while it was sent; try again."; break }
-                        Invoke-Command -Session $t -ErrorAction Stop -ArgumentList $at, $bytes -ScriptBlock {
-                            param([int64]$from, [byte[]]$b)
-                            $null = $global:lane.Seek($from, 'Begin'); $global:lane.Write($b, 0, $b.Length)
-                        }
-                        [Threading.Monitor]::Enter($state.SyncRoot)
-                        try { $state.bytes += $want } finally { [Threading.Monitor]::Exit($state.SyncRoot) }
-                    }
-                }
-                catch { if (-not $state.error) { $e = $_.Exception; while ($e.InnerException -and $e -is [Management.Automation.MethodInvocationException]) { $e = $e.InnerException }; $state.error = $e.Message } }
-                finally {
-                    if ($local) { $local.Dispose() }
-                    Invoke-Command -Session $t -ErrorAction SilentlyContinue -ScriptBlock { if ($global:lane) { $global:lane.Dispose() } }
-                }
-            }
-            try {
-                # Wait-Job's timeout is whole seconds (0.5 becomes 0): the job's own state, checked twice a second.
-                while ($job.State -in 'NotStarted', 'Running') {
-                    Start-Sleep -Milliseconds 500
-                    Write-TransferProgress -Percent ([math]::Min(99, [math]::Floor(100 * ($Pipe.Sent + $state.bytes) / $Pipe.Total))) -Sent ($Pipe.Sent + $state.bytes) -Total $Pipe.Total
-                }
-            }
-            finally { $job | Remove-Job -Force }
-            if (Test-Path -LiteralPath $marker) { throw [OperationCanceledException]::new('Copy cancelled.') }
-            if ($state.error) { throw $state.error }
-            $Pipe.Sent += $file.Size
+    $buffer = [byte[]]::new($piece)
+    foreach ($file in $Big) {
+        # Inside the admin-only hidden folder (Open-GuestReceiver): no user can have put a junction on this path.
+        $dest = Join-Path $Staging $file.Rel
+        Invoke-HcsGuest -Name $Name -ArgumentList $dest, $file.Size -ScriptBlock {
+            param($p, [int64]$len)
+            New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null
+            $s = [IO.File]::Create($p); $s.SetLength($len); $s.Dispose()
         }
-    }
-    finally {
-        $targets + $sources | Remove-PSSession -ErrorAction SilentlyContinue
+        # This PC's files: with the person's rights, and only if still under the folder that was checked.
+        $local = if (-not $FromVM) { [GpuVM.UserFiles]::OpenFile($file.Full, $file.Root) } else { $null }
+        try {
+            for ($at = [int64]0; $at -lt $file.Size; $at += $piece) {
+                if (Test-Path -LiteralPath $marker) { throw [OperationCanceledException]::new('Copy cancelled.') }
+                $want = [int][math]::Min($piece, $file.Size - $at)
+                if ($FromVM) {
+                    $bytes = (Invoke-GpuVMHcsAgent -Name $FromVM -Method 'sys.read' -Params @{ path = $file.Full; offset = $at; length = $want } -TimeoutSec 120).Blob
+                }
+                else {
+                    $null = $local.Seek($at, 'Begin')
+                    $got = 0
+                    while ($got -lt $want -and ($n = $local.Read($buffer, $got, $want - $got)) -gt 0) { $got += $n }
+                    if ($got -eq $buffer.Length) { $bytes = $buffer } else { $bytes = [byte[]]::new($got); [Array]::Copy($buffer, $bytes, $got) }
+                }
+                # Exactly the measured size: more or less means it changed (or the source VM lies), and the copy stops.
+                if ($bytes -isnot [byte[]] -or $bytes.Length -ne $want) { throw "$($file.Rel) changed while it was sent; try again." }
+                $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.write' -Params @{ path = $dest; offset = $at } -Blob $bytes -TimeoutSec 120
+                $Pipe.Sent += $want
+                if ([datetime]::UtcNow -ge $Pipe.Next) {
+                    $Pipe.Next = [datetime]::UtcNow.AddMilliseconds(500)
+                    Write-TransferProgress -Percent ([math]::Min(99, [math]::Floor(100 * $Pipe.Sent / $Pipe.Total))) -Sent $Pipe.Sent -Total $Pipe.Total
+                }
+            }
+        }
+        finally { if ($local) { $local.Dispose() } }
     }
 }

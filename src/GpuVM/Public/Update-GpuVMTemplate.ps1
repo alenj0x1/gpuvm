@@ -257,18 +257,11 @@ function Clear-GuestIdentityForLayer {
 function Stop-GuestCleanly {
     param([Parameter(Mandatory)][string]$Name, [int]$TimeoutSec = 120)
     if ((Get-VM -Name $Name).State -eq 'Off') { return $true }
-    $job = Stop-VM -Name $Name -Force -AsJob
-    try {
-        $deadline = (Get-Date).AddSeconds($TimeoutSec)
-        while ((Get-VM -Name $Name).State -ne 'Off' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-        if ((Get-VM -Name $Name).State -eq 'Off') { return $true }
-        Write-Warning "Windows in '$Name' didn't shut down in $TimeoutSec s; it is turned off."
-        Stop-GpuVMBounded -Name $Name -ShutdownTimeoutSec 0 -TurnOffTimeoutSec 30
-        $false
-    }
-    finally {
-        # A Hyper-V job is only removed once it finished (see Stop-GpuVMBounded).
-        $job | Wait-Job -Timeout 15 -ErrorAction SilentlyContinue | Out-Null
-        $job | Where-Object { $_.State -in 'Completed', 'Failed', 'Stopped' } | Remove-Job -Force -ErrorAction SilentlyContinue
-    }
+    Stop-VM -Name $Name -Force -AsJob
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-VM -Name $Name).State -ne 'Off' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+    if ((Get-VM -Name $Name).State -eq 'Off') { return $true }
+    Write-Warning "Windows in '$Name' didn't shut down in $TimeoutSec s; it is turned off."
+    Stop-GpuVMBounded -Name $Name -ShutdownTimeoutSec 0 -TurnOffTimeoutSec 30
+    $false
 }

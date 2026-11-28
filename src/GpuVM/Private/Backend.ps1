@@ -25,6 +25,7 @@ function Register-GpuVMBackend {
 
 function Get-GpuVMBackend {
     param([Parameter(Mandatory)][string]$Name)
+    $Name = Resolve-GpuVMBackendName -Requested $Name
     if (-not $script:Backends.ContainsKey($Name)) {
         throw "Unknown backend '$Name'. Available: $($script:Backends.Keys -join ', ')"
     }

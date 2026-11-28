@@ -1,12 +1,9 @@
 {
   "extends": "balanced",
-  "description": "Maximum performance: 100 % CPU reservation, host SMT topology, 8 GB fixed and guest optimizations.",
+  "description": "Maximum performance: 8 processors, 8 GB and guest optimizations.",
   "vm": {
     "cpu": {
-      "count": 8,
-      "reservePercent": 100,
-      "relativeWeight": 10000,
-      "hwThreadsPerCore": 0
+      "count": 8
     },
     "memoryGB": 8,
     "disk": {

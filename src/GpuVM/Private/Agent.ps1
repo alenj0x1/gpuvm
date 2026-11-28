@@ -222,27 +222,15 @@ function Stop-GpuVMBounded {
     param([Parameter(Mandatory)][string]$Name, [int]$ShutdownTimeoutSec = 90, [int]$TurnOffTimeoutSec = 30)
     $off = { param($s) $deadline = (Get-Date).AddSeconds($s); while ((Get-VM -Name $Name).State -ne 'Off' -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }; (Get-VM -Name $Name).State -eq 'Off' }
     if ((Get-VM -Name $Name).State -eq 'Off') { return }
-    $jobs = @(Stop-VM -Name $Name -Force -AsJob)
-    try {
+    if ($ShutdownTimeoutSec -gt 0) {
+        Stop-VM -Name $Name -Force -AsJob
         if (& $off $ShutdownTimeoutSec) { return }
         Write-Warning "Windows in '$Name' didn't shut down in $ShutdownTimeoutSec s; it is turned off."
         Write-PowerLog "$Name didn't shut down in $ShutdownTimeoutSec s; turned off"
-        $jobs += Stop-VM -Name $Name -TurnOff -Force -AsJob
-        if (& $off $TurnOffTimeoutSec) { return }
-        # Hyper-V won't turn off a machine it sees as shutting down: its worker process is ended (only that VM's).
-        $id = (Get-VM -Name $Name).Id.Guid
-        $worker = @(Get-CimInstance Win32_Process -Filter "Name='vmwp.exe'" | Where-Object { $_.CommandLine -match [regex]::Escape($id) })
-        Write-Warning "'$Name' didn't turn off; its Hyper-V worker process is ended."
-        Write-PowerLog "$Name didn't shut down nor turn off; its worker process ($(@($worker.ProcessId) -join ', ')) was ended"
-        $worker | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        if (& $off $TurnOffTimeoutSec) { return }
-        throw "'$Name' couldn't be turned off (it is $((Get-VM -Name $Name).State))."
     }
-    finally {
-        # Only finished jobs are removed: disposing a Hyper-V job before it completes ends the PowerShell process.
-        $jobs | Wait-Job -Timeout 15 -ErrorAction SilentlyContinue | Out-Null
-        $jobs | Where-Object { $_.State -in 'Completed', 'Failed', 'Stopped' } | Remove-Job -Force -ErrorAction SilentlyContinue
-    }
+    Stop-VM -Name $Name -TurnOff -Force -AsJob
+    if (& $off $TurnOffTimeoutSec) { return }
+    throw "'$Name' couldn't be turned off (it is $((Get-VM -Name $Name).State))."
 }
 
 # Without the Hyper-V display, an agent machine's console session has no display until a viewer connects.

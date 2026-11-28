@@ -3,8 +3,8 @@ function New-GpuVMLab {
     .SYNOPSIS
     Opens a lab: a hypothesis, a baseline configuration and a candidate to compare with metrics.
     .EXAMPLE
-    New-GpuVMLab -Title 'SMT topology' -Hypothesis 'Exposing 2 threads per core raises FPS in heavily threaded games' `
-        -BaselineProfile balanced -CandidateOverride @{ vm = @{ cpu = @{ hwThreadsPerCore = 2 } } }
+    New-GpuVMLab -Title 'More processors' -Hypothesis '8 processors instead of 6 raise FPS in heavily threaded games' `
+        -BaselineProfile balanced -CandidateOverride @{ vm = @{ cpu = @{ count = 8 } } }
     #>
     [CmdletBinding()]
     param(

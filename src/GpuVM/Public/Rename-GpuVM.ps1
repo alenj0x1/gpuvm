@@ -1,7 +1,7 @@
 function Rename-GpuVM {
     <#
     .SYNOPSIS
-    Renames a VM: in Hyper-V, its folder and disk, and GpuVM's own state (settings, Moonlight pairing and client
+    Renames a VM: its folder (restore points included), and GpuVM's own state (settings, Moonlight pairing and client
     preferences, last opened). The VM must be off. If a step fails, what was already renamed is undone.
     .EXAMPLE
     Rename-GpuVM -Name win10 -NewName juegos
@@ -12,14 +12,10 @@ function Rename-GpuVM {
         [Parameter(Mandatory)][ValidatePattern('^[\w-]{1,40}$')][string]$NewName
     )
     Assert-Admin
-    Assert-HyperVMachine -Name $Name -What 'Renaming'
     $state = Get-GpuVMState -Name $Name
     if ($NewName -ceq $Name) { return Get-GpuVM -Name $Name }
     $vm = Get-VM -Name $Name -ErrorAction Stop
     if ($vm.State -ne 'Off') { throw "Turn off the VM '$Name' to rename it." }
-    if (@(Get-VMSnapshot -VMName $Name -ErrorAction SilentlyContinue).Count) {
-        throw "The VM '$Name' has checkpoints; delete them in Hyper-V Manager to rename it."
-    }
     $root = if ($NewName -ne $Name) { Split-Path ([IO.Path]::GetFullPath($state['vmDir']).TrimEnd('\')) -Parent }
     Assert-GpuVMNameFree -Name $NewName -Root $root -Except $vm.Id
     if (-not $PSCmdlet.ShouldProcess($Name, "Rename to $NewName")) { return }

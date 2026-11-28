@@ -15,7 +15,10 @@ function Restore-GpuVM {
     $statePath = Join-Path $vmDir 'gpuvm.json'
     if (-not (Test-Path -LiteralPath $statePath)) { throw "There's no GpuVM disk called '$Name' in $root." }
     $state = Read-JsonFile $statePath
-    $vhdPath = Join-Path $vmDir "Virtual Hard Disks\$Name.vhdx"
+    $vhdPath = Join-Path $vmDir 'disk.vhdx'
+    # Disks kept by GpuVM before 1.2 are where Hyper-V had them: the machine's disk is always disk.vhdx now.
+    $older = Join-Path $vmDir "Virtual Hard Disks\$Name.vhdx"
+    if (-not (Test-Path -LiteralPath $vhdPath) -and (Test-Path -LiteralPath $older)) { $vhdPath = $older }
     if (-not (Test-Path -LiteralPath $vhdPath)) { throw "The disk $vhdPath is missing." }
     $attached = Get-VM | Get-VMHardDiskDrive | Where-Object { $_.Path -and [IO.Path]::GetFullPath($_.Path) -eq $vhdPath }
     if ($attached) { throw "The VM '$($attached.VMName)' already uses the disk." }
@@ -23,9 +26,22 @@ function Restore-GpuVM {
 
     $config = $state['config']
     Write-Step "Registering the VM '$Name' with its disk"
-    New-VM -Name $Name -Generation 2 -MemoryStartupBytes ([int64]$config['vm']['memoryGB'] * 1GB) -VHDPath $vhdPath -Path $root | Out-Null
-    try { Invoke-GpuVMBackend -Backend $state['backend'] -Operation Apply -Arguments $Name, $config }
-    catch { Remove-VM -Name $Name -Force -ErrorAction SilentlyContinue; throw }
+    if ($vhdPath -eq $older) {
+        $vhdPath = Join-Path $vmDir 'disk.vhdx'
+        [IO.File]::Move($older, $vhdPath)
+    }
+    $null = New-HcsMachineFromDisk -Name $Name -Config $config -InPlace
+    try {
+        $state['agentChannel'] = Install-HcsAgent -Name $Name -Root $root
+        $state['backend'] = 'hcs'
+        Invoke-GpuVMBackend -Backend 'hcs' -Operation Apply -Arguments $Name, $config
+    }
+    catch {
+        # The disk stays; only the machine made around it goes.
+        Remove-Item -LiteralPath (Join-Path $vmDir 'hcs-machine.json') -Force -ErrorAction SilentlyContinue
+        Clear-GpuVMHcsCache
+        throw
+    }
 
     # The paths now come from where the disk really is, not from what the file said.
     $state['name'] = $Name
