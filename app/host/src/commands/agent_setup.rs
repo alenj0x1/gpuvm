@@ -162,63 +162,111 @@ pub fn stream_mode(saved: &Value, ctx: &mut Ctx) -> String {
     format!("{}@{}", ps_string(&client["resolution"]), guestops::stream_fps(fps, 0.0))
 }
 
-// Stop-GpuVMBounded: Windows asked to shut down, turned off when it doesn't in time.
-fn stop_bounded(root: &Path, name: &str, shutdown_sec: u64, off_sec: u64, ctx: &mut Ctx) -> Result<(), String> {
-    let off = |secs: u64| {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < deadline && load_vm(root, name).map(|m| power_state(&m) != "Off").unwrap_or(false) {
-            std::thread::sleep(Duration::from_secs(1));
+// What turning a machine off asks of it, apart so the waits can be tested without a machine.
+trait Switch {
+    fn state(&mut self) -> Result<&'static str, String>;
+    // Asks Windows to shut down; Err when nobody took the request.
+    fn ask_shutdown(&mut self) -> Result<(), String>;
+    fn cut(&mut self) -> Result<(), String>;
+}
+
+struct LiveSwitch<'a> {
+    root: &'a Path,
+    name: &'a str,
+}
+
+impl Switch for LiveSwitch<'_> {
+    fn state(&mut self) -> Result<&'static str, String> {
+        load_vm(self.root, self.name).map(|m| power_state(&m))
+    }
+    fn ask_shutdown(&mut self) -> Result<(), String> {
+        crate::core::broker::agent(self.name, "sys.power", json!({ "action": "shutdown" }), 15).map(|_| ())
+    }
+    fn cut(&mut self) -> Result<(), String> {
+        machine::power_off(&mut load_vm(self.root, self.name)?)
+    }
+}
+
+// Stop-GpuVMBounded: Windows asked to shut down, turned off when it doesn't in time. A request nobody took never cuts
+// the power before the shutdown time is over.
+fn stop_bounded(sw: &mut dyn Switch, name: &str, shutdown: Duration, off: Duration, tick: Duration, ctx: &mut Ctx) -> Result<(), String> {
+    let wait_off = |sw: &mut dyn Switch, wait: Duration| {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline && sw.state().map(|s| s != "Off").unwrap_or(false) {
+            std::thread::sleep(tick);
         }
-        load_vm(root, name).map(|m| power_state(&m) == "Off").unwrap_or(true)
+        sw.state().map(|s| s == "Off").unwrap_or(true)
     };
-    if power_state(&load_vm(root, name)?) == "Off" {
+    if sw.state()? == "Off" {
         return Ok(());
     }
-    if shutdown_sec > 0 {
-        if let Err(e) = crate::core::broker::agent(name, "sys.power", json!({ "action": "shutdown" }), 15) {
+    if !shutdown.is_zero() {
+        if let Err(e) = sw.ask_shutdown() {
             crate::core::power::log(&format!("{name}'s agent didn't take the shutdown ({e})"));
         }
-        if off(shutdown_sec) {
+        if wait_off(sw, shutdown) {
             return Ok(());
         }
-        ctx.warning(&format!("Windows in '{name}' didn't shut down in {shutdown_sec} s; it is turned off."));
-        crate::core::power::log(&format!("{name} didn't shut down in {shutdown_sec} s; turned off"));
+        ctx.warning(&format!("Windows in '{name}' didn't shut down in {} s; it is turned off.", shutdown.as_secs()));
+        crate::core::power::log(&format!("{name} didn't shut down in {} s; turned off", shutdown.as_secs()));
     }
-    let mut m = load_vm(root, name)?;
-    machine::power_off(&mut m)?;
-    if off(off_sec) {
+    sw.cut()?;
+    if wait_off(sw, off) {
         return Ok(());
     }
-    Err(format!("'{name}' couldn't be turned off (it is {}).", power_state(&load_vm(root, name)?)))
+    Err(format!("'{name}' couldn't be turned off (it is {}).", sw.state()?))
+}
+
+struct Waits {
+    shutdown: Duration,
+    off: Duration,
+    tick: Duration,
+}
+
+const CYCLE_WAITS: Waits = Waits { shutdown: Duration::from_secs(90), off: Duration::from_secs(30), tick: Duration::from_secs(1) };
+
+// Off, then on only once it is off.
+fn off_then_on(sw: &mut dyn Switch, name: &str, w: &Waits, ctx: &mut Ctx, start: impl FnOnce(&mut Ctx) -> Result<(), String>) -> Result<(), String> {
+    stop_bounded(sw, name, w.shutdown, w.off, w.tick, ctx)?;
+    start(ctx)
+}
+
+// A disposable machine being power-cycled isn't deleted by the sweep for being off meanwhile (for 10 minutes at most).
+fn hold_disposable(root: &Path, name: &str) -> Result<bool, String> {
+    let mut s = state::load(root, name)?;
+    if !s["disposable"].is_object() {
+        return Ok(false);
+    }
+    s["disposable"]["cyclingUntil"] = json!(time::utc_iso(std::time::SystemTime::now() + Duration::from_secs(600)));
+    state::save(root, name, &s)?;
+    Ok(true)
+}
+
+fn release_disposable(root: &Path, name: &str) {
+    if let Ok(mut s) = state::load(root, name) {
+        if let Some(d) = s["disposable"].as_object_mut() {
+            if d.shift_remove("cyclingUntil").is_some() {
+                let _ = state::save(root, name, &s);
+            }
+        }
+    }
 }
 
 // Restart-GpuVMCold: a power cycle, not a restart: some copies get no display path, a GPU partition state only a power
-// cycle clears. A disposable machine isn't deleted for being off meanwhile.
+// cycle clears.
 pub fn restart_cold(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
-    let saved = load_state(root, name)?;
-    let disposable = saved["disposable"].is_object();
-    if disposable {
-        let until = time::utc_iso(std::time::SystemTime::now() + Duration::from_secs(600));
-        let mut s = saved.clone();
-        s["disposable"]["cyclingUntil"] = json!(until);
-        state::save(root, name, &s)?;
-    }
-    ctx.progress("Turning the machine off and on again");
     let m = load_vm(root, name)?;
+    let disposable = hold_disposable(root, name)?;
+    ctx.progress("Turning the machine off and on again");
     let cycled = power::transition(&m, true, ctx, |ctx| {
-        stop_bounded(root, name, 90, 30, ctx)?;
-        let s = state::load(root, name).ok();
-        power::sync_isolation(root, name, s.as_ref(), ctx)?;
-        power::start_machine(root, name, ctx)
+        off_then_on(&mut LiveSwitch { root, name }, name, &CYCLE_WAITS, ctx, |ctx| {
+            let s = state::load(root, name).ok();
+            power::sync_isolation(root, name, s.as_ref(), ctx)?;
+            power::start_machine(root, name, ctx)
+        })
     });
     if disposable {
-        if let Ok(mut s) = load_state(root, name) {
-            if let Some(d) = s["disposable"].as_object_mut() {
-                if d.shift_remove("cyclingUntil").is_some() {
-                    let _ = state::save(root, name, &s);
-                }
-            }
-        }
+        release_disposable(root, name);
     }
     cycled
 }
@@ -479,6 +527,109 @@ mod tests {
         assert!(agent_stale(&m(json!({ "version": "1.2" })), Some("1.2.0")));
         assert!(agent_stale(&m(json!({ "version": "dev" })), Some("1.0.0")));
         assert!(!agent_stale(&m(json!({ "version": "dev" })), Some("dev")));
+    }
+
+    #[derive(Default)]
+    struct FakeSwitch {
+        takes_shutdown: bool,
+        off_after_polls: usize,
+        cut_works: bool,
+        polls: usize,
+        asked: bool,
+        off: bool,
+        log: Vec<&'static str>,
+    }
+
+    impl Switch for FakeSwitch {
+        fn state(&mut self) -> Result<&'static str, String> {
+            self.polls += 1;
+            if self.asked && self.takes_shutdown && self.polls >= self.off_after_polls {
+                self.off = true;
+            }
+            Ok(if self.off { "Off" } else { "Running" })
+        }
+        fn ask_shutdown(&mut self) -> Result<(), String> {
+            self.log.push("asked");
+            self.asked = true;
+            if self.takes_shutdown { Ok(()) } else { Err("still starting".into()) }
+        }
+        fn cut(&mut self) -> Result<(), String> {
+            self.log.push("cut");
+            self.off |= self.cut_works;
+            Ok(())
+        }
+    }
+
+    const QUICK: Waits = Waits { shutdown: Duration::from_millis(150), off: Duration::from_millis(50), tick: Duration::from_millis(5) };
+
+    fn cycle(sw: &mut FakeSwitch) -> (Result<(), String>, bool, String) {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let mut started = false;
+        let r = off_then_on(sw, "m1", &QUICK, &mut Ctx::new(&id, &mut out), |_| {
+            started = true;
+            Ok(())
+        });
+        (r, started, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn a_cold_restart_shuts_windows_down_waits_until_off_then_starts() {
+        let mut sw = FakeSwitch { takes_shutdown: true, off_after_polls: 4, ..Default::default() };
+        let (r, started, events) = cycle(&mut sw);
+        assert!(r.is_ok() && started);
+        assert_eq!(sw.log, vec!["asked"], "no power cut when Windows shuts down in time");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_cold_restart_turns_it_off_when_windows_doesnt_shut_down_in_time() {
+        let mut sw = FakeSwitch { takes_shutdown: true, off_after_polls: usize::MAX, cut_works: true, ..Default::default() };
+        let (r, started, events) = cycle(&mut sw);
+        assert!(r.is_ok() && started);
+        assert_eq!(sw.log, vec!["asked", "cut"]);
+        assert!(events.contains("didn't shut down in"), "{events}");
+    }
+
+    #[test]
+    fn a_shutdown_nobody_took_cuts_power_only_when_its_time_is_over() {
+        let mut sw = FakeSwitch { takes_shutdown: false, cut_works: true, ..Default::default() };
+        let t = Instant::now();
+        let (r, started, _) = cycle(&mut sw);
+        assert!(r.is_ok() && started);
+        assert!(t.elapsed() >= QUICK.shutdown, "the plug isn't pulled at once");
+        assert_eq!(sw.log, vec!["asked", "cut"]);
+    }
+
+    #[test]
+    fn a_machine_that_cant_be_turned_off_is_never_started() {
+        let mut sw = FakeSwitch { takes_shutdown: false, cut_works: false, ..Default::default() };
+        let (r, started, _) = cycle(&mut sw);
+        assert!(r.unwrap_err().contains("couldn't be turned off (it is Running)"));
+        assert!(!started);
+        let mut off = FakeSwitch { off: true, ..Default::default() };
+        let (r, started, _) = cycle(&mut off);
+        assert!(r.is_ok() && started && off.log.is_empty(), "a machine already off is only started");
+    }
+
+    #[test]
+    fn the_sweep_leaves_a_disposable_machine_alone_while_it_is_power_cycled() {
+        let root = std::env::temp_dir().join(format!("gpuvm-cycle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let used = json!({ "disposable": { "createdAt": "2026-11-01T10:00:00Z", "startedAt": "2026-11-01T10:01:00Z" } });
+        state::save(&root, "d1", &used).unwrap();
+        state::save(&root, "keep", &json!({ "name": "keep" })).unwrap();
+        assert!(super::super::machines::disposable_done(&used, "Off"));
+        assert!(hold_disposable(&root, "d1").unwrap());
+        assert!(!hold_disposable(&root, "keep").unwrap());
+        let held = state::load(&root, "d1").unwrap();
+        assert!(!super::super::machines::disposable_done(&held, "Off"), "off during the cycle, it isn't swept");
+        release_disposable(&root, "d1");
+        let after = state::load(&root, "d1").unwrap();
+        assert!(after["disposable"].get("cyclingUntil").is_none());
+        assert!(super::super::machines::disposable_done(&after, "Off"));
+        assert!(state::load(&root, "keep").unwrap().get("disposable").is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
