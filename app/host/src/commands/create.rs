@@ -194,7 +194,7 @@ fn streaming_payload(config: &Value, ctx: &mut Ctx) -> Result<Option<Streaming>,
 
 fn icacls(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("icacls.exe").args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+    std::process::Command::new("icacls.exe").args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
@@ -274,7 +274,9 @@ fn build_base(path: &Path, image_file: &str, index: u32, ctx: &mut Ctx) -> Resul
             .arg("/s")
             .arg(&efi.path)
             .args(["/f", "UEFI"])
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .creation_flags(0x0800_0000)
             .status()
             .map_err(|e| e.to_string())?;

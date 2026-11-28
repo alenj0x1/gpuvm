@@ -186,7 +186,9 @@ fn copy_into(name: &str, source: &Path, folder: &str, total: u64, disk_path: &Pa
     use std::os::windows::process::CommandExt;
     let mut robocopy = std::process::Command::new(Path::new(&system).join(r"System32\robocopy.exe"))
         .raw_arg(format!("\"{}\" \"{}\" /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /NP /NFL /NDL \"/LOG:{}\"", source.display(), target.display(), log.display()))
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(0x0800_0000)
         .spawn()
         .map_err(|e| format!("Couldn't start robocopy: {e}"))?;

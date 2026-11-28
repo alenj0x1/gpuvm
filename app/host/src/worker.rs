@@ -200,6 +200,35 @@ mod tests {
     }
 
     #[test]
+    fn no_child_program_inherits_the_worker_s_pipes() {
+        fn check(dir: &std::path::Path, bad: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    check(&path, bad);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.parent().is_some_and(|p| p.ends_with("bin")) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                for (i, _) in code.match_indices("Command::new(") {
+                    let statement = &code[i..code[i..].find(';').map_or(code.len(), |e| i + e)];
+                    let stdin = statement.contains(".stdin(") || statement.contains(".output()");
+                    let stdout = statement.contains(".stdout(") || statement.contains(".output()");
+                    if !(stdin && stdout) {
+                        bad.push(format!("{}: {}", path.display(), statement.lines().next().unwrap_or_default()));
+                    }
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        assert!(bad.is_empty(), "children that inherit stdin or stdout: {bad:#?}");
+    }
+
+    #[test]
     fn bad_requests_and_panics_become_errors() {
         let events = run("nope\n{\"id\":3,\"cmd\":\"Get-Hello\",\"args\":{\"Path\":\"x\"}}\n{\"id\":4,\"cmd\":\"Get-Boom\"}\n{\"id\":5}\n");
         assert_eq!(events[0], json!({ "id": null, "type": "result", "ok": false, "error": "Invalid request." }));
