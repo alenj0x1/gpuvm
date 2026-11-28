@@ -12,6 +12,7 @@ mod send;
 mod power;
 mod settings;
 mod shared;
+mod streaming;
 mod template_make;
 mod templates;
 mod transfer;
@@ -67,6 +68,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
     ("Set-GpuVMGuestCredential", inside::set_guest_credential),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
+    ("Set-GpuVMStreamingClient", streaming::set_client),
     ("Set-GpuVMUse", inside::set_use),
     ("Stop-GpuVMAll", housekeeping::stop_all),
     ("Stop-GpuVMTransfer", inside::stop_transfer),
