@@ -647,12 +647,50 @@ pub fn explorer_selection(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String
     Ok(vec![json!({ "name": name, "paths": found, "names": names })])
 }
 
+// Get-Clipboard -Raw: the text copied on this PC (this process runs in the person's session), or "" without text.
+fn host_clipboard_text() -> String {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    // Another program may hold the clipboard for a moment.
+    let mut opened = false;
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !opened {
+        return String::new();
+    }
+    let mut text = String::new();
+    unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if !handle.is_null() {
+            let p = GlobalLock(handle) as *const u16;
+            if !p.is_null() {
+                let max = GlobalSize(handle) / 2;
+                let units = std::slice::from_raw_parts(p, max);
+                let end = units.iter().position(|&u| u == 0).unwrap_or(max);
+                text = String::from_utf16_lossy(&units[..end]);
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+    }
+    text
+}
+
 pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Text", "Image", "Files", "Folder"])?;
-    // Text not given is read from this PC's clipboard, and parameters of two sets don't bind: both stay in the module.
-    let sets = ["Text", "Image", "Files"].iter().filter(|k| args.contains_key(**k)).count();
-    if sets != 1 || (args.contains_key("Folder") && !args.contains_key("Files")) {
-        return Err(PASS.into());
+    let has = |k: &str| args.contains_key(k);
+    let sets = ["Text", "Image", "Files"].iter().filter(|k| has(k)).count();
+    if sets > 1 || (has("Folder") && (has("Text") || has("Image"))) {
+        return Err("Parameter set cannot be resolved using the specified named parameters. One or more parameters issued cannot be used together or an insufficient number of parameters were provided.".into());
+    }
+    if has("Folder") && !has("Files") {
+        return Err("Cannot bind argument to parameter 'Files' because it is null.".into());
     }
     let name = name_arg(args, "Name")?;
     let (kind, payload, characters) = if args.contains_key("Files") {
@@ -661,8 +699,12 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
             return Err(crate::worker::pattern_error("Folder", &folder, r#"^(?!\.{1,2}$)(?!.*[. ]$)[^\\/:*?"<>|\x00-\x1f]{1,60}$"#));
         }
         ("files", folder.into_bytes(), None)
-    } else if let Some(text) = args.get("Text") {
-        let text = ps_string(text);
+    } else if !has("Image") {
+        // Without -Text, the text copied on this PC.
+        let text = match args.get("Text") {
+            Some(t) => ps_string(t),
+            None => host_clipboard_text(),
+        };
         let length = text.encode_utf16().count();
         if length == 0 {
             return Err("There's no copied text on this PC.".into());
