@@ -305,7 +305,7 @@ fn limited_task_xml(sid: &str, exe: &Path, args: &[String]) -> String {
 }
 
 fn schtasks(args: &[&str]) -> Result<(), String> {
-    let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\schtasks.exe");
+    let exe = crate::core::paths::system_exe("schtasks.exe");
     let out = std::process::Command::new(exe).args(args).output().map_err(|e| format!("schtasks: {e}"))?;
     if !out.status.success() {
         return Err(format!("schtasks {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()));
@@ -317,7 +317,7 @@ fn schtasks(args: &[&str]) -> Result<(), String> {
 fn spawn_limited_task(exe: &Path, args: &[String]) -> Result<Handle, String> {
     let sid = own_sid()?;
     let name = format!("GpuVM-Unelevated-{}", random_hex());
-    let dir = PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("GpuVM");
+    let dir = crate::core::paths::private_temp()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let file = dir.join(format!("{name}.xml"));
     let mut bytes = vec![0xFF, 0xFE];
