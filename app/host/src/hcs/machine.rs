@@ -354,9 +354,8 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         return Err(e);
     }
     let with_gpu = m.gpu.as_deref() != Some(super::cli::NO_GPU);
-    let mut attempt = 0;
+    let (mut held_retries, mut frozen_retries) = (0, 0);
     loop {
-        attempt += 1;
         let started = (|| {
             let system = ops::System::create(&m.system_id(), &m.spec(Some(&endpoint)).document()).map_err(|e| e.to_string())?;
             if let Err(e) = system.start() {
@@ -376,18 +375,24 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
                 return Err(e);
             }
         };
-        if !with_gpu {
-            return Ok(Started { system, endpoint, gpu: Err("no GPU (set so)".to_string()) });
+        let gpu = if with_gpu { system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string()) } else { Err("no GPU (set so)".to_string()) };
+        if with_gpu && gpu.is_err() {
+            return Ok(Started { system, endpoint, gpu });
         }
-        let gpu = system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string());
         // While another GPU machine runs (and sometimes alone), Windows holds a starting machine's GPU device and
         // retries it only after about two minutes; asking for the GPU differently or again doesn't change that (labs
         // 076, 079). Such a machine hasn't run at all yet, so it is ended and started again: a new start usually
-        // doesn't wait.
-        if gpu.is_err() || attempt >= START_ATTEMPTS || !stuck_waiting_for_gpu(&system) {
+        // doesn't wait. Each reason has its own number of tries: a frozen start's power-off often leaves the GPU held.
+        let why = if with_gpu && held_retries < START_ATTEMPTS - 1 + 2 * frozen_retries && stuck_waiting_for_gpu(&system) {
+            held_retries += 1;
+            format!("hasn't run {} s after its start (its GPU is held)", STUCK_AFTER.as_secs())
+        } else if m.vm_id.is_some() && frozen_retries < FROZEN_RETRIES && froze_while_booting(&system, &m.name) {
+            frozen_retries += 1;
+            "froze while starting (its agent didn't stay connected and its processors stopped)".to_string()
+        } else {
             return Ok(Started { system, endpoint, gpu });
-        }
-        crate::server::log(&format!("hcs: {} hasn't run {} s after its start (its GPU is held); starting it again", m.name, STUCK_AFTER.as_secs()));
+        };
+        crate::server::log(&format!("hcs: {} {why}; starting it again", m.name));
         let _ = system.terminate();
         drop(system);
         wait_gone(&m.system_id());
@@ -456,6 +461,46 @@ fn stuck_waiting_for_gpu(system: &ops::System) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     runtime(system).is_some_and(|r| r <= 1_000_000)
+}
+
+// After a power-off that pulled the plug, about one start in three froze some 5 s into Windows: its agent connected,
+// lost the connection two seconds later and never came back, and its processors stopped (0.01 s in 10 s) until it
+// was turned off again (lab 081; a shutdown from Windows between starts never did it). The next start is fine.
+const FROZEN_RETRIES: u32 = 2;
+const FROZEN_WATCH: std::time::Duration = std::time::Duration::from_secs(40);
+const FROZEN_AFTER: std::time::Duration = std::time::Duration::from_secs(12);
+const FLAT_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+const AGENT_STAYS: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn froze_while_booting(system: &ops::System, name: &str) -> bool {
+    use std::time::Instant;
+    let started = Instant::now();
+    let mut connected_since: Option<Instant> = None;
+    let mut samples: Vec<(Instant, u64)> = Vec::new();
+    while started.elapsed() < FROZEN_WATCH {
+        match crate::core::broker::agent(name, "sys.info", json!({}), 2) {
+            Ok(_) => {
+                let since = *connected_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= AGENT_STAYS {
+                    return false;
+                }
+            }
+            // Only "not connected" tells anything: without the service the machine can't be judged.
+            Err(e) if e.contains("isn't connected") => connected_since = None,
+            Err(_) => return false,
+        }
+        let Some(now) = runtime(system) else { return false };
+        samples.push((Instant::now(), now));
+        if started.elapsed() >= FROZEN_AFTER {
+            if let Some((_, before)) = samples.iter().rev().find(|(t, _)| t.elapsed() >= FLAT_FOR) {
+                if now.saturating_sub(*before) < 1_000_000 {
+                    return true;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    false
 }
 
 /// Turns the machine off at once (like pulling the plug) and frees its network port.
