@@ -73,3 +73,22 @@ pub fn full(p: &str) -> String {
 pub fn valid_name(name: &str) -> bool {
     (1..=40).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_names_never_reach_other_folders() {
+        assert!(valid_name("win11") && valid_name("a_b-2") && valid_name(&"x".repeat(40)));
+        for bad in [".templates", ".shared", "a b", r"..\out", "a/b", "", &"x".repeat(41)] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_checkout_keeps_its_data_in_the_repository() {
+        assert!(repo_root().join("profiles").join("base.json").exists());
+        assert_eq!(data_root(), repo_root());
+    }
+}

@@ -203,3 +203,60 @@ mod tests {
         assert!(levels[1..].iter().all(|l| !l["items"].as_array().unwrap().is_empty()));
     }
 }
+
+#[cfg(test)]
+mod catalogs {
+    use crate::core::{json as js, paths};
+
+    #[test]
+    fn every_catalog_app_can_be_installed_checked_and_removed() {
+        let catalog = js::read(&paths::repo_root().join("apps").join("catalog.json")).unwrap();
+        let apps = catalog["apps"].as_object().unwrap();
+        assert!(apps.len() > 5);
+        for (id, app) in apps {
+            assert!(app["url"].as_str().is_some_and(|u| u.starts_with("https://")), "{id}: url");
+            let sha = app["sha256"].as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            assert!(sha || app["signer"].as_str().is_some_and(|s| !s.is_empty()), "{id}: signer or sha256");
+            assert!(app["category"].as_str().is_some_and(|s| !s.is_empty()), "{id}: category");
+            assert!(!app["installed"].is_null(), "{id}: installed");
+            assert!(app["uninstall"]["match"].as_str().is_some_and(|s| !s.is_empty()), "{id}: uninstall.match");
+            assert!(app["uninstall"]["interactive"] == true || !app["uninstall"]["args"].is_null(), "{id}: uninstall args");
+        }
+    }
+
+    #[test]
+    fn cleanup_never_touches_what_keeps_windows_safe() {
+        let script = std::fs::read_to_string(paths::repo_root().join("guest").join("cleanup.ps1")).unwrap();
+        let code: Vec<String> = script.lines().map(|l| l.split('#').next().unwrap_or("").to_lowercase()).collect();
+        let words = ["defender", "windefend", "wuauserv", "windowsupdate", "usosvc", "smartscreen", "enablelua", "mpssvc", "firewall",
+            "sechealth", "windowsstore", "desktopappinstaller", "gamingapp", "xbox"];
+        for (i, line) in code.iter().enumerate() {
+            assert!(!words.iter().any(|w| line.contains(w)), "line {}: {line}", i + 1);
+        }
+        assert!(code.len() > 50);
+    }
+
+    #[test]
+    fn every_component_is_pinned_to_one_release() {
+        let m = crate::core::download::manifest();
+        let map = m.as_object().unwrap();
+        for key in ["sunshine", "vdd", "nefcon", "usbip", "winget"] {
+            assert!(map.contains_key(key), "{key}");
+        }
+        let mut winget = Vec::new();
+        for (key, c) in map {
+            if !c.is_object() || c["url"].is_null() {
+                continue;
+            }
+            assert!(c["sha256"].as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())), "{key}: sha256");
+            let url = c["url"].as_str().unwrap();
+            assert!(url.starts_with("https://github.com/") && url.contains("/releases/download/"), "{key}: {url}");
+            if key.starts_with("winget") {
+                assert!(url.starts_with("https://github.com/microsoft/winget-cli/"), "{key}: {url}");
+                winget.push(url.split("/releases/download/").nth(1).unwrap().split('/').next().unwrap().to_string());
+            }
+        }
+        winget.dedup();
+        assert_eq!(winget.len(), 1, "{winget:?}");
+    }
+}

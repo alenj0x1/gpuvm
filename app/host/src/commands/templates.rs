@@ -262,3 +262,24 @@ mod tests {
         assert!(!stale(&json!({}), &bundled));
     }
 }
+
+#[cfg(test)]
+mod marker {
+    use super::*;
+
+    #[test]
+    fn an_update_counts_only_while_its_process_lives_and_for_an_hour() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-updating-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!updating(&dir));
+        let mark = |at: std::time::SystemTime| {
+            let text = json!({ "pid": std::process::id(), "startedAt": time::utc_iso(at) }).to_string();
+            std::fs::write(dir.join("updating.json"), text).unwrap();
+        };
+        mark(std::time::SystemTime::now());
+        assert!(updating(&dir));
+        mark(std::time::SystemTime::now() - std::time::Duration::from_secs(7200));
+        assert!(!updating(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

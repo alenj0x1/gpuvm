@@ -154,3 +154,30 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let now = machine::load(&root, name)?;
     Ok(vec![json!({ "name": name, "state": power_state(&now) })])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_profile_keeps_disk_folder_and_viewer_preferences() {
+        let mut config = profile::resolve("max-performance", None).unwrap();
+        config["vm"]["disk"]["type"] = json!("Fixed");
+        config["streaming"]["client"]["fps"] = json!(120);
+        let new = resolve(&json!({ "config": config }), Some("balanced"), None).unwrap();
+        let balanced = profile::resolve("balanced", None).unwrap();
+        assert_eq!(new["vm"]["disk"]["type"], json!("Fixed"));
+        assert_eq!(new["streaming"]["client"]["fps"], json!(120));
+        assert_eq!(new["vm"]["cpu"]["count"], balanced["vm"]["cpu"]["count"]);
+        assert_eq!(new["vm"]["root"], config["vm"]["root"]);
+    }
+
+    #[test]
+    fn an_override_keeps_earlier_settings_and_memory_leaves_the_host_room() {
+        let saved = json!({ "config": profile::resolve("balanced", Some(&json!({ "vm": { "memoryGB": 6 } }))).unwrap() });
+        let new = resolve(&saved, None, Some(&json!({ "vm": { "cpu": { "count": 2 } } }))).unwrap();
+        assert_eq!((new["vm"]["cpu"]["count"].clone(), new["vm"]["memoryGB"].clone()), (json!(2), json!(6)));
+        let all = gb(sys::memory().total).ceil();
+        assert!(resolve(&saved, None, Some(&json!({ "vm": { "memoryGB": all } }))).is_err());
+    }
+}

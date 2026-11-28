@@ -569,3 +569,45 @@ mod tests {
         assert_eq!(guest_string(&json!({ "a": 1 }), 80), "");
     }
 }
+
+#[cfg(test)]
+mod rules {
+    use super::*;
+
+    fn iso(minutes_ago: u64) -> String {
+        time::utc_iso(std::time::SystemTime::now() - std::time::Duration::from_secs(minutes_ago * 60))
+    }
+
+    #[test]
+    fn network_isolation_is_on_unless_turned_off_and_always_on_for_agents() {
+        assert!(network_isolation(&json!({})));
+        assert!(network_isolation(&json!({ "config": { "vm": { "network": { "isolation": true } } } })));
+        assert!(!network_isolation(&json!({ "config": { "vm": { "network": { "isolation": false } } } })));
+        assert!(network_isolation(&json!({ "use": "agent", "config": { "vm": { "network": { "isolation": false } } } })));
+    }
+
+    #[test]
+    fn only_a_disposable_machine_that_is_off_and_done_goes() {
+        assert!(!disposable_done(&json!({ "name": "a" }), "Off"));
+        assert!(!disposable_done(&json!({ "disposable": true }), "Off"));
+        let ran = json!({ "disposable": { "createdAt": iso(0), "startedAt": iso(0) } });
+        assert!(!disposable_done(&ran, "Running"));
+        assert!(!disposable_done(&ran, "Paused"));
+        assert!(disposable_done(&ran, "Off"));
+    }
+
+    #[test]
+    fn a_machine_never_started_is_kept_during_its_grace_period() {
+        assert!(!disposable_done(&json!({ "disposable": { "createdAt": iso(0), "startedAt": null } }), "Off"));
+        assert!(!disposable_done(&json!({ "disposable": { "createdAt": time::local_iso(std::time::SystemTime::now()) } }), "Off"));
+        assert!(disposable_done(&json!({ "disposable": { "createdAt": iso(60), "startedAt": null } }), "Off"));
+        assert!(!disposable_done(&json!({ "disposable": { "createdAt": "not a date" } }), "Off"));
+    }
+
+    #[test]
+    fn a_machine_being_turned_off_and_on_is_kept() {
+        let until = time::utc_iso(std::time::SystemTime::now() + std::time::Duration::from_secs(600));
+        assert!(!disposable_done(&json!({ "disposable": { "createdAt": iso(0), "startedAt": iso(0), "cyclingUntil": until } }), "Off"));
+        assert!(disposable_done(&json!({ "disposable": { "createdAt": iso(0), "startedAt": iso(0), "cyclingUntil": iso(1) } }), "Off"));
+    }
+}

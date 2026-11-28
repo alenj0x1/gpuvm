@@ -260,3 +260,49 @@ mod tests {
             "resolution": "1920x1080", "fps": 0, "displayMode": "fullscreen", "vsync": false, "framePacing": false, "mouse": "capture" }));
     }
 }
+
+#[cfg(test)]
+mod shipped {
+    use super::*;
+
+    #[test]
+    fn max_performance_inherits_from_balanced_and_base() {
+        let p = resolve("max-performance", None).unwrap();
+        assert_eq!(p["chain"], json!(["base", "balanced", "max-performance"]));
+        assert_eq!(p["vm"]["cpu"]["count"], json!(8));
+        assert_eq!(p["vm"]["network"]["isolation"], json!(true));
+        assert_eq!(p["backend"], json!("hcs"));
+        let opts = p["guest"]["optimizations"].as_array().unwrap();
+        assert!(opts.contains(&json!("power-plan-ultimate")) && !opts.contains(&json!("power-plan-high")));
+    }
+
+    #[test]
+    fn every_shipped_profile_is_valid_and_uses_optimizations_the_guest_has() {
+        let guest = std::fs::read_to_string(paths::repo_root().join("guest").join("optimizations.ps1")).unwrap();
+        let mut count = 0;
+        for file in json_files(&paths::profile_dir()) {
+            let name = file.file_stem().unwrap().to_string_lossy().to_string();
+            let p = resolve(&name, None).unwrap();
+            if name != "base" {
+                assert!(problems(&p, 64, 256.0).is_empty(), "{name}: {:?}", problems(&p, 64, 256.0));
+            }
+            for opt in p["guest"]["optimizations"].as_array().cloned().unwrap_or_default() {
+                assert!(guest.contains(&format!("'{}'", opt.as_str().unwrap())), "{name}: {opt}");
+            }
+            count += 1;
+        }
+        assert!(count >= 3);
+    }
+
+    #[test]
+    fn out_of_range_and_unsafe_values_are_named() {
+        let p = resolve("balanced", Some(&json!({ "vm": { "cpu": { "count": 64 }, "memoryGB": 2 } }))).unwrap();
+        assert_eq!(problems(&p, 12, 16.0).len(), 2);
+        let p = resolve("balanced", Some(&json!({ "streaming": { "audio": "steam" } }))).unwrap();
+        assert!(problems(&p, 64, 256.0).iter().any(|x| x.contains("streaming.audio")));
+        let p = resolve("balanced", Some(&json!({ "streaming": { "audio": "vbcable" } }))).unwrap();
+        assert!(problems(&p, 64, 256.0).is_empty());
+        let p = resolve("balanced", Some(&json!({ "streaming": { "virtualDisplay": false, "disableHyperVVideo": true } }))).unwrap();
+        assert!(problems(&p, 64, 256.0).iter().any(|x| x.contains("disableHyperVVideo")));
+    }
+}

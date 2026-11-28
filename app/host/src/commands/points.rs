@@ -403,3 +403,14 @@ mod tests {
         assert!(valid_id(&new_id()));
     }
 }
+
+#[cfg(test)]
+mod rules {
+    use super::*;
+
+    #[test]
+    fn a_disposable_machine_gets_no_restore_points() {
+        assert!(not_disposable(&json!({ "disposable": { "createdAt": "x" } }), "have restore points").is_err());
+        assert!(not_disposable(&json!({ "name": "a" }), "have restore points").is_ok());
+    }
+}

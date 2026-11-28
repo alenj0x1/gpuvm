@@ -511,3 +511,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod agent_templates {
+    use super::*;
+
+    #[test]
+    fn a_template_records_the_use_and_who_signs_in() {
+        assert_eq!(agent_use(&json!({ "use": "agent", "agent": { "signInAs": "own" } })), (json!("agent"), json!("own")));
+        assert_eq!(agent_use(&json!({ "use": "agent" })), (json!("agent"), json!("agent")));
+        assert_eq!(agent_use(&json!({ "use": "games" })), (Value::Null, Value::Null));
+    }
+}

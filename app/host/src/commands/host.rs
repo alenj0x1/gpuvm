@@ -283,3 +283,18 @@ mod tests {
         assert_eq!(out.iter().map(|c| c["Name"].as_str().unwrap()).collect::<Vec<_>>(), ["Windows", "Administrator", "Virtualization", "Profile t55c-no-such-profile"]);
     }
 }
+
+#[cfg(test)]
+mod components {
+    use super::*;
+
+    #[test]
+    fn a_machine_gets_only_the_components_its_streaming_needs() {
+        let p = crate::core::profile::resolve("balanced", None).unwrap();
+        assert_eq!(component_names(&p["streaming"]), ["sunshine", "vdd", "usbip", "nefcon"]);
+        let s = serde_json::json!({ "provider": "sunshine", "virtualDisplay": false, "audio": "usb" });
+        assert_eq!(component_names(&s), ["sunshine", "usbip"]);
+        let s = serde_json::json!({ "provider": "sunshine", "virtualDisplay": true, "audio": "none" });
+        assert_eq!(component_names(&s), ["sunshine", "vdd", "nefcon"]);
+    }
+}

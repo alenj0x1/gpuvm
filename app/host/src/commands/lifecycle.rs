@@ -193,6 +193,11 @@ pub fn remove_disposables(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, Stri
     only(args, &["Name", "Confirm", "WhatIf"])?;
     let dry = whatif(args);
     let root = paths::default_root()?;
+    // A machine HCS can't be asked about looks turned off: nothing is deleted until it answers.
+    if let Err(e) = crate::hcs::ops::enumerate() {
+        ctx.warning(&format!("The Host Compute Service didn't answer ({e}); no disposable machine is deleted now."));
+        return Ok(Vec::new());
+    }
     if let Some(name) = args.get("Name").and_then(Value::as_str) {
         if !paths::valid_name(name) {
             return Err(format!("Cannot validate argument on parameter 'Name'. The argument \"{name}\" does not match the \"^[\\w-]{{1,40}}$\" pattern. Supply an argument that matches \"^[\\w-]{{1,40}}$\" and try the command again."));
