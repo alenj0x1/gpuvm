@@ -31,7 +31,7 @@ Cada vez que haces **Encender y abrir**, GpuVM lee la lista de pantallas de Suns
 
 En GPUs NVIDIA, GpuVM además pone `nvenc_twopass` en `disabled`: NVENC codifica cada cuadro en una sola pasada, alrededor de 1 ms menos por cuadro. La latencia media de entrada baja de unos 13,4 a 11,4 ms. Las máquinas creadas antes lo reciben la próxima vez que se abren.
 
-Lo que dura dentro de la VM hasta que Windows se reinicia (modo de pantalla, captura, audio) se hace una vez por arranque a través del agente de GpuVM, y Windows se da por listo según el agente. Abrir una VM ya encendida tarda unos 7 a 10 s hasta el primer cuadro; apagada, unos 55 s hasta la imagen, casi todo en que arranquen Windows y Sunshine (que prueba sus codificadores antes de que responda su API). **Abrir** espera la primera imagen del visor.
+Lo que dura dentro de la VM hasta que Windows se reinicia (modo de pantalla, captura, audio) se hace una vez por arranque a través del agente de GpuVM, y Windows se da por listo según el agente. Abrir una VM ya encendida tarda unos 14 s la primera vez después de encenderla y unos 3 s las siguientes; apagada, cerca de un minuto hasta la imagen, casi todo en que arranquen Windows y Sunshine (que prueba sus codificadores antes de que responda su API). **Abrir** espera la primera imagen del visor.
 
 ## Captura
 
@@ -92,7 +92,7 @@ El visor corre aislado, sin permisos de administrador, porque lee lo que envía 
 
 ### Emparejamiento y ajustes de imagen
 
-El emparejamiento es automático: el visor genera el PIN y GpuVM se lo entrega a Sunshine por su API. El visor se empareja con el nombre de este equipo seguido de `GpuVM`.
+El emparejamiento es automático y tarda unos 5 s: el visor genera el PIN y GpuVM se lo entrega a Sunshine por su API. GpuVM le da al visor el identificador del Sunshine de la máquina, y el visor solo toma el equipo que responde con ese identificador, así que una máquina nueva que reutiliza la dirección de una borrada se empareja a la primera. Borrar una máquina también la quita del visor. El visor se empareja con el nombre de este equipo seguido de `GpuVM`.
 
 - Para volver a emparejar: **Volver a emparejar el visor** en el menú **⋯** de la máquina, o `gpuvm call Connect-GpuVM -Name <vm> -Pair`.
 - La resolución, los FPS, la sincronización vertical, el ritmo de cuadros, el mouse, el códec y la tasa de bits se eligen en la sección **Imagen y control** de la máquina (o con `Set-GpuVMStreamingClient`).

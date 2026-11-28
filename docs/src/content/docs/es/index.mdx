@@ -21,17 +21,36 @@ Una máquina virtual normal de Windows solo tiene un adaptador de pantalla bási
 
 <Steps>
 
-1. **Crear la VM.** GpuVM revisa el host, aplica la edición de Windows de tu ISO directamente a un VHDX (sin pasar por el instalador), copia el driver de la GPU del host al invitado y deja una instalación desatendida: cuenta local, sin pantallas de OOBE, Escritorio remoto habilitado e inicio de sesión automático. El servicio de GpuVM crea la máquina con el Host Compute Service (UEFI con Secure Boot, la CPU del perfil, memoria fija y una parte de la GPU) e instala el agente de GpuVM en su disco antes del primer inicio, para que GpuVM pueda llegar a Windows dentro de ella.
+1. **Crear la VM.** GpuVM revisa el host, aplica la edición de Windows de tu ISO directamente a un VHDX (sin pasar por el instalador), copia el driver de la GPU del host al invitado y deja una instalación desatendida: cuenta local, sin pantallas de OOBE, Escritorio remoto habilitado e inicio de sesión automático. El servicio de GpuVM crea la máquina con el Host Compute Service (UEFI con Secure Boot, la CPU del perfil, memoria fija y la GPU compartida con tu PC) e instala el agente de GpuVM en su disco antes del primer inicio, para que GpuVM pueda llegar a Windows dentro de ella.
 
 2. **Primer inicio.** Dentro de la VM, el script de configuración del invitado aplica las optimizaciones del perfil, instala el streaming (Sunshine, una pantalla virtual y el altavoz USB propio de GpuVM para el audio) y borra `unattend.xml`, que contiene la contraseña. Después la VM se reinicia una vez sola.
 
-3. **Encender y abrir.** Un clic enciende la VM, sincroniza el driver de la GPU si el del host cambió, espera a Windows y a Sunshine, corrige la sesión y la pantalla, empareja solo el visor de GpuVM y abre la transmisión dentro de la app, por defecto a la frecuencia de tu monitor. Una VM ya encendida muestra su imagen en unos 7 a 10 segundos.
+3. **Encender y abrir.** Un clic enciende la VM, sincroniza el driver de la GPU si el del host cambió, espera a Windows y a Sunshine, corrige la sesión y la pantalla, empareja solo el visor de GpuVM y abre la transmisión dentro de la app, por defecto a la frecuencia de tu monitor. Una VM ya encendida muestra su imagen en unos 14 segundos la primera vez después de encender, y en unos 3 segundos las siguientes.
 
 4. **Usarla.** Usas la VM en el visor de GpuVM, dentro de la app o en pantalla completa, con la imagen que dibuja la GPU, tu teclado, mouse y mandos, unos 11 ms detrás de jugar en el equipo a 120 FPS o más. Los avisos de administrador de Windows se ven en la imagen y se responden ahí. Suelta archivos sobre la imagen, toma capturas y grabaciones, y guarda puntos de restauración para volver a ellos; la app muestra el uso de CPU, memoria y GPU en vivo.
 
 </Steps>
 
 <Diagram {...overview('es')} />
+
+## Velocidad
+
+Las máquinas corren directo en el Host Compute Service de Windows, y el servicio de GpuVM hace todo el trabajo sin PowerShell. Medido en un equipo con una GeForce RTX 4060, antes y después de ese cambio:
+
+| | Ahora | Antes |
+|---|---|---|
+| Instalador | 47,8 MB | 125,6 MB |
+| Una consulta de la app | 0–15 ms | 3–1100 ms |
+| Encender una máquina (mediana) | 0,8 s | — |
+| Una copia de una plantilla | 0,7 s | 5,3 s |
+| Un disco compartido nuevo de 20 GB | 0,75 s | 7,3 s |
+| Abrir una máquina encendida | 13,7 s | 17,2 s |
+| Volver a abrirla | unos 3 s | — |
+| Emparejar el visor | unos 5 s | 7,9 s |
+| Instalar una app (7-Zip) | 4,8 s | 10 s |
+| Enviar 300 MB a una máquina | 19,2 s | 27,8 s |
+
+De una tecla, un clic o un botón del control a la imagen pasan unos 16,6 ms a 120 FPS o más, unos 11 ms más que jugar en el propio equipo.
 
 ## Qué incluye
 
@@ -49,7 +68,7 @@ Una máquina virtual normal de Windows solo tiene un adaptador de pantalla bási
     GpuVM es un servidor MCP: Claude Code o cualquier cliente MCP trabaja en una máquina Windows desechable mientras miras y tomas el control cuando quieras. Consulta [Agentes](/docs/es/agents/).
   </Card>
   <Card title="Perfiles" icon="setting">
-    Perfiles JSON con herencia que definen la VM, la parte de la GPU, el streaming y las optimizaciones de Windows. Consulta [Perfiles](/docs/es/profiles/).
+    Perfiles JSON con herencia que definen la VM, la GPU, el streaming y las optimizaciones de Windows. Consulta [Perfiles](/docs/es/profiles/).
   </Card>
 </CardGrid>
 

@@ -68,7 +68,7 @@ Cada juego y modo guarda su mejor marca.
 
 2. **Punto de partida:** **Instalar Windows**, **Desde plantilla** (si tienes [plantillas](#plantillas)) o **Desde archivo** (una máquina [exportada](#exportar-e-importar) como `.gpuvm`), y un perfil: **Equilibrado** (`balanced`), **Máximo rendimiento** (`max-performance`, el predeterminado) o uno tuyo. El perfil llena todo lo de abajo, incluidos su ISO, sus apps y su tipo de uso; consulta [Perfiles](/docs/es/profiles/). Desde una plantilla la máquina queda lista en segundos y solo necesita el nombre; Windows, sus apps, el nivel de limpieza y la contraseña vienen de la plantilla.
 
-3. **Recursos:** hilos, memoria, parte de la GPU y disco. El disco llega hasta lo que cabe en la unidad con todos los discos de las máquinas llenos, dejando 20 GB para Windows.
+3. **Recursos:** hilos, memoria y disco. El disco llega hasta lo que cabe en la unidad con todos los discos de las máquinas llenos, dejando 20 GB para Windows.
 
 4. **Windows y cuenta:** la **Imagen de Windows** (primero los ISOs que ya usaste o agregaste, después los de tus carpetas Descargas y Escritorio, o **Buscar otro ISO**), el **Usuario** (`gpuvm` por defecto; hasta 20 letras, números, puntos o guiones; se rechazan los nombres que Windows reserva) y la **Contraseña**, de al menos 6 caracteres, escrita dos veces.
 
@@ -85,14 +85,14 @@ Después, el diálogo muestra cada paso a medida que avanza. Puedes cerrarlo: el
 Haz clic en una máquina de la barra lateral (o en **Ver máquina** en Inicio) para abrir su página:
 
 - **Encabezado:** un banner que se mueve con la GPU, parpadea con el procesador y se llena con la memoria; el ícono, el nombre y el estado de la máquina; su edición de Windows, su GPU y su perfil como piezas pequeñas con ícono; el botón del portapapeles ([Pegar en la VM](#pegar-en-la-vm)), el menú **⋯** ([Más opciones](#más-opciones)) y el botón principal ([Encender y abrir](#encender-y-abrir)).
-- **Franja de uso:** **Procesador** (hilos y % en uso), **Memoria** (memoria fija y cuánta está en uso), **GPU** (% en uso con la máquina encendida, o la parte asignada si está apagada, y el nombre de la GPU) y **Tiempo encendida** (y la dirección IP de la máquina), cada uno con una gráfica pequeña de los últimos cinco minutos.
+- **Franja de uso:** **Procesador** (hilos y % en uso), **Memoria** (memoria fija y cuánta está en uso), **GPU** (% en uso con la máquina encendida, **Compartida con tu PC** si está apagada, y el nombre de la GPU) y **Tiempo encendida** (y la dirección IP de la máquina), cada uno con una gráfica pequeña de los últimos cinco minutos.
 - **Secciones:** **Máquina**, **Imagen y control**, **Windows** y **Personalizar**, en una sola página. La barra de arriba marca la sección a la vista y lleva a las demás. Al cambiar de máquina se conserva la misma sección y el mismo lugar.
 
 <Shot name="machine" alt="Página de una máquina: el banner y el encabezado, la franja de uso, la barra de secciones, las opciones de Máquina y el cubo al lado" />
 
 ### El cubo
 
-Junto a las opciones, siempre a la vista, la máquina es un holograma dentro de un cubo de vidrio: placa madre, procesador (una celda por hilo), memoria (un módulo por cada 4 GB), tarjeta gráfica (su parte de la GPU como una tira de luces) y disco, con las apps flotando alrededor y su pantalla proyectada arriba. Los rayos llegan a cada pieza tan seguido como trabaja; lo que la limpieza deja fuera rebota en el vidrio.
+Junto a las opciones, siempre a la vista, la máquina es un holograma dentro de un cubo de vidrio: placa madre, procesador (una celda por hilo), memoria (un módulo por cada 4 GB), tarjeta gráfica (su tira de luces encendida cuando la máquina tiene GPU) y disco, con las apps flotando alrededor y su pantalla proyectada arriba. Los rayos llegan a cada pieza tan seguido como trabaja; lo que la limpieza deja fuera rebota en el vidrio.
 
 - Arrástralo para girarlo hacia cualquier lado, usa la rueda para acercarte a donde está el mouse, arrastra con la rueda presionada para moverlo y haz doble clic para volver.
 - Sigue lo que cambias antes de guardar: la cámara se acerca a la pieza que cambias y luego vuelve, y un perfil que cambia varias a la vez las recorre mientras el holograma se rearma.
@@ -120,7 +120,7 @@ El botón principal cambia según el estado de la máquina:
 6. Empareja el visor con Sunshine si este equipo todavía no está emparejado.
 7. Abre el visor y espera a que aparezca la imagen.
 
-Lo que dura hasta que Windows se reinicia (la pantalla, la captura, el sonido) se hace una vez por arranque y por una sola conexión con la máquina. Abrir una máquina ya encendida tarda unos 7 a 10 segundos hasta ver la imagen; apagada, cerca de un minuto, casi todo en que arranquen Windows y Sunshine. Si la máquina está apagada, guardada o en pausa mientras GpuVM espera su dirección de red, lo dice al instante en vez de seguir esperando.
+Lo que dura hasta que Windows se reinicia (la pantalla, la captura, el sonido) se hace una vez por arranque y por una sola conexión con la máquina. Abrir una máquina ya encendida tarda unos 14 segundos la primera vez después de encenderla y unos 3 segundos las siguientes; apagada, cerca de un minuto, casi todo en que arranquen Windows y Sunshine. Si la máquina está apagada, guardada o en pausa mientras GpuVM espera su dirección de red, lo dice al instante en vez de seguir esperando.
 
 Los avisos que surjan en el camino (por ejemplo, que el audio todavía no está configurado) aparecen como notificaciones.
 
@@ -188,7 +188,6 @@ La sección **Máquina**, para las máquinas creadas con GpuVM:
 
 - **Procesador:** hilos, de 2 hasta los hilos del host menos uno; dice cuántos quedan para tu PC.
 - **Memoria:** GB, de 4 hasta la memoria del host menos 4 GB, que se reserva entera al encender.
-- **GPU para la VM:** de 10 a 100 %, de 10 en 10.
 - **Disco:** amplía el disco (no se puede achicar). Un disco dinámico crece a medida que la máquina escribe, así que el deslizador llega hasta lo que cabe con todos los discos de las máquinas de esa unidad llenos, dejando 20 GB para Windows; la barra de abajo muestra el disco de esta máquina, lo reservado para las demás y lo que quedaría libre. Una máquina sobre una plantilla mide lo mismo que ella. El disco C: de Windows crece solo la próxima vez que se abre.
 - **Red:**
   - **Solo internet** (la predeterminada): la máquina no llega a este equipo ni a tu red local, salvo a lo que necesita el stream. La máquina recibe una red propia solo con este equipo, y su internet pasa por el servicio de GpuVM, que solo se conecta a direcciones públicas. Las reglas viven fuera de la máquina, así que una máquina infectada no puede quitarlas. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red).

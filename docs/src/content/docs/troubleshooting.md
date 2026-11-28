@@ -56,9 +56,9 @@ The guest has to use **the same driver version as the host**. After updating the
 
 The first boot installs Windows and the streaming components, then restarts once. **Start and open** waits for Windows and for Sunshine, and says so on the button. If Sunshine never responds, the error points to `C:\GpuVM\setup.log` inside the VM. If the VM is off or paused, opening it says so at once instead of waiting for an address.
 
-## A second machine takes two minutes to start
+## A second machine takes longer to start
 
-While one machine with the GPU is running, starting a second one sometimes waits about two minutes before Windows boots: Windows' GPU sharing retries the GPU's device. The machine then works normally. The first machine and machines without a GPU aren't affected.
+While one machine with the GPU is running, Windows sometimes holds the GPU's device when a second one starts. GpuVM sees that the machine hasn't run after 5 seconds and starts it again, so such a start takes up to about 12 seconds instead of under 2. The first machine and machines without a GPU aren't affected.
 
 ## Virtual Machine Platform is off
 

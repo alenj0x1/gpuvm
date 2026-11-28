@@ -68,7 +68,7 @@ Each game and mode keeps its best score.
 
 2. **Starting point:** **Install Windows**, **From template** (when you have [templates](#templates)) or **From a file** (a machine [exported](#export-and-import) as `.gpuvm`), and a profile: **Balanced** (`balanced`), **Maximum performance** (`max-performance`, the default) or one of your own. The profile fills in everything below, including its ISO, apps and use; see [Profiles](/docs/profiles/). From a template the machine is ready in seconds and only needs the name; Windows, its apps, cleanup level and password come from the template.
 
-3. **Resources:** threads, memory, GPU share and disk. The disk stops at what fits on the drive once every machine's disk there is full, keeping 20 GB for Windows.
+3. **Resources:** threads, memory and disk. The disk stops at what fits on the drive once every machine's disk there is full, keeping 20 GB for Windows.
 
 4. **Windows and account:** the **Windows image** (the ISOs you already used or added first, then the ones in your Downloads and Desktop folders, or **Find another ISO**), the **User** (`gpuvm` by default; up to 20 letters, numbers, dots or hyphens, names Windows reserves are rejected) and the **Password**, at least 6 characters, typed twice.
 
@@ -85,14 +85,14 @@ The dialog then shows each step as it happens. You can close it: the progress st
 Click a machine in the sidebar (or **View machine** on Home) to open its page:
 
 - **Header:** a banner that moves with the GPU, flickers with the processor and fills with memory; the machine's icon, name and state; its Windows edition, GPU and profile as small labeled pieces; the clipboard button ([Paste in the VM](#paste-in-the-vm)), the **⋯** menu ([More options](#more-options)) and the main button ([Start and open](#start-and-open)).
-- **Usage strip:** **Processor** (threads and % in use), **Memory** (fixed memory and how much is in use), **GPU** (% in use while running, or the share assigned while off, and the GPU's name) and **Uptime** (and the machine's IP address), each with a small chart of the last five minutes.
+- **Usage strip:** **Processor** (threads and % in use), **Memory** (fixed memory and how much is in use), **GPU** (% in use while running, **Shared with your PC** while off, and the GPU's name) and **Uptime** (and the machine's IP address), each with a small chart of the last five minutes.
 - **Sections:** **Machine**, **Picture and control**, **Windows** and **Customize**, on one page. The bar at the top marks the section in view and takes you to the others. Switching to another machine keeps the same section and place.
 
 <Shot name="machine" alt="A machine's page: the banner and header, the usage strip, the section bar, the Machine options and the cube beside them" />
 
 ### The cube
 
-Beside the options, always in view, the machine is a hologram inside a glass cube: motherboard, processor (one cell per thread), memory (one module per 4 GB), graphics card (its GPU share as a strip of lights) and disk, the apps floating around and its screen projected above. Lightning reaches each piece as often as it works; what the cleanup keeps out bounces off the glass.
+Beside the options, always in view, the machine is a hologram inside a glass cube: motherboard, processor (one cell per thread), memory (one module per 4 GB), graphics card (its strip of lights on when the machine has a GPU) and disk, the apps floating around and its screen projected above. Lightning reaches each piece as often as it works; what the cleanup keeps out bounces off the glass.
 
 - Drag to turn it any way, scroll to zoom where the mouse is, drag with the wheel pressed to move it, double-click to go back.
 - It follows what you change before saving: the camera closes in on the piece you change and then eases back, and a profile that changes several at once runs through them while the hologram rebuilds.
@@ -120,7 +120,7 @@ The main button changes with the machine's state:
 6. Pairs the viewer with Sunshine if this PC isn't paired yet.
 7. Opens the viewer and waits until the picture shows.
 
-Work that lasts until Windows restarts (the display, the capture, the sound) is done once per boot, through one connection to the machine. Opening a machine that is already on takes about 7 to 10 seconds until you see the picture; from off, about a minute, most of it Windows and Sunshine starting. If the machine is off, saved or paused while GpuVM waits for its network address, it says so at once instead of waiting.
+Work that lasts until Windows restarts (the display, the capture, the sound) is done once per boot, through one connection to the machine. Opening a machine that is already on takes about 14 seconds the first time after it starts and about 3 seconds after that; from off, about a minute, most of it Windows and Sunshine starting. If the machine is off, saved or paused while GpuVM waits for its network address, it says so at once instead of waiting.
 
 Warnings along the way (for example, audio not configured yet) appear as notifications.
 
@@ -188,7 +188,6 @@ The **Machine** section, for machines created with GpuVM:
 
 - **Processor:** threads, from 2 up to the host's threads minus one; it says how many are left for your PC.
 - **Memory:** GB, from 4 up to the host's memory minus 4 GB, all reserved when the machine starts.
-- **GPU for the VM:** 10–100 %, in steps of 10.
 - **Disk:** grows the disk (it can't shrink). A dynamic disk grows as the machine writes, so the slider stops at what fits once every machine's disk on that drive is full, keeping 20 GB for Windows; the bar below shows this machine's disk, the room reserved for the others and what would be left. A machine built on a template has the template's size. Windows' C: drive grows on its own the next time it opens.
 - **Network:**
   - **Internet only** (the default): the machine reaches neither this PC nor your local network, except for what the stream needs. The machine gets a network of its own with only this PC, and its internet goes through GpuVM's service, which only connects to public addresses. The rules live outside the machine, so an infected machine can't remove them. See [Network isolation](/docs/architecture/#network-isolation).

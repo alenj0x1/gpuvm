@@ -56,9 +56,9 @@ El invitado tiene que usar **la misma versión de driver que el host**. Después
 
 El primer inicio instala Windows y el streaming, y después reinicia una vez. **Encender y abrir** espera a Windows y a Sunshine, y lo indica en el botón. Si Sunshine nunca responde, el error remite a `C:\GpuVM\setup.log` dentro de la VM. Si la VM está apagada o en pausa, abrirla lo dice al instante en vez de esperar una dirección.
 
-## Una segunda máquina tarda dos minutos en encender
+## Una segunda máquina tarda más en encender
 
-Mientras una máquina con la GPU está encendida, encender una segunda a veces espera unos dos minutos antes de que arranque Windows: el uso compartido de la GPU de Windows reintenta el dispositivo de la GPU. Después la máquina funciona con normalidad. La primera máquina y las máquinas sin GPU no se ven afectadas.
+Mientras una máquina con la GPU está encendida, Windows a veces retiene el dispositivo de la GPU cuando enciende una segunda. GpuVM ve que la máquina no ha corrido a los 5 segundos y la vuelve a encender, así que ese arranque tarda hasta unos 12 segundos en vez de menos de 2. La primera máquina y las máquinas sin GPU no se ven afectadas.
 
 ## La Plataforma de máquina virtual está desactivada
 

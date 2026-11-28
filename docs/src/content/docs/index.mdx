@@ -21,17 +21,36 @@ A regular Windows virtual machine only gets a basic display adapter, so games an
 
 <Steps>
 
-1. **Create the VM.** GpuVM checks the host, applies the Windows edition from your ISO straight to a VHDX (without going through the installer), copies the host GPU driver into the guest and leaves an unattended setup: local account, no OOBE screens, Remote Desktop enabled and autologon. GpuVM's service creates the machine through the Host Compute Service (UEFI with Secure Boot, the profile's CPU and fixed memory, and a share of the GPU) and installs GpuVM's agent into its disk before the first boot, so GpuVM can reach Windows inside it.
+1. **Create the VM.** GpuVM checks the host, applies the Windows edition from your ISO straight to a VHDX (without going through the installer), copies the host GPU driver into the guest and leaves an unattended setup: local account, no OOBE screens, Remote Desktop enabled and autologon. GpuVM's service creates the machine through the Host Compute Service (UEFI with Secure Boot, the profile's CPU and fixed memory, and the GPU shared with your PC) and installs GpuVM's agent into its disk before the first boot, so GpuVM can reach Windows inside it.
 
 2. **First boot.** Inside the VM, the guest setup script applies the profile's optimizations, installs the streaming components (Sunshine, a virtual display and GpuVM's own USB speaker for audio) and deletes `unattend.xml`, which holds the password. The VM then restarts once on its own.
 
-3. **Start and open.** One click starts the VM, syncs the GPU driver if the host's changed, waits for Windows and Sunshine, fixes the session and the display, pairs GpuVM's viewer automatically and opens the stream inside the app, by default at your monitor's refresh rate. A VM that is already on shows its picture in about 7 to 10 seconds.
+3. **Start and open.** One click starts the VM, syncs the GPU driver if the host's changed, waits for Windows and Sunshine, fixes the session and the display, pairs GpuVM's viewer automatically and opens the stream inside the app, by default at your monitor's refresh rate. A VM that is already on shows its picture in about 14 seconds the first time after it starts, and in about 3 seconds after that.
 
 4. **Use it.** You use the VM in GpuVM's viewer, inside the app or full screen, with the image the GPU renders, your keyboard, mouse and gamepads, about 11 ms behind playing locally at 120 FPS or more. Windows' administrator prompts show in the picture and you answer them there. Drop files on the picture, take screenshots and recordings, and save restore points to go back to; the app shows live CPU, memory and GPU usage.
 
 </Steps>
 
 <Diagram {...overview('en')} />
+
+## Speed
+
+Machines run straight on Windows' Host Compute Service, and GpuVM's service does all the work without PowerShell. Measured on a PC with a GeForce RTX 4060, before and after that change:
+
+| | Now | Before |
+|---|---|---|
+| Installer | 47.8 MB | 125.6 MB |
+| A query from the app | 0–15 ms | 3–1100 ms |
+| Turning a machine on (median) | 0.8 s | — |
+| A copy of a template | 0.7 s | 5.3 s |
+| A new 20 GB shared disk | 0.75 s | 7.3 s |
+| Opening a machine that is on | 13.7 s | 17.2 s |
+| Opening it again | about 3 s | — |
+| Pairing the viewer | about 5 s | 7.9 s |
+| Installing an app (7-Zip) | 4.8 s | 10 s |
+| Sending 300 MB into a machine | 19.2 s | 27.8 s |
+
+From a key, click or gamepad button to the picture takes about 16.6 ms at 120 FPS or more, about 11 ms more than playing on the PC itself.
 
 ## What's inside
 
@@ -49,7 +68,7 @@ A regular Windows virtual machine only gets a basic display adapter, so games an
     GpuVM is an MCP server: Claude Code or any MCP client works in a disposable Windows machine while you watch and take control at any time. See [Agents](/docs/agents/).
   </Card>
   <Card title="Profiles" icon="setting">
-    JSON profiles with inheritance that set the VM, the GPU share, streaming and Windows optimizations. See [Profiles](/docs/profiles/).
+    JSON profiles with inheritance that set the VM, the GPU, streaming and Windows optimizations. See [Profiles](/docs/profiles/).
   </Card>
 </CardGrid>
 
