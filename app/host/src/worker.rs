@@ -26,6 +26,9 @@ impl Ctx<'_> {
     pub fn progress(&mut self, message: &str) {
         emit(self.out, &json!({ "id": self.id, "type": "progress", "message": message }));
     }
+    pub fn warning(&mut self, message: &str) {
+        emit(self.out, &json!({ "id": self.id, "type": "warning", "message": message }));
+    }
 }
 
 // The same refusal bridge.ps1 gives for a parameter the command doesn't have.

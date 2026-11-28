@@ -3,8 +3,10 @@
 pub mod broker;
 pub mod json;
 pub mod paths;
+pub mod power;
 pub mod procs;
 pub mod profile;
+pub mod state;
 pub mod sys;
 pub mod time;
 

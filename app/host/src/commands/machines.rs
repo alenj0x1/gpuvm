@@ -123,7 +123,7 @@ fn fitting_gb(free_gb: f64) -> i64 {
     if fit < 4.0 { 0 } else { fit as i64 }
 }
 
-fn network_isolation(state: &Value) -> bool {
+pub fn network_isolation(state: &Value) -> bool {
     if state["use"].as_str() == Some("agent") {
         return true;
     }
@@ -434,7 +434,7 @@ pub fn admin_prompts(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
 
 const DISPOSABLE_GRACE_MINUTES: i64 = 30;
 
-fn disposable_done(state: &Value, power: &str) -> bool {
+pub fn disposable_done(state: &Value, power: &str) -> bool {
     let d = &state["disposable"];
     if !d.is_object() || power != "Off" {
         return false;
@@ -454,34 +454,16 @@ fn plain_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
 }
 
-// Only the check runs here: when there is something to delete, the module does it.
-pub fn remove_disposables(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "Confirm", "WhatIf"])?;
-    if args.contains_key("Name") || args.get("WhatIf").is_some_and(js::truthy) {
-        return Err(crate::worker::PASS.into());
-    }
-    let root = paths::default_root()?;
-    let vms = vms(&root);
-    let pass = Err(crate::worker::PASS.to_string());
-    if sys::drive_free_gb(&root) < MARGIN_GB && vms.iter().any(|v| v.power() == "Running" && v.disposable()) {
-        return pass;
-    }
-    if vms.iter().any(|v| v.state.as_ref().is_some_and(|s| disposable_done(s, v.power()))) {
-        return pass;
-    }
-    let Ok(entries) = std::fs::read_dir(&root) else { return Ok(Vec::new()) };
-    for dir in entries.flatten().map(|e| e.path()) {
+// What a disposable machine left behind: a folder with its state and no machine record.
+pub fn orphan_disposable(root: &Path, vms: &[Vm]) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else { return false };
+    entries.flatten().map(|e| e.path()).any(|dir| {
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if name.starts_with('.') || vms.iter().any(|v| v.m.name.eq_ignore_ascii_case(&name)) || !plain_dir(&dir) {
-            continue;
+            return false;
         }
-        let state_path = dir.join("gpuvm.json");
-        let Ok(state) = js::read(&state_path) else { continue };
-        if state["disposable"].is_object() && state["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name)) {
-            return pass;
-        }
-    }
-    Ok(Vec::new())
+        js::read(&dir.join("gpuvm.json")).is_ok_and(|s| s["disposable"].is_object() && s["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name)))
+    })
 }
 
 // Only the check runs here: when a machine made with Hyper-V is left, the module moves it.
