@@ -57,7 +57,7 @@ function Invoke-GpuVMHcsAgent {
         [int]$TimeoutSec = 60
     )
     $arguments = @{ Name = $Name; Method = $Method; Params = $Params; TimeoutSec = $TimeoutSec }
-    if ($Blob) { $arguments['Blob'] = [Convert]::ToBase64String($Blob) }
+    if ($null -ne $Blob) { $arguments['Blob'] = [Convert]::ToBase64String($Blob) }
     $reply = @(Invoke-AgentBroker -Command 'Invoke-GpuVMAgent' -Arguments $arguments)[0]
     if (-not $reply -or -not $reply['ok']) {
         $code = if ($reply) { $reply['error']['code'] } else { 'off' }
@@ -122,6 +122,8 @@ $out | Export-Clixml -LiteralPath (Join-Path $dir "$Id.out.xml") -Depth 6
                 args = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$dir\runner.ps1", '-Id', $id) }).Result
         if ($run['timedOut']) { throw "The command in '$Name' didn't finish in $TimeoutSec s." }
         $back = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.read' -Params @{ path = "$dir\$id.out.xml" }
+        # The guest writes its answer: one read of at most the agent's 16 MiB, never more.
+        if ($null -eq $back.Blob -or $back.Blob.Length -ge 16MB) { throw "The answer from '$Name' is missing or too large." }
         [IO.File]::WriteAllBytes($temp, $back.Blob)
         $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.exec' -Params @{ file = 'cmd.exe'; args = @('/c', 'del', '/q', "$dir\$id.out.xml") }
         $out = Import-Clixml -LiteralPath $temp
@@ -315,8 +317,11 @@ function Stop-HcsMachine {
 function Request-HcsShutdown {
     param([Parameter(Mandatory)][string]$Name, [switch]$TurnOff)
     if (-not $TurnOff) {
-        try { $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.power' -Params @{ action = 'shutdown' } -TimeoutSec 15; return }
-        catch { Write-PowerLog "$Name's agent didn't take the shutdown ($($_.Exception.Message)); turned off" }
+        # Not answered (Windows still starting, the machine paused): nothing is pulled here; the caller's wait sees the
+        # machine still on and turns it off when its own time runs out.
+        try { $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.power' -Params @{ action = 'shutdown' } -TimeoutSec 15 }
+        catch { Write-PowerLog "$Name's agent didn't take the shutdown ($($_.Exception.Message))" }
+        return
     }
     $null = Invoke-GpuVMHcs @('off', (Get-GpuVMHcsRoot), $Name)
     Clear-GpuVMHcsCache
@@ -457,8 +462,7 @@ function Send-HcsGuestFile {
         $offset = [int64]0
         do {
             $n = $stream.Read($buffer, 0, $buffer.Length)
-            $piece = if ($n -eq $buffer.Length) { $buffer } else { $buffer[0..($n - 1)] }
-            if ($n -eq 0) { $piece = [byte[]]::new(0) }
+            if ($n -eq $buffer.Length) { $piece = $buffer } else { $piece = [byte[]]::new($n); [Array]::Copy($buffer, $piece, $n) }
             $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.write' -Params @{ path = $Destination; offset = $offset } -Blob $piece -TimeoutSec 120
             $offset += $n
         } while ($n -gt 0 -and $offset -lt $stream.Length)

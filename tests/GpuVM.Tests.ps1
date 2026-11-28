@@ -2663,3 +2663,30 @@ InModuleScope GpuVM {
         }
     }
 }
+
+InModuleScope GpuVM {
+    Describe 'Asking a machine to shut down' {
+        It 'a shutdown nobody took never pulls the plug; only -TurnOff does' {
+            Mock Write-PowerLog { }
+            Mock Get-GpuVMHcsRoot { 'C:\GpuVM' }
+            Mock Invoke-GpuVMHcsAgent { throw 'still starting' }
+            Mock Invoke-GpuVMHcs { @{} }
+            Request-HcsShutdown -Name m1
+            Assert-MockCalled Invoke-GpuVMHcs -Times 0 -Exactly -Scope It -ParameterFilter { $Arguments[0] -eq 'off' }
+            Request-HcsShutdown -Name m1 -TurnOff
+            Assert-MockCalled Invoke-GpuVMHcs -Times 1 -Exactly -Scope It -ParameterFilter { $Arguments[0] -eq 'off' }
+        }
+
+        It 'an empty file and a last piece of one zero byte still go to the machine' {
+            $script:pieces = [Collections.Generic.List[int]]::new()
+            Mock Invoke-GpuVMHcsAgent { $script:pieces.Add($(if ($null -eq $Blob) { -1 } else { $Blob.Length })); [pscustomobject]@{ Result = @{}; Blob = $null } }
+            $empty = Join-Path $TestDrive 'empty.bin'
+            [IO.File]::WriteAllBytes($empty, [byte[]]::new(0))
+            Send-HcsGuestFile -Name m1 -Path $empty -Destination 'C:\x\empty.bin'
+            $one = Join-Path $TestDrive 'one.bin'
+            [IO.File]::WriteAllBytes($one, [byte[]]@(0))
+            Send-HcsGuestFile -Name m1 -Path $one -Destination 'C:\x\one.bin'
+            ($script:pieces -join ',') | Should Be '0,1'
+        }
+    }
+}

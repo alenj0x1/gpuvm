@@ -9,6 +9,8 @@ use std::cmp::Ordering;
 
 const BASE: usize = 4096;
 const HBIN: usize = 4096;
+/// The largest hive this reads: a log entry may not grow it past this (the guest writes its logs).
+const MAX_BINS: usize = 512 << 20;
 const LOG_HEADER: usize = 512;
 
 pub enum Data<'a> {
@@ -133,7 +135,7 @@ fn log_entries(log: &[u8]) -> Vec<LogEntry> {
             if marvin32(&e[0..32], MARVIN_SEED) != rd64(e, 32)? || marvin32(&e[40..], MARVIN_SEED) != rd64(e, 24)? {
                 return Err("hash".into());
             }
-            if bins_size % HBIN != 0 || count > size / 8 {
+            if bins_size % HBIN != 0 || bins_size > MAX_BINS || count > size / 8 {
                 return Err("counts".into());
             }
             let mut refs = Vec::with_capacity(count);
@@ -179,8 +181,9 @@ impl Hive {
         data.truncate(BASE + bins_size);
 
         // A hive whose sequence numbers match is whole: Windows ignores later log entries then, and so does this.
-        // A dirty one takes the entries from where its file stopped, from both logs in order (Windows switches logs),
-        // each log's entries starting at the sequence its own header names.
+        // A dirty one takes the entries from where its file stopped (its secondary sequence number), from both logs in
+        // order (Windows switches logs), each log counted only when its entries start at the sequence its own header
+        // names. The entries must follow one another from there; anything else is refused, never guessed.
         let dirty = seq1 != seq2;
         let mut entries: Vec<LogEntry> = Vec::new();
         let mut firsts: Vec<u32> = Vec::new();
@@ -196,7 +199,8 @@ impl Hive {
         }
         entries.sort_by_key(|e| e.seq);
         entries.dedup_by_key(|e| e.seq);
-        let start = firsts.iter().copied().filter(|&s| s >= seq2).min().unwrap_or(u32::MAX);
+        // The entry the hive file stopped at when a log has it; otherwise the first log that starts after it.
+        let start = if entries.iter().any(|e| e.seq == seq2) { seq2 } else { firsts.iter().copied().filter(|&s| s >= seq2).min().unwrap_or(u32::MAX) };
         let mut next = start;
         let mut replayed = 0;
         for e in entries.iter().filter(|e| e.seq >= start) {
@@ -377,13 +381,14 @@ impl Hive {
         off
     }
 
+    /// Marks an allocated cell free; only a real allocated cell inside the hive (a guest's hive can name anything).
     fn free(&mut self, off: u32) {
+        if self.cell(off).is_err() {
+            return;
+        }
         let at = BASE + off as usize;
         if let Ok(size) = rd32(&self.data, at) {
-            let size = size as i32;
-            if size < 0 {
-                wr32(&mut self.data, at, size.unsigned_abs());
-            }
+            wr32(&mut self.data, at, (size as i32).unsigned_abs());
         }
     }
 
@@ -479,7 +484,7 @@ impl Hive {
         self.insert_subkey(parent_nk, new_nk, key)?;
         let p = self.nk(parent_nk)?;
         let (count, max_len) = (rd32(p, 0x14)?, rd32(p, 0x34)?);
-        self.set32(parent_nk, 0x14, count + 1);
+        self.set32(parent_nk, 0x14, count.saturating_add(1));
         let longest = (max_len & 0xFFFF).max(key.len() as u32 * 2);
         self.set32(parent_nk, 0x34, (max_len & !0xFFFF) | longest);
         Ok(())

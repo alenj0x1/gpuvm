@@ -2017,6 +2017,8 @@ pub fn claim(c: Claim, vm_id: &str) {
 
 fn owner_of_name(name: &str) -> Option<String> {
     match reg_by_name(name) {
+        // A machine that isn't (or is no longer) an agent machine is nobody's: a session that held it loses it.
+        Some(reg) if !agent_use(&reg) => None,
         Some(reg) => {
             // Read before the machines' lock: clients are always locked first.
             let claim = lock(&broker().claims).remove(&reg.vm_id).filter(|c| lock(&broker().clients).contains_key(c));
@@ -2514,6 +2516,9 @@ pub fn outbox_file(path: &str, home: Option<&str>) -> Option<String> {
 
 fn new_offer(name: &str, path: &str, note: &str, client: Option<&str>, ctx: &Ctx) -> Result<Value, CmdError> {
     let reg = reg_by_name(name).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent on '{name}'.") })?;
+    if (client.is_some() || ctx.is_agent_side()) && !agent_use(&reg) {
+        return err("not_found", format!("No agent machine called '{name}'."));
+    }
     if let Some(id) = client {
         admit(id, &reg.vm_id, &reg.name, ctx)?;
     } else if ctx.is_agent_side() {

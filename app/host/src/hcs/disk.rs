@@ -107,7 +107,9 @@ fn open_info(path: &Path) -> Result<Handle, String> {
     Ok(Handle(handle))
 }
 
-/// The file a differencing disk builds on, as recorded in it (None for a disk without a parent).
+/// The file a differencing disk builds on, as recorded in it (None for a disk without a parent). A disk that has a
+/// parent but names no local file for it (only a relative, network or device path: a disk from a file someone else
+/// made) is refused: opening it would make this PC look for its parent there.
 pub fn parent_of(path: &Path) -> Result<Option<PathBuf>, String> {
     let disk = open_info(path)?;
     let mut buf = vec![0u64; 1024];
@@ -123,16 +125,24 @@ pub fn parent_of(path: &Path) -> Result<Option<PathBuf>, String> {
         let loc = &(*info).Anonymous.ParentLocation;
         let start = loc.ParentLocationBuffer.as_ptr();
         let max = (size as usize).saturating_sub(start as usize - info as usize) / 2;
-        Ok(absolute_entry(std::slice::from_raw_parts(start, max)))
+        match absolute_entry(std::slice::from_raw_parts(start, max)) {
+            Some(p) => Ok(Some(p)),
+            None => Err(format!("{} has a parent disk that isn't a file on this PC", path.display())),
+        }
     }
 }
 
-// The location list holds the stored relative and absolute paths, null-separated, in no promised order.
+// The location list holds the stored relative and absolute paths, null-separated, in no promised order. Only a local
+// absolute path counts: a drive path or a volume path, never a network (UNC) or device path.
 fn absolute_entry(list: &[u16]) -> Option<PathBuf> {
     let end = list.windows(2).position(|w| w == [0, 0]).map_or(list.len(), |i| i + 1);
-    list[..end].split(|&c| c == 0).map(String::from_utf16_lossy)
-        .find(|s| s.starts_with(r"\\?\") || s.as_bytes().get(1) == Some(&b':'))
-        .map(PathBuf::from)
+    let local = |s: &str| {
+        let rest = s.strip_prefix(r"\\?\").unwrap_or(s);
+        let b = rest.as_bytes();
+        let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+        drive || (s.starts_with(r"\\?\") && rest.to_ascii_lowercase().starts_with("volume{"))
+    };
+    list[..end].split(|&c| c == 0).map(String::from_utf16_lossy).find(|s| local(s)).map(PathBuf::from)
 }
 
 /// The disk's virtual size (what Windows inside sees) and the bytes its file takes now.
@@ -176,7 +186,21 @@ pub fn merge_into_parent(child: &Path) -> Result<PathBuf, String> {
         let code = unsafe { MergeVirtualDisk(disk.0, MERGE_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
         win32(code, "merge", child)?;
     }
-    std::fs::remove_file(child).map_err(|e| format!("delete {} after merging it: {e}", child.display()))?;
+    // The parent holds everything now. A child that can't be deleted (a handle still open for a moment) is pointed at
+    // its merged parent again, so it stays a valid, empty layer instead of a broken one.
+    let mut removed = Err(std::io::Error::other("not tried"));
+    for _ in 0..20 {
+        removed = std::fs::remove_file(child);
+        if removed.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Err(e) = removed {
+        let relinked = set_parent(child, &parent);
+        return Err(format!("merged into {}, but {} couldn't be deleted ({e}){}", parent.display(), child.display(),
+            if relinked.is_ok() { "; it is a valid empty layer on it" } else { "" }));
+    }
     Ok(parent)
 }
 
@@ -413,6 +437,13 @@ mod tests {
         assert_eq!(absolute_entry(&unc), Some(PathBuf::from(r"\\?\Volume{1}\base.vhdx")));
         let none: Vec<u16> = ".\\base.vhdx\0\0".encode_utf16().collect();
         assert_eq!(absolute_entry(&none), None);
+        // Network and device paths never count as a parent on this PC.
+        for remote in ["\\\\attacker\\share\\p.vhdx", "\\\\?\\UNC\\attacker\\share\\p.vhdx", "\\\\.\\C:\\p.vhdx", "C:p.vhdx"] {
+            let list: Vec<u16> = format!("{remote}\0\0").encode_utf16().collect();
+            assert_eq!(absolute_entry(&list), None, "{remote}");
+        }
+        let long: Vec<u16> = "\\\\?\\C:\\GpuVM\\base.vhdx\0\0".encode_utf16().collect();
+        assert_eq!(absolute_entry(&long), Some(PathBuf::from(r"\\?\C:\GpuVM\base.vhdx")));
     }
 
     #[test]

@@ -58,6 +58,8 @@ function Export-GpuVM {
                 try { Start-VM -Name $Name -ErrorAction Stop } catch { Write-Warning "Couldn't turn ${Name} back on: $($_.Exception.Message)" }
             }
         }
+        # The machine's agent secret and id stay on this PC: the machine made from the file gets its own.
+        Invoke-WithMountedWindows -Path $temp -ScriptBlock { param($root) Remove-GuestAgentSecret -WindowsRoot $root }
         $freed = Compress-GpuVMDiskCopy -Path $temp
         $vhd = Get-VHD -Path $temp
         $manifest = New-TransferManifest -State $state -SizeBytes $vhd.Size

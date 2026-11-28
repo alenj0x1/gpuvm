@@ -100,7 +100,7 @@ function Remove-GuestAgentSecret {
     if (-not (Test-Path -LiteralPath $dir)) { return }
     foreach ($item in @(Get-ChildItem -LiteralPath $dir -Force)) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$($item.Name) on the disk is a link; nothing is deleted through it." }
-        if ($item.Name -eq 'secret' -or $item.Name -like '*.log' -or $item.Name -eq 'staging') {
+        if ($item.Name -in 'secret', 'vmid', 'staging' -or $item.Name -like '*.log') {
             # A folder written by the guest: a link anywhere inside it would send the deletion to this PC's files.
             if ($item.PSIsContainer -and @(Get-ChildItem -LiteralPath $item.FullName -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop).Count) {
                 throw "$($item.Name) on the disk holds a link; nothing is deleted through it."

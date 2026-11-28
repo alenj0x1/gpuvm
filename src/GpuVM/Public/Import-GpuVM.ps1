@@ -36,7 +36,8 @@ function Import-GpuVM {
         if ($manifest['cleanup']) { $config['guest']['cleanup'] = $manifest['cleanup'] }
         if ($manifest['user']) { $config['guest']['userName'] = $manifest['user'] }
         if ($config.Contains('iso')) { $config.Remove('iso') }
-        $root = $config['vm']['root']
+        # Machines live in GpuVM's own folder: the engine makes them there whatever a profile says.
+        $root = Get-GpuVMHcsRoot
         $freeGB = Get-DriveFreeGB $root
         $needGB = [math]::Ceiling($diskBytes / 1GB) + $script:DiskMarginGB
         if ($needGB -gt $freeGB) { throw "There's no room to import: the disk takes $([math]::Ceiling($diskBytes / 1GB)) GB and $freeGB GB are free." }
@@ -46,8 +47,9 @@ function Import-GpuVM {
         if (-not $PSCmdlet.ShouldProcess($vmName, "Import from $Path")) { return }
 
         Initialize-GpuVMRoot -Path $root
+        # Checked before $vmDir is set: a failure cleans up only what this import made, never a folder already there.
+        if (Test-Path -LiteralPath (Join-Path $root $vmName)) { throw "The folder $(Join-Path $root $vmName) already exists. Choose another name or delete it." }
         $vmDir = Join-Path $root $vmName
-        if (Test-Path -LiteralPath $vmDir) { throw "The folder $vmDir already exists. Choose another name or delete it." }
         $staging = Join-Path $root ".staging-import-$vmName.vhdx"
         Remove-Item -LiteralPath $staging -Force -ErrorAction SilentlyContinue
         $in = $archive.DiskEntry.Open()
@@ -58,7 +60,7 @@ function Import-GpuVM {
             throw 'The file''s disk doesn''t match its fingerprint: the file is damaged or was changed. It isn''t imported.'
         }
         Write-Step 'Disk fingerprint checked'
-        $vhd = Get-VHD -Path $staging
+        $vhd = Get-VHD -Path $staging -ErrorAction Stop
         if ($vhd.VhdType -eq 'Differencing') { throw 'The file''s disk depends on another disk; it isn''t imported.' }
 
         # The disk comes from a file of unknown origin: its volumes are never given a letter or browsed here. GpuVM's

@@ -347,7 +347,12 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         }
     };
     m.endpoint = Some(endpoint.id.clone());
-    m.save()?;
+    if let Err(e) = m.save() {
+        let _ = net::delete_endpoint(&endpoint.id);
+        let _ = net::delete_isolated_network(&m.name);
+        revoke_all(m);
+        return Err(e);
+    }
     let with_gpu = m.gpu.as_deref() != Some(super::cli::NO_GPU);
     let mut attempt = 0;
     loop {
@@ -407,7 +412,12 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
             }
         }
         m.endpoint = Some(endpoint.id.clone());
-        m.save()?;
+        if let Err(e) = m.save() {
+            let _ = net::delete_endpoint(&endpoint.id);
+            let _ = net::delete_isolated_network(&m.name);
+            revoke_all(m);
+            return Err(e);
+        }
     }
 }
 
@@ -522,11 +532,20 @@ pub fn attach_disk(m: &mut Machine, path: &Path) -> Result<u32, String> {
     }
     let slot = (1..=MAX_SLOT).find(|s| !m.disks.iter().any(|d| d.slot == *s)).ok_or("no free disk slot")?;
     if let Some(sys) = running(m) {
-        for f in disk_chain(path)? {
-            ops::grant_access(&m.system_id(), &f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let chain = disk_chain(path)?;
+        let added = (|| {
+            for f in &chain {
+                ops::grant_access(&m.system_id(), f).map_err(|e| format!("{}: {e}", f.display()))?;
+            }
+            sys.modify(&json!({ "ResourcePath": attachment_path(slot), "RequestType": "Add", "Settings": { "Type": "VirtualDisk", "Path": path } }))
+                .map_err(|e| e.to_string())
+        })();
+        if let Err(e) = added {
+            for f in &chain {
+                let _ = ops::revoke_access(&m.system_id(), f);
+            }
+            return Err(e);
         }
-        sys.modify(&json!({ "ResourcePath": attachment_path(slot), "RequestType": "Add", "Settings": { "Type": "VirtualDisk", "Path": path } }))
-            .map_err(|e| e.to_string())?;
     }
     m.disks.push(ExtraDisk { path: path.to_path_buf(), slot });
     m.save()?;
@@ -556,7 +575,9 @@ pub fn rename(root: &Path, old: &str, new: &str) -> Result<Machine, String> {
         return Err(format!("{old} is running; it is renamed with it off"));
     }
     let to = root.join(new);
-    if to.exists() {
+    // Only the letters' case changes: the folder is the same one on NTFS and moves through a temporary name.
+    let case_only = new != old && new.eq_ignore_ascii_case(old);
+    if to.exists() && !case_only {
         return Err(format!("{} already exists", to.display()));
     }
     let from = m.dir.clone();
@@ -570,25 +591,38 @@ pub fn rename(root: &Path, old: &str, new: &str) -> Result<Machine, String> {
         }
     }
     m.system = Some(m.system_id());
-    fs::rename(&from, &to).map_err(|e| format!("move {} to {}: {e}", from.display(), to.display()))?;
+    let original = m.clone();
+    let move_folder = |a: &Path, b: &Path| -> Result<(), String> {
+        if case_only {
+            let temp = root.join(format!(".gpuvm-rename-{}", &crate::win::random_hex()[..8]));
+            fs::rename(a, &temp).and_then(|_| fs::rename(&temp, b).inspect_err(|_| {
+                let _ = fs::rename(&temp, a);
+            }))
+        } else {
+            fs::rename(a, b)
+        }
+        .map_err(|e| format!("move {} to {}: {e}", a.display(), b.display()))
+    };
+    move_folder(&from, &to)?;
     m.dir = to.clone();
     m.name = new.into();
+    // The record is written last: every step before it can be undone, and a record never names a folder it isn't in.
     let moved = (|| {
         relink(&to, &links)?;
-        m.save()?;
         if let Some(id) = &m.vm_id {
             crate::agent::rename_registration(id, new, &to)?;
         }
-        Ok::<(), String>(())
+        m.save().inspect_err(|_| {
+            if let Some(id) = &m.vm_id {
+                let _ = crate::agent::rename_registration(id, old, &from);
+            }
+        })
     })();
     if let Err(e) = moved {
-        // Back as it was: the folder, its links and its record.
-        let _ = fs::rename(&to, &from);
+        // Back as it was: the folder, its links and its record (with its old name).
+        let _ = move_folder(&to, &from);
         let _ = relink(&from, &links);
-        if let Ok(mut back) = load(root, old) {
-            back.system = m.system.clone();
-            let _ = back.save();
-        }
+        let _ = original.save();
         return Err(e);
     }
     Ok(m)
