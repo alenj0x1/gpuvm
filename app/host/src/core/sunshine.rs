@@ -188,15 +188,27 @@ impl Api {
         if payload.is_some() {
             headers.push_str("Content-Type: application/json\r\n");
         }
-        let mut check = Box::new(Check { expected: self.pin.clone(), seen: None, refused: false });
-        let result = send(&self.address, port, true, method, path, &headers, payload.as_deref(), Some(&mut check));
-        if check.refused {
-            return Err(format!("Sunshine at {} {CERTIFICATE_CHANGED} for this machine; the login wasn't sent. If streaming was reinstalled in it, pair the viewer again.", self.address));
+        // In the first seconds of a machine's first boot Sunshine's web server sometimes closes a connection without an
+        // answer (WinHTTP error 12152): a read is asked again.
+        let mut attempt = 1;
+        loop {
+            let mut check = Box::new(Check { expected: self.pin.clone(), seen: None, refused: false });
+            let result = send(&self.address, port, true, method, path, &headers, payload.as_deref(), Some(&mut check));
+            if check.refused {
+                return Err(format!("Sunshine at {} {CERTIFICATE_CHANGED} for this machine; the login wasn't sent. If streaming was reinstalled in it, pair the viewer again.", self.address));
+            }
+            if check.seen.is_some() {
+                *self.seen.borrow_mut() = check.seen.clone();
+            }
+            match result {
+                Err(e) if e.contains("WinHTTP error") && method == "GET" && attempt < 3 => {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                Err(e) if e.contains("WinHTTP error") => return Err(format!("{e} ({method} {path})")),
+                other => return other,
+            }
         }
-        if check.seen.is_some() {
-            *self.seen.borrow_mut() = check.seen.clone();
-        }
-        result
     }
 
     pub fn get(&self, path: &str) -> Result<String, String> {

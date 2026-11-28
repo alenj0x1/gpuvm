@@ -257,7 +257,7 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut submitted = false;
         while !submitted && Instant::now() < deadline && crate::win::exit_code(&process).is_none() {
-            let pending = api.get_json("/api/pin")?;
+            let pending = api.get_json("/api/pin").map_err(|e| format!("{e} (asking Sunshine for pairing requests)"))?;
             let list = match &pending["pairings"] {
                 Value::Array(a) => a.clone(),
                 Value::Null => Vec::new(),
@@ -265,7 +265,9 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id
             };
             match pairing_request(&list, host_address, client)? {
                 Some(request) => {
-                    let result = api.post("/api/pin", &json!({ "pairing_id": ps_string(&request["id"]), "pin": pin, "name": client }))?;
+                    let sent = Instant::now();
+                    let result = api.post("/api/pin", &json!({ "pairing_id": ps_string(&request["id"]), "pin": pin, "name": client }))
+                        .map_err(|e| format!("{e} (giving Sunshine the PIN, after {:.1} s)", sent.elapsed().as_secs_f64()))?;
                     if result["status"] == json!(false) {
                         return Err("Sunshine rejected the pairing PIN.".to_string());
                     }
