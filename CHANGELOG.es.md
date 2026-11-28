@@ -6,6 +6,22 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## Sin publicar
+
+### Cambiado
+- **GpuVM ya no usa Hyper-V.** Todas las máquinas corren con el Host Compute Service de Windows, en todas las ediciones, y solo necesitan la Plataforma de máquina virtual. Se fueron el backend de Hyper-V, la consola de Hyper-V, el conmutador predeterminado y las reglas de puerto: el aislamiento de red es siempre la red propia de cada máquina con el relé de GpuVM.
+- **Las máquinas creadas con Hyper-V se pasan solas al motor de GpuVM** al abrir la app: el mismo disco, sus puntos de restauración, su configuración y su contraseña guardada. Una máquina encendida en Hyper-V espera a que la apagues ahí; sus discos compartidos hay que volver a conectarlos. Comando nuevo del módulo: `Move-GpuVMHyperVMachine`.
+- **El agente se instala sin cargar el registro de la máquina en tu equipo.** GpuVM lee y modifica el registro de Windows de la máquina (su colmena SYSTEM, con sus registros de transacciones) en su propio proceso, así que lo que haya escrito la máquina nunca lo procesa el registro de tu equipo. Importa sobre todo al importar una máquina desde un archivo.
+- Los perfiles ya no tienen las opciones que solo usaba Hyper-V (reserva y peso de CPU, hilos por núcleo, conmutador, TPM, MMIO).
+- El identificador de la app ya no lleva un nombre personal; las preferencias guardadas se copian solas la primera vez.
+
+### Agregado
+- Todas las máquinas tienen ahora puntos de restauración, cambio de nombre, pausa, discos compartidos, envío de archivos y discos compactados al exportar o crear plantillas (antes eran solo de Hyper-V).
+
+### Corregido
+- Una máquina aislada con un nombre de más de nueve letras no arrancaba ("no host adapter"): Windows recorta el nombre del adaptador a 15 caracteres.
+- Cuando un agente apagaba su máquina, el aviso "Grabación guardada" destellaba un instante mientras se cerraba el visor; las grabaciones de los agentes quedan en Agentes → Historial.
+
 ## [1.1.0] - 2026-11-24
 
 ### Agregado

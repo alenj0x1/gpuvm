@@ -32,7 +32,7 @@ English | [Español](README.es.md)
 - **Spaces with their own world.** Group machines by what they are for; each space is a world of its own (a studio, a motherboard or a world of blocks by day, evening or night), with Home showing one space at a time. Drag machines between spaces and into the order you like.
 - **Games while you wait.** Four small games play in the space of machines (*Overclock*, *Bit by bit*, *Stack* and *Cache*), with your machines as the ships, solo or as a team.
 - **English and Spanish.** The whole app, the tray and what the module reports follow Windows' language or the one you pick in Settings.
-- **Your GPU inside the VM, on any Windows edition.** GPU partitioning (GPU-P) shares the host GPU with the VM, which runs the same driver as the host. No passthrough, no second GPU. Where Windows has Hyper-V it uses Hyper-V; on Windows Home and other editions without it, it runs machines through Windows' Host Compute Service, which only needs Virtual Machine Platform (GpuVM turns it on).
+- **Your GPU inside the VM, on any Windows edition.** GPU paravirtualization (GPU-PV) shares the host GPU with the VM, which runs the same driver as the host. No passthrough, no second GPU. Machines run on Windows' Host Compute Service, which only needs Virtual Machine Platform (GpuVM turns it on), so Windows Home works too.
 - **Open it in one click.** "Start and open" starts the VM, waits for Windows, fixes the session and the display, pairs the viewer and opens the stream, drawn and encoded by the GPU (Sunshine + NVENC), with sound. A VM that is already on shows its picture in about 7–10 s.
 - **AI agents use your machines.** GpuVM is an MCP server: Claude Code, connected in one click, or any MCP client works in a disposable Windows machine as a standard user while you watch its cursor, clicks and keys over the picture. A click takes control; administrator rights, network and files are approved in GpuVM, never in the chat, and every session is recorded.
 - **GpuVM's own viewer.** Built on Moonlight, it shows the machine inside the app or full screen. **Home** (or Ctrl+Alt+Shift+H) keeps the machine connected, so opening it again goes straight back to its picture. The app's animations stop while a picture is shown, leaving the GPU to the machines.
@@ -76,8 +76,8 @@ English | [Español](README.es.md)
 
 - Windows 10 or 11, 64-bit, any edition (Home, Pro, Enterprise, Education, Pro for Workstations).
 - Virtualization turned on in the BIOS/UEFI.
-- Hyper-V, or Windows' Virtual Machine Platform: on a PC without Hyper-V, GpuVM offers to turn it on, then asks for a restart.
-- A GPU with a WDDM 2.5 or later driver that supports partitioning (tested with an NVIDIA GeForce RTX 4060).
+- Windows' Virtual Machine Platform: if it is off, GpuVM offers to turn it on, then asks for a restart.
+- A GPU with a WDDM 2.5 or later driver that Windows can share with virtual machines (GPU-PV; tested with an NVIDIA GeForce RTX 4060).
 - An administrator account on the PC.
 - An official Windows 10 or 11 ISO.
 
@@ -102,8 +102,8 @@ Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/
 
 | Piece | Role |
 |---|---|
-| `app/` | Desktop app (Tauri 2 + React), unelevated. `app/host` is the GpuVM service (`gpuvm-host.exe`): it runs `src/bridge.ps1` for the app behind a named pipe, and runs machines without Hyper-V (`app/host/src/hcs`). |
-| `src/GpuVM/` | PowerShell 7 module: creation, profiles, driver sync, streaming, agent machines. Backends are swappable (`Backends/`): `hyperv-gpup` (Hyper-V) and `hcs` (Host Compute Service, for editions without Hyper-V). |
+| `app/` | Desktop app (Tauri 2 + React), unelevated. `app/host` is the GpuVM service (`gpuvm-host.exe`): it runs `src/bridge.ps1` for the app behind a named pipe, and runs the machines on the Host Compute Service (`app/host/src/hcs`). |
+| `src/GpuVM/` | PowerShell 7 module: creation, profiles, driver sync, streaming, agent machines. Backends are swappable (`Backends/`): `hcs` runs machines on the Host Compute Service. |
 | `guest/` | Scripts that run inside the VM: first boot, optimizations, streaming, display resolution, administrator prompts, GpuVM's agent. |
 | `profiles/` | JSON profiles with inheritance (`balanced`, `max-performance`). |
 | `streaming/components.json` | Third-party components pinned by version and SHA-256. |
@@ -142,7 +142,7 @@ GpuVM downloads and installs these inside the VM, verified by SHA-256:
 - [usbip-win2](https://github.com/vadimgrn/usbip-win2) (BSD-2-Clause) — USB/IP client with Microsoft-signed drivers; it plugs in GpuVM's own USB speaker inside the VM.
 - [ViGEmBus](https://github.com/nefarius/ViGEmBus) (BSD-3-Clause) — virtual gamepad bus driver, for the controllers the viewer forwards.
 
-GpuVM's agent ships [Wintun](https://www.wintun.net/) 0.14.1 (WireGuard LLC, unmodified, under its prebuilt binaries license), which gives isolated machines without Hyper-V their internet through GpuVM's relay.
+GpuVM's agent ships [Wintun](https://www.wintun.net/) 0.14.1 (WireGuard LLC, unmodified, under its prebuilt binaries license), which gives isolated machines their internet through GpuVM's relay.
 
 On the host, GpuVM's viewer is built on [Moonlight](https://github.com/moonlight-stream/moonlight-qt) (moonlight-qt, GPL-3.0). The fork is kept in the separate [gpuvm-viewer](https://github.com/alenj0x1/gpuvm-viewer) repository (branch `gpuvm`), under GPL-3.0, and the installer bundles it.
 

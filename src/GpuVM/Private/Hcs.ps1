@@ -102,8 +102,10 @@ function Invoke-HcsGuest {
     try {
         # As PowerShell Direct sends them: shallow, and strings without the notes Get-Content adds (their PSDrive and
         # provider made one call's CliXml 182 MB).
-        $plain = @(foreach ($a in $ArgumentList) { if ($a -is [string]) { [string]::new($a.ToCharArray()) } else { $a } })
-        [pscustomobject]@{ Script = $ScriptBlock.ToString(); Args = $plain } | Export-Clixml -LiteralPath $temp -Depth 2
+        # Into a list one by one: emitting an array argument (a byte[] secret) to the pipeline would unroll it.
+        $plain = [Collections.Generic.List[object]]::new()
+        foreach ($a in $ArgumentList) { if ($a -is [string]) { $plain.Add([string]::new($a.ToCharArray())) } else { $plain.Add($a) } }
+        [pscustomobject]@{ Script = $ScriptBlock.ToString(); Args = $plain.ToArray() } | Export-Clixml -LiteralPath $temp -Depth 2
         $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.write' -Params @{ path = "$dir\$id.in.xml" } -Blob ([IO.File]::ReadAllBytes($temp))
         $runner = @'
 param([string]$Id)

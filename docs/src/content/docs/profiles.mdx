@@ -1,6 +1,6 @@
 ---
 title: Profiles
-description: JSON profiles with inheritance that define the VM, the GPU partition, streaming and guest optimizations.
+description: JSON profiles with inheritance that define the VM, the GPU share, streaming and guest optimizations.
 ---
 
 import Diagram from '../../components/Diagram.astro';
@@ -13,7 +13,7 @@ A profile describes how a VM is built: CPU, memory, disk, GPU share, streaming a
 | Profile | CPU | Memory | Disk | Guest |
 |---|---|---|---|---|
 | `balanced` | 8 threads | 8 GB fixed | dynamic, 128 GB | High performance power plan, no sleep |
-| `max-performance` | 8 threads, 100 % reserve, maximum weight (10000), host SMT topology | 8 GB fixed | dynamic, 96 GB | Ultimate Performance power plan, Game Mode, no SysMain or search indexer, minimal visual effects |
+| `max-performance` | 8 threads | 8 GB fixed | dynamic, 96 GB | Ultimate Performance power plan, Game Mode, no SysMain or search indexer, minimal visual effects |
 
 `base` holds the values shared by all profiles and isn't used directly. In the app, `balanced` appears as **Balanced** and `max-performance` as **Maximum performance**.
 
@@ -30,7 +30,7 @@ A profile can extend another one. **Objects are merged** (the child's values win
   "extends": "balanced",
   "description": "…",
   "vm": {
-    "cpu": { "count": 8, "reservePercent": 100, "relativeWeight": 10000, "hwThreadsPerCore": 0 },
+    "cpu": { "count": 8 },
     "memoryGB": 8,
     "disk": { "sizeGB": 96, "type": "Dynamic" }
   },
@@ -46,19 +46,13 @@ Because `guest.optimizations` is a list, it replaces the parent's list instead o
 
 | Field | Default (`base`) | Meaning |
 |---|---|---|
-| `backend` | `hyperv-gpup` | How the VM runs and gets the GPU: `hyperv-gpup` (Hyper-V GPU-P) or `hcs` (Host Compute Service, no Hyper-V needed). On a PC without Hyper-V, `hyperv-gpup` becomes `hcs`. See [Architecture](/docs/architecture/#backends). |
+| `backend` | `hcs` | How the VM runs and gets the GPU: `hcs` (Host Compute Service). A profile from an earlier version that names another backend gets `hcs`. See [Architecture](/docs/architecture/#backends). |
 | `vm.root` | `C:\GpuVM` | Folder for the VMs. |
 | `vm.cpu.count` | 6 | Threads. At least 2, and at least one left for the host. |
-| `vm.cpu.reservePercent` | 0 | CPU reserve, 0–100. |
-| `vm.cpu.relativeWeight` | 100 | Relative weight, 1–10000. |
-| `vm.cpu.hwThreadsPerCore` | `null` | SMT topology; `0` follows the host. Needs VM configuration version 9.0 or later. |
 | `vm.memoryGB` | 8 | Fixed memory. At least 4, leaving at least 4 GB to the host. |
 | `vm.disk.sizeGB` / `vm.disk.type` | 128 / `Dynamic` | At least 64 GB; `Dynamic` or `Fixed`. |
-| `vm.network.switch` | `Default Switch` | Hyper-V switch. Machines without Hyper-V use GpuVM's own networks. |
-| `vm.network.isolation` | `true` | Internet only: the VM reaches neither the host nor the local network. Not applied on an external switch. See [Network isolation](/docs/architecture/#network-isolation). |
-| `vm.secureBoot`, `vm.tpm` | `true` | Secure Boot and TPM. Machines without Hyper-V have Secure Boot but no TPM. |
-| `vm.mmio.lowGB` / `vm.mmio.highGB` | 1 / 32 | Memory-mapped I/O space for the GPU. |
-| `gpu.match` | `NVIDIA` | Text that the host GPU name must contain. Machines without Hyper-V get a GPU of that vendor (NVIDIA, Intel or AMD). |
+| `vm.network.isolation` | `true` | Internet only: the VM reaches neither the host nor the local network. With `false`, the VM uses GpuVM's NAT network. A change applies at the machine's next start; agent machines are always isolated. See [Network isolation](/docs/architecture/#network-isolation). |
+| `gpu.match` | `NVIDIA` | Text that the host GPU name must contain. The machine gets a GPU of that vendor (NVIDIA, Intel or AMD). |
 | `gpu.allocationPercent` | 100 | GPU share for the VM, 1–100. |
 | `streaming` | Sunshine, virtual display, USB speaker | See [Streaming](/docs/streaming/#profile-settings). |
 | `guest.edition` | `Pro` | Windows edition applied from the ISO. |

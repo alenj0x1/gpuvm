@@ -6,6 +6,22 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## Unreleased
+
+### Changed
+- **GpuVM no longer uses Hyper-V.** Every machine runs on Windows' Host Compute Service, on every edition, and only needs Virtual Machine Platform. The Hyper-V backend, the Hyper-V console, the Default Switch and the port rules are gone: network isolation is always the machine's own network with GpuVM's relay.
+- **Machines made with Hyper-V move to GpuVM's engine by themselves** when the app opens: the same disk, restore points, settings and saved password. A machine that is on in Hyper-V waits until you shut it down there; its shared disks need to be connected again. New module command: `Move-GpuVMHyperVMachine`.
+- **The agent is installed without loading the machine's registry on your PC.** GpuVM reads and changes the machine's Windows registry (its SYSTEM hive, with its transaction logs) in its own process, so whatever the machine wrote is never parsed by your PC's registry. This matters most when importing a machine from a file.
+- Profiles no longer have the options only Hyper-V used (CPU reserve and weight, threads per core, switch, TPM, MMIO).
+- The app's id no longer carries a personal name; saved preferences are copied over the first time.
+
+### Added
+- Every machine now has restore points, renaming, pausing, shared disks, sending files and compacted disks when exporting or making templates (they were Hyper-V only).
+
+### Fixed
+- An isolated machine whose name is longer than nine letters didn't start ("no host adapter"): Windows cuts the adapter's name at 15 characters.
+- When an agent shut its machine down, the "Recording saved" notice flashed for a moment as the viewer closed; agent recordings are listed in Agents → History.
+
 ## [1.1.0] - 2026-11-24
 
 ### Added

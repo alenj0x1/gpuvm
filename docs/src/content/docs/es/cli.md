@@ -42,7 +42,7 @@ description: Los comandos de gpuvm.ps1 y los cmdlets del módulo de PowerShell G
 | `-Profile` | `balanced` | Perfil contra el que se revisa. |
 | `-Override` | | Hashtable que se mezcla sobre el perfil. |
 
-Revisa la edición de Windows, los permisos de administrador, la virtualización, Hyper-V (o, sin él, la Plataforma de máquina virtual y el Host Compute Service), las GPU particionables, la selección de GPU en Windows 10, el switch de red, el perfil contra tu hardware, la memoria libre, la GPU, el espacio en disco y los componentes de streaming.
+Revisa la versión de Windows, los permisos de administrador, la virtualización, la Plataforma de máquina virtual y el Host Compute Service, las GPU que Windows puede compartir, el perfil contra tu hardware, la memoria libre, la GPU, el espacio en disco, el visor de GpuVM y los componentes de streaming.
 
 ### new
 
@@ -134,23 +134,23 @@ Además de los cmdlets anteriores, el módulo exporta estos, que usa sobre todo 
 
 | Cmdlet | Qué hace |
 |---|---|
-| `Get-GpuVMOverview` | Todas las VMs con su estado y uso en vivo (CPU, memoria, GPU): las de Hyper-V, creadas o no con GpuVM, y las máquinas de GpuVM sin Hyper-V (`backend` `hcs`). En las máquinas de GpuVM, `options.diskBudget` dice hasta dónde puede crecer su disco, contando el espacio prometido a las demás máquinas de esa unidad. |
+| `Get-GpuVMOverview` | Todas las máquinas de GpuVM con su estado y uso en vivo (CPU, memoria, GPU). `options.diskBudget` dice hasta dónde puede crecer su disco, contando el espacio prometido a las demás máquinas de esa unidad. |
 | `Get-GpuVMHostInfo` | Hilos, memoria y nombre de la GPU del host, y en `disk` el espacio que tiene el disco de una máquina nueva en la unidad de GpuVM con todos los discos de las máquinas llenos, dejando 20 GB para Windows. |
-| `Get-GpuVMPlatform` | Con qué ejecuta las máquinas este equipo: `backend` (`hyperv-gpup` o `hcs`), `hyperV`, `platform` (Plataforma de máquina virtual: `Enabled`, `Disabled` o `Unknown`), `ready`, `restartPending` (activada, esperando un reinicio) y `canEnable`. |
-| `Enable-GpuVMPlatform` | Activa la Plataforma de máquina virtual de Windows, sobre la que corren las máquinas sin Hyper-V. Devuelve `enabled` y `restartNeeded`: Windows termina de activarla al reiniciar. Necesita administrador; admite `-WhatIf`. |
+| `Get-GpuVMPlatform` | Si este equipo puede ejecutar las máquinas de GpuVM: `backend` (`hcs`), `platform` (Plataforma de máquina virtual: `Enabled`, `Disabled` o `Unknown`), `ready`, `restartPending` (activada, esperando un reinicio) y `canEnable`. |
+| `Enable-GpuVMPlatform` | Activa la Plataforma de máquina virtual de Windows, sobre la que corren las máquinas. Devuelve `enabled` y `restartNeeded`: Windows termina de activarla al reiniciar. Necesita administrador; admite `-WhatIf`. |
 | `Restart-GpuVMHost` | Reinicia este equipo en 5 segundos para terminar de activar la Plataforma de máquina virtual. Solo mientras eso está pendiente; admite `-WhatIf`. |
 | `Get-GpuVMIsoList` | ISOs de Windows en Descargas y Escritorio. |
 | `Invoke-GpuVMPower` | `-Action` `Start`, `Shutdown`, `TurnOff`, `Restart`, `Pause` o `Resume` sobre cualquier VM. |
-| `Set-GpuVMGuestCredential` | Guarda la cuenta del invitado (DPAPI) para que GpuVM corrija cosas dentro de una VM de Hyper-V por PowerShell Direct. A las máquinas sin Hyper-V llega por el agente de GpuVM. |
+| `Set-GpuVMGuestCredential` | Guarda la cuenta del invitado (DPAPI) de una VM. GpuVM llega a Windows dentro de la máquina por su agente. |
 | `Set-GpuVMStreamingClient` | Cambia cómo se abre la imagen de la VM. No requiere apagarla. Consulta [más abajo](#set-gpuvmstreamingclient). |
 | `Connect-GpuVM` | `-Name`, `-Pair`, `-Monitor`, `-MemoryGB`. Deja una máquina lista para el visor de GpuVM (driver, encendido, Windows, sesión, pantalla, emparejamiento) y devuelve los argumentos del stream (`viewerLaunch`); la app abre el visor por su cuenta. Consulta [Streaming](/docs/es/streaming/#desde-powershell). |
-| `Get-GpuVMAdminPrompt` | Los avisos de administrador de Windows abiertos en las máquinas de GpuVM encendidas: `name`, `id`, `app`, `publisher`. Solo lee el intercambio de datos de Hyper-V (unos 100 ms, sin PowerShell Direct); la app lo consulta cada segundo. |
-| `Resolve-GpuVMAdminPrompt` | `-Name`, `-Answer` `Allow` o `Deny`, `-PromptId` (el `id` de `Get-GpuVMAdminPrompt`). Presiona Sí o No en la VM, solo si ese aviso sigue siendo el que está abierto; si no, falla sin presionar nada. Necesita la contraseña del invitado. Consulta [Avisos de administrador](/docs/es/streaming/#avisos-de-administrador). |
+| `Get-GpuVMAdminPrompt` | Los avisos de administrador de Windows abiertos en las máquinas de GpuVM encendidas: `name`, `id`, `app`, `publisher`. Se lo pregunta al agente de GpuVM de cada máquina; la app lo consulta cada segundo. |
+| `Resolve-GpuVMAdminPrompt` | `-Name`, `-Answer` `Allow` o `Deny`, `-PromptId` (el `id` de `Get-GpuVMAdminPrompt`). Presiona Sí o No en la VM a través del agente de GpuVM, solo si ese aviso sigue siendo el que está abierto; si no, falla sin presionar nada. Consulta [Avisos de administrador](/docs/es/streaming/#avisos-de-administrador). |
 | `Update-GpuVMSettings` | Aplica procesador, memoria o GPU aunque la VM esté encendida: valida, la apaga, aplica y la vuelve a encender; si no puede encenderla, restaura la configuración anterior. |
 | `Get-GpuVMHome` | Lo que muestra el Inicio de la app: la última máquina abierta, qué máquinas caben en memoria y lo que necesita atención. |
 | `Stop-GpuVMAll` | Apaga de forma ordenada todas las máquinas de GpuVM encendidas, a la vez. |
 | `Send-GpuVMClipboard` | Pone texto en el portapapeles de la VM (solo del PC a la VM). |
-| `Set-GpuVMNetworkIsolation` | Activa (la predeterminada) o desactiva el aislamiento de red de la VM. En las máquinas sin Hyper-V se aplica en el siguiente inicio. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red). |
+| `Set-GpuVMNetworkIsolation` | Activa (la predeterminada) o desactiva el aislamiento de red de la VM. Se aplica en el siguiente inicio de la máquina; las máquinas de agentes siempre están aisladas. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red). |
 | `Get-GpuVMCleanup` / `Set-GpuVMCleanup` | Los niveles de limpieza de Windows / aplica uno a una VM. |
 | `Get-GpuVMMonitor` | Los monitores de este equipo, de izquierda a derecha (`id`, nombre, tamaño, frecuencia y cuál es el principal), para elegir dónde se abre una VM. |
 | `Get-GpuVMApp` / `Install-GpuVMApp` | El catálogo de apps / instala apps en una VM (la enciende si hace falta). Las que ya están instaladas quedan como están; `-Reinstall` primero las desinstala y luego las instala de nuevo. |
@@ -163,6 +163,7 @@ Además de los cmdlets anteriores, el módulo exporta estos, que usa sobre todo 
 | `New-GpuVMTemplate` / `Get-GpuVMTemplate` / `Remove-GpuVMTemplate` | Guarda una VM apagada como plantilla / lista las plantillas (con `stale`, `updating` y `layers`) / borra una sobre la que no hay VMs. |
 | `Update-GpuVMTemplate` | `-Name` o `-Stale` (todas las que lo necesiten), `-Force`. Pone una plantilla al día con el Sunshine de este GpuVM (y el agente, si es de agentes) como una capa de solo lectura encima: una copia temporal recibe la instalación una vez, se apaga limpio y su disco pasa a ser la capa más nueva, así las copias no lo instalan una por una. Las copias anteriores conservan su capa. La app ejecuta `-Stale` al abrir y cada hora. |
 | `New-GpuVMSharedDisk` / `Get-GpuVMSharedDisk` / `Connect-GpuVMSharedDisk` / `Disconnect-GpuVMSharedDisk` / `Import-GpuVMSharedDisk` / `Remove-GpuVMSharedDisk` | Discos compartidos: crear, listar, conectar, desconectar, copiar a uno una carpeta de este equipo, borrar. |
+| `Move-GpuVMHyperVMachine` | `-Name` (opcional). Pasa al Host Compute Service las máquinas que GpuVM creó con Hyper-V antes de la 1.2: el mismo disco, puntos de restauración, ajustes y contraseña guardada. Una máquina encendida en Hyper-V se deja hasta que se apague allí; los discos compartidos hay que volver a conectarlos. La app lo ejecuta al abrirse. Necesita administrador; admite `-WhatIf`. |
 | `Get-GpuVMRestorePoint` / `New-GpuVMRestorePoint` / `Restore-GpuVMRestorePoint` / `Remove-GpuVMRestorePoint` | Puntos de restauración de una VM apagada: listar, guardar, volver (`-SaveCurrent` guarda antes cómo está ahora como un punto nuevo), borrar. |
 | `Export-GpuVM` / `Get-GpuVMImportInfo` / `Import-GpuVM` | Guarda una VM apagada en un solo archivo `.gpuvm`, sin su contraseña de Windows / lee qué contiene un archivo / crea una VM desde él, con su propia identidad de streaming. |
 | `Set-GpuVMDisposable` / `Remove-GpuVMDisposable` | Conserva una máquina desechable como una normal / borra las máquinas desechables apagadas. |

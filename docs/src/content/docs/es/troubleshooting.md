@@ -1,23 +1,23 @@
 ---
 title: Problemas y límites conocidos
-description: Pantalla negra, imagen que se traba, avisos de administrador, mandos, sincronización del driver, Plataforma de máquina virtual, anti-cheat, selección de GPU en Windows 10 y otros límites conocidos de GPU-P.
+description: Pantalla negra, imagen que se traba, avisos de administrador, mandos, sincronización del driver, Plataforma de máquina virtual, anti-cheat, selección de GPU y otros límites conocidos de GPU-PV.
 ---
 
 ## Pantalla negra
 
 Las causas habituales, en orden:
 
-1. **Sunshine está capturando la pantalla de Hyper-V** en lugar de la virtual. **Encender y abrir** apunta Sunshine a la pantalla virtual cada vez. Si avisa que Sunshine no ve la pantalla virtual, revisa `C:\GpuVM\setup.log` dentro de la VM.
+1. **Sunshine está capturando la pantalla básica de la VM** en lugar de la virtual. **Encender y abrir** apunta Sunshine a la pantalla virtual cada vez. Si avisa que Sunshine no ve la pantalla virtual, revisa `C:\GpuVM\setup.log` dentro de la VM.
 2. **El driver de la VM no coincide con el del host** (después de actualizar el driver de NVIDIA). Al abrirla desde la app se sincroniza solo si la VM está apagada; o ejecuta `./gpuvm.ps1 sync-driver -Name <vm>` con la VM apagada.
 3. **Escritorio remoto se llevó la sesión** de la pantalla de la GPU. Cierra Escritorio remoto y vuelve a usar **Encender y abrir**: con la contraseña del invitado guardada, GpuVM devuelve la sesión a la consola.
 
-Para ver la pantalla de la VM sin la GPU, abre la consola de Hyper-V (**Ver consola de Hyper-V** en el menú **⋯** de la máquina, o `vmconnect.exe localhost <vm>`). Mientras la pantalla virtual funciona, la de Hyper-V está desactivada; Escritorio remoto sigue disponible como respaldo. Las máquinas sin Hyper-V no tienen consola de Hyper-V.
+Las máquinas no tienen ventana de consola; para llegar al Windows de la VM sin el streaming, Escritorio remoto sigue disponible como respaldo.
 
 Problema abierto: Sunshine puede decir "Display device configuration API is temporarily unavailable" y no cambiar la resolución.
 
 ## La imagen se traba o va lenta
 
-Las máquinas comparten la GPU de este equipo mediante GPU-P. Cuando otro programa usa mucho la GPU (un juego, trabajo en 3D, muchos videos), a la máquina le queda menos para dibujar y codificar su imagen, y puede trabarse. Cierra ese programa o baja lo que dibuja.
+Las máquinas comparten la GPU de este equipo mediante GPU-PV. Cuando otro programa usa mucho la GPU (un juego, trabajo en 3D, muchos videos), a la máquina le queda menos para dibujar y codificar su imagen, y puede trabarse. Cierra ese programa o baja lo que dibuja.
 
 Los hologramas y escenas de GpuVM se detienen mientras se muestra la imagen de una máquina, y se dibujan a 30 FPS mientras GpuVM no tiene el foco. Si una máquina sigue conectada mientras estás en Inicio, siguen dibujándose:
 
@@ -34,7 +34,7 @@ Los avisos de administrador de Windows no se dibujan en la imagen de la máquina
 
 ## Las ventanas se abren donde no las veo
 
-Las VMs con GPU-P tienen una salida oculta extra de 1024×768; si quedaba como pantalla principal, las ventanas nuevas (Steam, instaladores) se abrían ahí en vez de en la pantalla transmitida. **Encender y abrir** lo corrige solo: deja la pantalla virtual como la única y principal. Necesita la contraseña del invitado; si todavía falta una ventana, vuelve a abrir la VM desde la app.
+Las VMs que comparten la GPU tienen una salida oculta extra de 1024×768; si quedaba como pantalla principal, las ventanas nuevas (Steam, instaladores) se abrían ahí en vez de en la pantalla transmitida. **Encender y abrir** lo corrige solo: deja la pantalla virtual como la única y principal. Necesita la contraseña del invitado; si todavía falta una ventana, vuelve a abrir la VM desde la app.
 
 ## Alt+F4 cerró el stream
 
@@ -54,15 +54,15 @@ El invitado tiene que usar **la misma versión de driver que el host**. Después
 
 ## El primer inicio tarda
 
-El primer inicio instala Windows y el streaming, y después reinicia una vez. **Encender y abrir** espera a Windows y a Sunshine, y lo indica en el botón. Si Sunshine nunca responde, el error remite a `C:\GpuVM\setup.log` dentro de la VM. Si la VM nunca obtiene una dirección IP, mira su pantalla con la consola de Hyper-V y confirma que exista el `Default Switch` (máquinas de Hyper-V). Si la VM está apagada, guardada o en pausa, abrirla lo dice al instante en vez de esperar una dirección.
+El primer inicio instala Windows y el streaming, y después reinicia una vez. **Encender y abrir** espera a Windows y a Sunshine, y lo indica en el botón. Si Sunshine nunca responde, el error remite a `C:\GpuVM\setup.log` dentro de la VM. Si la VM está apagada o en pausa, abrirla lo dice al instante en vez de esperar una dirección.
 
-## Una segunda máquina tarda dos minutos en encender (sin Hyper-V)
+## Una segunda máquina tarda dos minutos en encender
 
-En un equipo sin Hyper-V, mientras una máquina con la GPU está encendida, encender una segunda a veces espera unos dos minutos antes de que arranque Windows: el uso compartido de la GPU de Windows reintenta el dispositivo de la GPU. Después la máquina funciona con normalidad. La primera máquina y las máquinas sin GPU no se ven afectadas.
+Mientras una máquina con la GPU está encendida, encender una segunda a veces espera unos dos minutos antes de que arranque Windows: el uso compartido de la GPU de Windows reintenta el dispositivo de la GPU. Después la máquina funciona con normalidad. La primera máquina y las máquinas sin GPU no se ven afectadas.
 
 ## La Plataforma de máquina virtual está desactivada
 
-En un equipo sin Hyper-V (Windows Home, o una edición con Hyper-V desactivado), GpuVM ejecuta las máquinas en la Plataforma de máquina virtual de Windows. Si está desactivada, la app muestra **Activa la Plataforma de máquina virtual**:
+GpuVM ejecuta las máquinas en la Plataforma de máquina virtual de Windows. Si está desactivada, la app muestra **Activa la Plataforma de máquina virtual**:
 
 1. Presiona **Activar**.
 2. Presiona **Reiniciar ahora** (guarda tu trabajo antes): Windows termina de activarla cuando el equipo vuelve a iniciar. También sirve reiniciar más tarde como siempre.
@@ -89,11 +89,11 @@ La memoria fija de una VM tiene que estar libre al encenderla. Cierra programas 
 
 **Ajustes → Servicio → Informe de diagnóstico → Guardar informe** guarda en Descargas un archivo de texto con los registros de la app y del servicio. Revísalo y adjúntalo al reporte. Cada error que GpuVM muestra, o que le devuelve el servicio, está ahí con su hora.
 
-## Límites conocidos de GPU-P
+## Límites conocidos de GPU-PV
 
-- **Pantalla:** la consola de Hyper-V no muestra la GPU, y las máquinas sin Hyper-V no tienen consola; se ve con el streaming.
+- **Pantalla:** las máquinas no tienen ventana de consola; se ven con el streaming.
 - **Audio:** la VM no tiene tarjeta de sonido; el altavoz USB propio de GpuVM se la da.
 - **Driver:** el invitado tiene que usar la misma versión que el host (ver arriba).
-- **Selección de GPU en Windows 10 (Hyper-V):** a Windows 10 no se le puede indicar qué GPU recibe una VM de Hyper-V: le da cada VM que enciende a la GPU particionable con menos VMs encendidas. Con dos GPU particionables (la integrada y la tarjeta gráfica), GpuVM enciende por un momento VMs vacías mientras arranca la máquina, así que siempre recibe la GPU que indica su perfil (`gpu.match`). `check` lo advierte siempre que hay más de una; con más de dos, desactiva en el Administrador de dispositivos las que no quieras antes de encender la VM. Las máquinas sin Hyper-V reciben directamente una GPU del fabricante del perfil.
+- **Selección de GPU:** una máquina recibe una GPU del fabricante de su perfil (`gpu.match`: NVIDIA, Intel o AMD). Si este equipo no tiene una GPU de ese fabricante que Windows pueda compartir, Windows elige una, y `check` lo advierte.
 - **Sin puntos de control ni estado guardado:** la VM se apaga directamente. GpuVM tiene sus propios [puntos de restauración](/docs/es/using-the-app/#puntos-de-restauración).
 - **Anti-cheat:** algunos sistemas anti-cheat bloquean las máquinas virtuales.

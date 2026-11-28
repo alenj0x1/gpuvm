@@ -3,41 +3,41 @@
 type Lang = 'en' | 'es';
 const t = (lang: Lang, en: string, es: string) => (lang === 'es' ? es : en);
 
-// Host and VM: the GPU goes down to the VM through GPU-P (Hyper-V or HCS), image and sound come back to GpuVM's viewer.
+// Host and VM: the GPU goes down to the VM through GPU-PV (HCS), image and sound come back to GpuVM's viewer.
 export const overview = (lang: Lang) => ({
   width: 440,
   height: 520,
   label: t(lang,
-    'The host shares its GPU with the VM through GPU-P, on Hyper-V or on the Host Compute Service; GpuVM configures the VM; inside it, Sunshine captures the virtual display and sends image and audio back to the GpuVM viewer.',
-    'El equipo comparte su GPU con la VM mediante GPU-P, en Hyper-V o en el Host Compute Service; GpuVM configura la VM; dentro, Sunshine captura la pantalla virtual y devuelve imagen y audio al visor de GpuVM.'),
+    'The host shares its GPU with the VM through GPU-PV, on the Host Compute Service; GpuVM configures the VM; inside it, Sunshine captures the virtual display and sends image and audio back to the GpuVM viewer.',
+    'El equipo comparte su GPU con la VM mediante GPU-PV, en el Host Compute Service; GpuVM configura la VM; dentro, Sunshine captura la pantalla virtual y devuelve imagen y audio al visor de GpuVM.'),
   groups: [
     { x: 10, y: 20, w: 420, h: 170, title: t(lang, 'Your PC · Windows 10/11', 'Tu PC · Windows 10/11'), icon: 'device-desktop-analytics' },
-    { x: 10, y: 330, w: 420, h: 170, title: t(lang, 'VM · Hyper-V or HCS', 'VM · Hyper-V o HCS'), icon: 'brand-windows', titleAt: 'bottom' as const },
+    { x: 10, y: 330, w: 420, h: 170, title: 'VM · HCS', icon: 'brand-windows', titleAt: 'bottom' as const },
   ],
   nodes: [
     { id: 'gpu', x: 80, y: 115, icon: 'gpu', label: 'RTX 4060' },
     { id: 'app', x: 220, y: 115, icon: 'app-window', label: t(lang, 'GpuVM app', 'App GpuVM') },
     { id: 'moon', x: 360, y: 115, icon: 'device-desktop', label: t(lang, 'GpuVM\nviewer', 'Visor de\nGpuVM') },
-    { id: 'part', x: 80, y: 405, icon: 'cpu-2', label: t(lang, 'GPU\npartition', 'Parte de\nla GPU') },
+    { id: 'part', x: 80, y: 405, icon: 'cpu-2', label: t(lang, 'GPU\nshare', 'Parte de\nla GPU') },
     { id: 'disp', x: 220, y: 405, icon: 'device-tv', label: t(lang, 'Virtual\ndisplay', 'Pantalla\nvirtual') },
     { id: 'sun', x: 360, y: 405, icon: 'broadcast', label: 'Sunshine' },
   ],
   edges: [
-    { from: 'gpu', to: 'part', label: 'GPU-P' },
+    { from: 'gpu', to: 'part', label: 'GPU-PV' },
     { from: 'app', to: 'disp', label: t(lang, 'configures', 'configura'), dashed: true },
     { from: 'sun', to: 'moon', label: t(lang, 'image + audio', 'imagen + audio') },
     { from: 'disp', to: 'sun' },
   ],
 });
 
-// How the app reaches the machines: UI → Rust → (named pipe) GpuVM service → bridge.ps1 → module → Hyper-V or HCS,
+// How the app reaches the machines: UI → Rust → (named pipe) GpuVM service → bridge.ps1 → module → HCS,
 // with the CLI on the same module. The app runs as the user; only the service is elevated.
 export const architecture = (lang: Lang) => ({
   width: 400,
   height: 1110,
   label: t(lang,
-    'The React UI calls the Rust side, which runs as the user and talks through a named pipe to the GpuVM service; the service starts bridge.ps1 in PowerShell 7 with the elevated token of the user, the bridge runs cmdlets of the GpuVM module, which the CLI also imports, and the module drives Hyper-V or the Host Compute Service through its backend.',
-    'La interfaz en React llama a la parte en Rust, que corre como el usuario y habla por un pipe con nombre con el servicio GpuVM; el servicio inicia bridge.ps1 en PowerShell 7 con el token elevado del usuario, el puente ejecuta cmdlets del módulo GpuVM, que también importa la CLI, y el módulo controla Hyper-V o el Host Compute Service mediante su backend.'),
+    'The React UI calls the Rust side, which runs as the user and talks through a named pipe to the GpuVM service; the service starts bridge.ps1 in PowerShell 7 with the elevated token of the user, the bridge runs cmdlets of the GpuVM module, which the CLI also imports, and the module drives the Host Compute Service through its backend.',
+    'La interfaz en React llama a la parte en Rust, que corre como el usuario y habla por un pipe con nombre con el servicio GpuVM; el servicio inicia bridge.ps1 en PowerShell 7 con el token elevado del usuario, el puente ejecuta cmdlets del módulo GpuVM, que también importa la CLI, y el módulo controla el Host Compute Service mediante su backend.'),
   groups: [
     { x: 10, y: 20, w: 250, h: 320, title: t(lang, 'GpuVM app · as the user', 'App GpuVM · como el usuario'), icon: 'app-window' },
     { x: 10, y: 400, w: 250, h: 160, title: t(lang, 'Windows service · elevated', 'Servicio de Windows · elevado'), icon: 'shield-lock' },
@@ -50,7 +50,7 @@ export const architecture = (lang: Lang) => ({
     { id: 'bridge', x: 135, y: 705, icon: 'code', label: 'bridge.ps1' },
     { id: 'module', x: 135, y: 865, icon: 'packages', label: t(lang, 'GpuVM module', 'Módulo GpuVM') },
     { id: 'cli', x: 315, y: 865, icon: 'terminal', label: 'gpuvm.ps1' },
-    { id: 'hyperv', x: 135, y: 1050, icon: 'server', label: 'Hyper-V · HCS' },
+    { id: 'hcs', x: 135, y: 1050, icon: 'server', label: 'Host Compute Service' },
   ],
   edges: [
     { from: 'ui', to: 'rust', label: 'invoke' },
@@ -58,11 +58,11 @@ export const architecture = (lang: Lang) => ({
     { from: 'host', to: 'bridge', label: t(lang, 'JSON per line', 'JSON por línea') },
     { from: 'bridge', to: 'module', label: 'cmdlet' },
     { from: 'cli', to: 'module', label: t(lang, 'imports', 'importa'), dashed: true },
-    { from: 'module', to: 'hyperv', label: 'backend' },
+    { from: 'module', to: 'hcs', label: 'backend' },
   ],
 });
 
-// Machines without Hyper-V: the service creates them through HCS (computecore, virtdisk, HCN); the agent in the guest
+// Machines on the Host Compute Service: the service creates them through HCS (computecore, virtdisk, HCN); the agent in the guest
 // talks to it over a Hyper-V socket, and an isolated machine's traffic leaves through Wintun and the relay.
 export const hcs = (lang: Lang) => ({
   width: 560,
@@ -90,14 +90,14 @@ export const hcs = (lang: Lang) => ({
   ],
 });
 
-// Administrator prompts with WGC capture: the guest watcher publishes the prompt through Hyper-V's data exchange, the
-// app shows it on the host, and the person's answer goes back through the module to a helper on the secure desktop.
+// Administrator prompts with WGC capture: the guest watcher publishes the prompt in the guest's registry, GpuVM's agent
+// carries it to the host, the app shows it, and the person's answer goes back through the agent to the watcher.
 export const adminPrompt = (lang: Lang) => ({
   width: 460,
   height: 520,
   label: t(lang,
-    'Inside the VM a watcher publishes the open administrator prompt through Hyper-V data exchange (KVP); the app shows it in a card on the host; Allow or Deny goes to the GpuVM module, which starts a helper on the secure desktop of the VM through PowerShell Direct to press the button.',
-    'Dentro de la VM un vigilante publica el aviso de administrador abierto por el intercambio de datos de Hyper-V (KVP); la app lo muestra en una tarjeta en el equipo; Permitir o Rechazar va al módulo GpuVM, que inicia por PowerShell Direct un ayudante en el escritorio seguro de la VM que presiona el botón.'),
+    'Inside the VM a watcher publishes the open administrator prompt, and GpuVM\'s agent carries it to the host; the app shows it in a card; Allow or Deny goes to the GpuVM module, which hands the answer through the agent to a helper on the secure desktop of the VM that presses the button.',
+    'Dentro de la VM un vigilante publica el aviso de administrador abierto, y el agente de GpuVM lo lleva al equipo; la app lo muestra en una tarjeta; Permitir o Rechazar va al módulo GpuVM, que entrega la respuesta por el agente a un ayudante en el escritorio seguro de la VM que presiona el botón.'),
   groups: [
     { x: 10, y: 20, w: 440, h: 170, title: t(lang, 'Your PC', 'Tu PC'), icon: 'device-desktop-analytics' },
     { x: 10, y: 330, w: 440, h: 170, title: 'VM · SYSTEM', icon: 'brand-windows', titleAt: 'bottom' as const },
@@ -109,9 +109,9 @@ export const adminPrompt = (lang: Lang) => ({
     { id: 'helper', x: 350, y: 405, icon: 'hand-click', label: t(lang, 'Secure desktop\nhelper', 'Ayudante del\nescritorio seguro') },
   ],
   edges: [
-    { from: 'watcher', to: 'card', label: 'KVP' },
+    { from: 'watcher', to: 'card', label: t(lang, 'agent', 'agente') },
     { from: 'card', to: 'module', label: t(lang, 'Allow / Deny', 'Permitir / Rechazar') },
-    { from: 'module', to: 'helper', label: 'PowerShell Direct' },
+    { from: 'module', to: 'helper', label: t(lang, 'agent', 'agente') },
   ],
 });
 

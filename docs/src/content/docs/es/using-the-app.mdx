@@ -10,11 +10,11 @@ import Shot from '../../../components/Shot.astro';
 
 ## La ventana
 
-- **Barra lateral:** arriba **Inicio**, **Biblioteca** y [**Agentes**](/docs/es/agents/), luego todas las VMs del equipo (las de Hyper-V, creadas o no con GpuVM, y las máquinas de GpuVM sin Hyper-V) bajo el [espacio](#espacios) al que pertenecen, y al final **Crear máquina**. **Ajustes** queda al pie. Cada máquina muestra su estado con un punto en su ícono y, a la derecha, lo que el punto no dice: una gráfica pequeña de su último minuto (procesador, memoria y GPU en sus colores) mientras está encendida, o el paso de un trabajo en curso.
+- **Barra lateral:** arriba **Inicio**, **Biblioteca** y [**Agentes**](/docs/es/agents/), luego todas las máquinas de GpuVM del equipo bajo el [espacio](#espacios) al que pertenecen, y al final **Crear máquina**. **Ajustes** queda al pie. Cada máquina muestra su estado con un punto en su ícono y, a la derecha, lo que el punto no dice: una gráfica pequeña de su último minuto (procesador, memoria y GPU en sus colores) mientras está encendida, o el paso de un trabajo en curso.
 - **Cambiar su ancho o contraerla:** arrastra la línea de su borde para cambiar el ancho; haz clic en la línea, o arrástrala hasta angostarla, para contraerla.
 - **Reordenar arrastrando:** arrastra una máquina a otro lugar, en su espacio o en otro. Las demás se apartan mientras pasa y se ve atenuada donde caería. Los espacios se reordenan igual, arrastrando su nombre.
 
-GpuVM se abre sin permisos de administrador; el servicio de Windows **GpuVM** maneja las máquinas por él. En un equipo sin Hyper-V con la Plataforma de máquina virtual desactivada, la app muestra primero una pantalla para activarla (**Activar** y después **Reiniciar ahora**); consulta [Instalación](/docs/es/install/#hyper-v-o-plataforma-de-máquina-virtual). Si el servicio está detenido y en modo **Manual**, la app lo dice con **Iniciar servicio**. Si falta el servicio, lo dice con **Reparar**, que lo vuelve a registrar tras un aviso de UAC. Borrar una máquina, un disco, un disco compartido o una plantilla pide confirmarlo antes en un aviso de UAC; si dices que no, no se borra nada. Si no puede leer las máquinas, un aviso muestra el error con **Reintentar**.
+GpuVM se abre sin permisos de administrador; el servicio de Windows **GpuVM** maneja las máquinas por él. Si la Plataforma de máquina virtual está desactivada, la app muestra primero una pantalla para activarla (**Activar** y después **Reiniciar ahora**); consulta [Instalación](/docs/es/install/#plataforma-de-máquina-virtual). Las máquinas que una versión anterior creó con Hyper-V se pasan al Host Compute Service al abrirse la app ([Instalación](/docs/es/install/#actualizar-desde-una-versión-anterior)). Si el servicio está detenido y en modo **Manual**, la app lo dice con **Iniciar servicio**. Si falta el servicio, lo dice con **Reparar**, que lo vuelve a registrar tras un aviso de UAC. Borrar una máquina, un disco, un disco compartido o una plantilla pide confirmarlo antes en un aviso de UAC; si dices que no, no se borra nada. Si no puede leer las máquinas, un aviso muestra el error con **Reintentar**.
 
 La interfaz está en español e inglés: sigue el idioma de Windows, o el elegido en [Ajustes](#ajustes).
 
@@ -109,7 +109,6 @@ El botón principal cambia según el estado de la máquina:
 | Encendida | **Abrir** | La abre en el visor de GpuVM. |
 | En pausa | **Reanudar** | Reanuda la máquina. |
 | Apagada, sin memoria libre suficiente | **Abrir con N GB** / **Falta memoria** | La abre con la memoria que cabe / dice qué falta. |
-| No creada con GpuVM | **Encender** / **Ver consola** | La enciende / abre la consola de Hyper-V. |
 
 **Encender y abrir** deja todo listo solo, y el botón muestra cada paso mientras trabaja:
 
@@ -191,7 +190,7 @@ La sección **Máquina**, para las máquinas creadas con GpuVM:
 - **GPU para la VM:** de 10 a 100 %, de 10 en 10.
 - **Disco:** amplía el disco (no se puede achicar). Un disco dinámico crece a medida que la máquina escribe, así que el deslizador llega hasta lo que cabe con todos los discos de las máquinas de esa unidad llenos, dejando 20 GB para Windows; la barra de abajo muestra el disco de esta máquina, lo reservado para las demás y lo que quedaría libre. Una máquina sobre una plantilla mide lo mismo que ella. El disco C: de Windows crece solo la próxima vez que se abre.
 - **Red:**
-  - **Solo internet** (la predeterminada): la máquina no llega a este equipo ni a tu red local, salvo a lo que necesita el stream. En Hyper-V las reglas viven en el puerto del switch virtual de la máquina; una máquina sin Hyper-V recibe una red propia solo con este equipo, y su internet pasa por el servicio de GpuVM, que solo se conecta a direcciones públicas. En los dos casos viven fuera de la máquina, así que una máquina infectada no puede quitarlas. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red).
+  - **Solo internet** (la predeterminada): la máquina no llega a este equipo ni a tu red local, salvo a lo que necesita el stream. La máquina recibe una red propia solo con este equipo, y su internet pasa por el servicio de GpuVM, que solo se conecta a direcciones públicas. Las reglas viven fuera de la máquina, así que una máquina infectada no puede quitarlas. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red).
   - **Internet y red local:** la máquina llega a este equipo y al resto de tu red. Úsala solo si la necesitas, por ejemplo para un NAS.
 - **Discos compartidos** (si tienes alguno): cada disco con para qué es, cuánto ocupa y dónde está conectado. Consulta [Discos compartidos](#discos-compartidos).
 
@@ -199,7 +198,7 @@ Procesador, memoria, GPU y disco necesitan la máquina apagada: si está encendi
 
 ### Puntos de restauración
 
-**Puntos de restauración** guarda Windows como está ahora (**Crear punto**, o **Apagar y crear punto** si está encendida) para volver a ese momento si algo sale mal. **Volver** deja Windows como estaba entonces, con sus apps y archivos, en cerca de un segundo; antes se crea un punto de cómo está ahora, por si lo necesitas. La configuración de la máquina no cambia. Hyper-V no puede hacer puntos de control de máquinas con GPU, así que GpuVM usa sus propios puntos.
+**Puntos de restauración** guarda Windows como está ahora (**Crear punto**, o **Apagar y crear punto** si está encendida) para volver a ese momento si algo sale mal. **Volver** deja Windows como estaba entonces, con sus apps y archivos, en cerca de un segundo; antes se crea un punto de cómo está ahora, por si lo necesitas. La configuración de la máquina no cambia.
 
 Una [máquina desechable](#máquinas-desechables) muestra aquí **Máquina desechable**, con **Conservar** para volverla una máquina normal.
 
@@ -230,7 +229,7 @@ Cómo muestra el visor la máquina y cómo la controlas:
   - **Códec:** **Automático** (el visor elige el mejor que tu equipo puede mostrar), H.264, HEVC o AV1. Si la imagen no aparece, vuelve a **Automático**.
   - **Calidad de imagen:** la tasa de bits en Mbps, hasta 150. Más calidad usa más red; al mínimo (**Automática**), el visor la ajusta a la resolución y los FPS.
 
-Estos ajustes se guardan sin apagar la máquina: los de la imagen se aplican la próxima vez que la abras y la red en el momento (en las máquinas sin Hyper-V, en su siguiente inicio).
+Estos ajustes se guardan sin apagar la máquina: los de la imagen se aplican la próxima vez que la abras y la red en el siguiente inicio de la máquina.
 
 ## Windows
 
@@ -278,7 +277,7 @@ En el cubo, mientras esta sección está a la vista:
 
 ## Contraseña de Windows
 
-Si GpuVM no tiene la contraseña de Windows de la máquina (por ejemplo, después de reconstruir su estado con `repair`), la página muestra una tarjeta que la pide, para el usuario de la máquina. Se guarda cifrada con DPAPI y le permite a GpuVM corregir cosas dentro de una máquina de Hyper-V por PowerShell Direct (sin red y sin preguntarte; a las máquinas sin Hyper-V llega por el agente de GpuVM): esperar a que termine la configuración inicial, devolver la sesión a la pantalla de la GPU, ajustar la resolución de la pantalla, instalar el soporte de mandos y responder los avisos de administrador. Las máquinas creadas desde la app ya la tienen.
+Si GpuVM no tiene la contraseña de Windows de la máquina (por ejemplo, después de reconstruir su estado con `repair`), la página muestra una tarjeta que la pide, para el usuario de la máquina. Se guarda cifrada con DPAPI y le permite a GpuVM corregir cosas dentro de la máquina a través del agente de GpuVM (sin red y sin preguntarte): esperar a que termine la configuración inicial, devolver la sesión a la pantalla de la GPU, ajustar la resolución de la pantalla, instalar el soporte de mandos y responder los avisos de administrador. Las máquinas creadas desde la app ya la tienen.
 
 ## Aviso del driver
 
@@ -290,7 +289,6 @@ El menú **⋯** tiene:
 
 - **Encender sin abrir**.
 - **Apagar** (apagado ordenado; si Windows tiene actualizaciones pendientes, primero las instala, lo que puede tardar unos minutos, y el botón lo dice), **Forzar apagado** (haz clic dos veces para confirmar; se pierde lo no guardado), **Reiniciar**, **Pausar** / **Reanudar**.
-- **Ver consola de Hyper-V**. Solo muestra la pantalla básica de Hyper-V, no lo que dibuja la GPU. Las máquinas sin Hyper-V no la tienen.
 - **Volver a emparejar el visor**.
 - **Actualizar driver de la GPU**, o **Apagar y actualizar driver** si está encendida.
 - **Crear plantilla**, o **Apagar y crear plantilla** si está encendida: guarda el Windows de esta máquina como [plantilla](#plantillas). La máquina queda igual.

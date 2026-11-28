@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install GpuVM from GitHub Releases and turn on Hyper-V or Virtual Machine Platform.
+description: Install GpuVM from GitHub Releases and turn on Virtual Machine Platform.
 ---
 
 import { Aside, Steps } from '@astrojs/starlight/components';
@@ -11,7 +11,7 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 2. **Open GpuVM.** It opens without administrator rights.
 
-3. **Turn on Virtual Machine Platform if the app asks for it.** On a PC without Hyper-V (Windows Home, for example), if Windows' Virtual Machine Platform is off, the app shows a screen with **Turn on**, then **Restart now**: Windows finishes turning it on at the next restart. See [below](#hyper-v-or-virtual-machine-platform).
+3. **Turn on Virtual Machine Platform if the app asks for it.** If Windows' Virtual Machine Platform is off, the app shows a screen with **Turn on**, then **Restart now**: Windows finishes turning it on at the next restart. See [below](#virtual-machine-platform).
 
 </Steps>
 
@@ -26,30 +26,21 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 The GpuVM service runs the module with administrator rights, so it only runs scripts and PowerShell from Program Files, which only an administrator can modify. See [Architecture](/docs/architecture/#security).
 </Aside>
 
-## Hyper-V or Virtual Machine Platform
+## Virtual Machine Platform
 
-GpuVM works on every edition of Windows 10 and 11 and picks how it runs machines on its own:
-
-| Windows | Machines run on | GpuVM needs |
-|---|---|---|
-| Pro, Enterprise, Education or Pro for Workstations, with Hyper-V on | Hyper-V, with GPU partitioning (backend `hyperv-gpup`) | Hyper-V |
-| Home, or any edition with Hyper-V off | Windows' Host Compute Service, with the same GPU sharing (backend `hcs`) | Virtual Machine Platform |
-
-Virtual Machine Platform is the optional Windows feature WSL 2 also uses. If it is off, the app shows **Turn on** and then **Restart now**; from the CLI, as administrator:
+GpuVM works on every edition of Windows 10 and 11, Home included. Machines run on Windows' Host Compute Service, which needs the optional Windows feature **Virtual Machine Platform**, the same one WSL 2 uses. If it is off, the app shows **Turn on** and then **Restart now**; from the CLI, as administrator:
 
 ```powershell
-Get-GpuVMPlatform        # what this PC runs machines with, and whether a restart is pending
+Get-GpuVMPlatform        # whether this PC can run machines, and whether a restart is pending
 Enable-GpuVMPlatform     # turns on Virtual Machine Platform
 Restart-GpuVMHost        # restarts the PC to finish it (only while that is pending)
 ```
 
-To use Hyper-V on an edition that has it, turn it on once in PowerShell **as administrator**, then restart:
+If virtualization is off in the BIOS/UEFI, turn on Intel VT-x or AMD-V there first.
 
-```powershell
-Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All
-```
+## Updating from an earlier version
 
-A profile can also choose the backend with `"backend"` ([Profiles](/docs/profiles/#fields)). If virtualization is off in the BIOS/UEFI, turn on Intel VT-x or AMD-V there first.
+Versions before 1.2 could run machines on Hyper-V. When the app starts, it moves those machines to the Host Compute Service on its own, with the same disk, restore points, settings and saved password. A machine that is on in Hyper-V is left as it is until you shut it down there; the app moves it the next time it starts. Shared disks that were attached to a moved machine have to be connected again from the machine's **Machine** section.
 
 ## From the repository
 

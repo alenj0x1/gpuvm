@@ -1,6 +1,6 @@
 ---
 title: Overview
-description: Windows 10/11 virtual machines that use your PC's GPU through GPU partitioning, on every edition of Windows 10 and 11, streamed to your desktop with Sunshine and GpuVM's own viewer.
+description: Windows 10/11 virtual machines that use your PC's GPU through GPU paravirtualization (GPU-PV), on every edition of Windows 10 and 11, streamed to your desktop with Sunshine and GpuVM's own viewer.
 ---
 
 import Diagram from '../../components/Diagram.astro';
@@ -9,19 +9,19 @@ import { overview } from '../../diagrams';
 import Shot from '../../components/Shot.astro';
 import { Card, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
 
-GpuVM creates Windows 10 and 11 virtual machines that use your PC's GPU, with the best performance each backend allows, shows them in its own viewer, and lets AI agents work in them while you watch.
+GpuVM creates Windows 10 and 11 virtual machines that use your PC's GPU, shows them in its own viewer, and lets AI agents work in them while you watch.
 
 <Shot name="home" alt="GpuVM's Home: a machine as a hologram inside its glass cube on a world of blocks, with its usage beside it and the other machines below" />
 
 ## Why
 
-A regular Hyper-V VM only gets a basic display adapter, so games and GPU apps don't run well inside it. Hyper-V **GPU partitioning (GPU-P)** shares the host GPU with the VM, but setting it up by hand means copying driver files, tuning the VM and finding a way to actually *see* what the GPU draws, because the Hyper-V console only shows the basic Hyper-V display. GpuVM does all of that for you and keeps it working, on every edition of Windows 10 and 11: where Windows has no Hyper-V (Windows Home, for example), it runs the machine through Windows' Host Compute Service and shares the GPU the same way.
+A regular Windows virtual machine only gets a basic display adapter, so games and GPU apps don't run well inside it. Windows can share the host GPU with a virtual machine (**GPU paravirtualization, GPU-PV**), but setting it up by hand means copying driver files, tuning the machine and finding a way to actually *see* what the GPU draws. GpuVM does all of that for you and keeps it working, on every edition of Windows 10 and 11, Home included: machines run on Windows' Host Compute Service, which only needs Virtual Machine Platform.
 
 ## How it works
 
 <Steps>
 
-1. **Create the VM.** GpuVM checks the host, applies the Windows edition from your ISO straight to a VHDX (without going through the installer), copies the host GPU driver into the guest and leaves an unattended setup: local account, no OOBE screens, Remote Desktop enabled and autologon. On Hyper-V the VM is Generation 2 with Secure Boot and TPM, so Windows 11 installs without tricks, and gets the profile's CPU, fixed memory, MMIO space, no checkpoints and the GPU partition. Without Hyper-V, GpuVM's service creates the machine through the Host Compute Service (UEFI with Secure Boot, the profile's CPU and fixed memory, and the GPU partition) and installs GpuVM's agent into its disk before the first boot, so GpuVM can reach Windows inside it.
+1. **Create the VM.** GpuVM checks the host, applies the Windows edition from your ISO straight to a VHDX (without going through the installer), copies the host GPU driver into the guest and leaves an unattended setup: local account, no OOBE screens, Remote Desktop enabled and autologon. GpuVM's service creates the machine through the Host Compute Service (UEFI with Secure Boot, the profile's CPU and fixed memory, and a share of the GPU) and installs GpuVM's agent into its disk before the first boot, so GpuVM can reach Windows inside it.
 
 2. **First boot.** Inside the VM, the guest setup script applies the profile's optimizations, installs the streaming components (Sunshine, a virtual display and GpuVM's own USB speaker for audio) and deletes `unattend.xml`, which holds the password. The VM then restarts once on its own.
 
@@ -53,7 +53,7 @@ A regular Hyper-V VM only gets a basic display adapter, so games and GPU apps do
   </Card>
 </CardGrid>
 
-GpuVM has two backends and picks one on its own: **Hyper-V GPU-P** (`hyperv-gpup`) where Windows has Hyper-V, and the **Host Compute Service** (`hcs`) everywhere else, Home included, which only needs Windows' Virtual Machine Platform. In both, the GPU is shared between the host and the VM, and the guest uses the same driver as the host. New backends can be added; see [Architecture](/docs/architecture/#backends).
+Machines run on the **Host Compute Service** (backend `hcs`) on every edition, Home included; it only needs Windows' Virtual Machine Platform. The GPU is shared between the host and the VM, and the guest uses the same driver as the host. New backends can be added; see [Architecture](/docs/architecture/#backends).
 
 <CardGrid>
   <LinkCard title="Requirements" href="/docs/requirements/" />

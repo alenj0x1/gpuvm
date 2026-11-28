@@ -1,6 +1,6 @@
 ---
 title: Architecture and extending
-description: How the app, the GpuVM service, the module, the backends (Hyper-V and the Host Compute Service), the viewer, the administrator prompt path, network isolation and the security model fit together, and how to extend GpuVM.
+description: How the app, the GpuVM service, the module, the Host Compute Service engine, the viewer, the administrator prompt path, network isolation and the security model fit together, and how to extend GpuVM.
 ---
 
 import Diagram from '../../components/Diagram.astro';
@@ -14,12 +14,12 @@ import { adminPrompt, architecture, hcs, viewer } from '../../diagrams';
 
 | Path | Contents |
 |---|---|
-| `app/` | Desktop app: React UI in `app/src`, Tauri/Rust in `app/src-tauri`; the GpuVM service (`gpuvm-host.exe`) in `app/host`, with the engine for machines without Hyper-V in `app/host/src/hcs`; the bundled PowerShell 7, pinned in `app/tools.json`. |
+| `app/` | Desktop app: React UI in `app/src`, Tauri/Rust in `app/src-tauri`; the GpuVM service (`gpuvm-host.exe`) in `app/host`, with the machine engine (Host Compute Service) in `app/host/src/hcs`; the bundled PowerShell 7, pinned in `app/tools.json`. |
 | `src/GpuVM/` | The PowerShell 7 module: `Private/` (helpers), `Backends/` (one file per backend), `Public/` (one file per exported cmdlet). |
 | `src/bridge.ps1` | Bridge between the app and the module. |
 | `gpuvm.ps1` | CLI. See [CLI reference](/docs/cli/). |
 | `profiles/` | JSON [profiles](/docs/profiles/). |
-| `guest/` | Scripts that run inside the VM: first-boot setup, optimizations, streaming, audio, display resolution, capture mode, the administrator prompt watcher (`admin-prompt.ps1`), GpuVM's agent (`agent/`), for [AI agents](/docs/agents/) and for machines without Hyper-V, and `collect-info.ps1` for labs. |
+| `guest/` | Scripts that run inside the VM: first-boot setup, optimizations, streaming, audio, display resolution, capture mode, the administrator prompt watcher (`admin-prompt.ps1`), GpuVM's agent (`agent/`), through which GpuVM reaches Windows in every machine and [AI agents](/docs/agents/) work, and `collect-info.ps1` for labs. |
 | `templates/` | `unattend.xml` template. |
 | `streaming/components.json` | Versions, URLs and SHA-256 of the streaming components and ViGEmBus. |
 | `viewer/` | Build of GpuVM's viewer, from the separate [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) repository (not tracked here); the installer bundles it. |
@@ -28,7 +28,7 @@ import { adminPrompt, architecture, hcs, viewer } from '../../diagrams';
 
 ## The module
 
-`GpuVM.psm1` loads `Private`, then `Backends` (which register themselves), then `Public`, and exports one function per file in `Public/`. Each VM created with GpuVM has a `gpuvm.json` state file in its folder with the resolved profile, the GPU and driver version, and the encrypted streaming and guest credentials. VMs without that file still show in the app, but only with power actions and the console.
+`GpuVM.psm1` loads `Private`, then `Backends` (which register themselves), then `Public`, and exports one function per file in `Public/`. Each VM created with GpuVM has a `gpuvm.json` state file in its folder with the resolved profile, the GPU and driver version, and the encrypted streaming and guest credentials.
 
 Long cmdlets report progress with `Write-Step`: in a terminal it prints a line; in the app it goes to the button that started the job.
 
@@ -40,30 +40,27 @@ A backend is how the GPU is given to the VM. Each one calls `Register-GpuVMBacke
 |---|---|---|
 | `Test` | config | Returns host checks (`Name`, `Status` Ok/Warn/Fail, `Detail`). |
 | `New` | context | Creates the VM from scratch. |
+| `Clone` | context | Creates the VM on top of a template. |
 | `Apply` | name, config | Applies CPU, memory, GPU, etc. to a VM that is off. |
 | `SyncDriver` | name, state | Copies the host driver again; returns the copied version. |
 | `Rename` | name, new name, state | Renames a VM that is off with its files; undoes what it did if a step fails. Returns the new state. |
 | `Remove` | name, state, delete disk | Removes the VM. |
 
-Public cmdlets only talk to this interface. There are two backends:
+Public cmdlets only talk to this interface. There is one backend, `hcs` (`Backends/Hcs.ps1`): every machine runs through Windows' Host Compute Service. A profile from an earlier version that names another backend gets `hcs`.
 
-- `hyperv-gpup` (`Backends/HyperVGpuP.ps1`), where Windows has Hyper-V: it sets the processor, fixed memory, disables checkpoints, sets MMIO space, Secure Boot and TPM, connects the switch and adds the GPU partition adapter. GPU-P doesn't support checkpoints or saved state, so if the host shuts down the guest shuts down in order.
-- `hcs` (`Backends/Hcs.ps1`), on every other edition, Home included: machines run through Windows' Host Compute Service. See [Machines without Hyper-V](#machines-without-hyper-v).
-
-The profiles' default is `hyperv-gpup`; on a PC without the Hyper-V role it becomes `hcs`, so the same profile works on every edition. A profile can ask for `hcs` on a PC with Hyper-V too.
-
-### Machines without Hyper-V
+### The Host Compute Service engine
 
 <Diagram {...hcs('en')} />
 
-Windows Home, and editions where Hyper-V is off, have no Hyper-V role, but once Virtual Machine Platform is on they have the Host Compute Service (HCS, `computecore.dll`), the API WSL 2 runs on. The `hcs` backend (`Backends/Hcs.ps1`) runs machines on it:
+Every edition of Windows 10 and 11, Home included, has the Host Compute Service (HCS, `computecore.dll`, the API WSL 2 runs on) once Virtual Machine Platform is on. The `hcs` backend runs machines on it:
 
 - **The engine lives in the GpuVM service** (`app/host/src/hcs`). The module calls `gpuvm-host.exe hcs <command>`, and the service creates the compute system through `computecore.dll` (UEFI with Secure Boot, the profile's processors and fixed memory, the disk, a network adapter and the Hyper-V socket services), its disks through `virtdisk.dll` and its networks through the Host Compute Network API (HCN).
-- **The GPU is shared the same way (GPU-PV).** The machine gets a partition of the GPU whose vendor matches the profile's `gpu.match`, and the guest runs the host's driver, copied in as on Hyper-V. HCS on Windows 10 has no virtual TPM, so these machines have none.
-- **The same module flows.** Inside the module, `Get-VM`, `Get-VMHardDiskDrive`, `Get-VMNetworkAdapter`, `Invoke-Command` and the other Hyper-V commands it uses are shadowed: Hyper-V machines pass through untouched and HCS machines are added with the same properties, so creating, opening, templates, restore points and the rest work on both backends.
-- **GpuVM's agent instead of PowerShell Direct.** HCS machines have no PowerShell Direct, data exchange (KVP), heartbeat or shutdown integration service. GpuVM installs its agent into the machine's disk before the first boot, and the agent answers over a Hyper-V socket: the commands GpuVM runs inside Windows (as SYSTEM), knowing when Windows is ready and shutting it down cleanly go through it.
-- **No Hyper-V console.** These machines have no console, so the app hides **View Hyper-V console** for them; the picture comes from the stream, which was as smooth as on Hyper-V at the monitor's rate and at 120 FPS when measured side by side.
+- **The GPU is shared with GPU paravirtualization (GPU-PV).** The machine gets a share of the GPU whose vendor matches the profile's `gpu.match`, and the guest runs the host's driver, copied in from the host. HCS on Windows 10 has no virtual TPM, so machines have none.
+- **The module's own machine commands.** Inside the module, `Get-VM`, `Get-VMHardDiskDrive`, `Get-VMNetworkAdapter`, `Invoke-Command`, `Copy-Item` and the other machine commands it uses are its own functions, which answer for HCS machines with the properties the rest of the module reads.
+- **GpuVM's agent.** GpuVM installs its agent into the machine's disk before the first boot. The agent's service is written into the guest's registry hive in user mode, by the GpuVM service: the hive is never loaded into the host's registry. The agent answers over a Hyper-V socket (a transport of the hypervisor itself, not of the Hyper-V role): the commands GpuVM runs inside Windows (as SYSTEM), file copies, knowing when Windows is ready and shutting it down cleanly go through it.
+- **The picture comes from the stream.** Machines have no console window; what you see is the stream from Sunshine inside the machine.
 - **Their own networks.** See [Network isolation](#network-isolation).
+- **Machines from earlier versions.** Machines that GpuVM made with Hyper-V before 1.2 are moved to this engine when the app starts (`Move-GpuVMHyperVMachine`), with the same disk, restore points, settings and saved password. A machine that is on in Hyper-V is left until it is shut down there. Shared disks attached to a moved machine have to be connected again.
 
 
 ### Creating the disk
@@ -72,7 +69,7 @@ Windows is applied once per ISO and edition into a base disk (`<VM folder>\.base
 
 ## Bridge between the app and PowerShell
 
-The app runs without administrator rights. The work on the machines (Hyper-V, or the Host Compute Service where Windows has no Hyper-V) happens in the **GpuVM service** (`gpuvm-host.exe`, `app/host/`), a Windows service the installer registers. The app talks to it through the named pipe `\\.\pipe\gpuvm`; for each connection the service starts `bridge.ps1` in GpuVM's own PowerShell 7 with the elevated token of the user signed in at that session, so the module sees the same profile, saved passwords and folders as that user running it as administrator. In development the app starts `bridge.ps1` itself and needs to run as administrator.
+The app runs without administrator rights. The work on the machines happens in the **GpuVM service** (`gpuvm-host.exe`, `app/host/`), a Windows service the installer registers. The app talks to it through the named pipe `\\.\pipe\gpuvm`; for each connection the service starts `bridge.ps1` in GpuVM's own PowerShell 7 with the elevated token of the user signed in at that session, so the module sees the same profile, saved passwords and folders as that user running it as administrator. In development the app starts `bridge.ps1` itself and needs to run as administrator.
 
 - **Quick queries** (overview, host info, power actions, saving options) go through one **persistent** connection, one at a time. If it was lost before the request was sent, it is opened again once; once a request is sent it is never retried, because the command may already have run (shut down, delete…). A query times out after 180 s.
 - **Long jobs** (create a VM, start and open, sync the driver, apply settings) use a connection **each**, so they don't block the stats. Their progress arrives as `job` events.
@@ -88,10 +85,10 @@ Windows' administrator prompts in the VM are drawn on the secure desktop, which 
 
 <Diagram {...adminPrompt('en')} />
 
-1. **Guest watcher.** `guest/admin-prompt.ps1 -Mode watch` runs in the VM as SYSTEM from boot (scheduled task `GpuVM-AdminPrompt`, installed by `Connect-GpuVM` under `C:\Program Files\GpuVM\AdminPrompt` and updated when its hash changes). When a UAC prompt opens, it starts itself on the secure desktop (`-Mode secure`) to read the program and publisher with UI Automation, and writes them, with the prompt's id (its `consent.exe` process id), to the Hyper-V data exchange (KVP) key `GpuVMAdminPrompt`.
-2. **App poller.** The Rust side calls `Get-GpuVMAdminPrompt` every second. It reads the KVP of running VMs (about 100 ms, no PowerShell Direct) and rebuilds each value from short, checked strings, since everything comes from the guest. Polling lives in Rust, not in the page, so it keeps running while a machine's picture covers the window.
-3. **Dock or card.** While a prompt is open, the machine, program and publisher show with **Allow** and **Deny**: over the machine's picture, as a dock that drops from its top (`dock.rs`), a window of the app owned by the viewer's window, so the viewer, at Low integrity, can't click or type into it; for a machine whose picture isn't shown, as a separate always-on-top card. Answered prompts are remembered so a late KVP update doesn't bring them back, and the focus returns afterwards to the window that had it.
-4. **Resolve.** `Resolve-GpuVMAdminPrompt -Name <vm> -Answer Allow|Deny -PromptId <id>` goes through PowerShell Direct with the guest password and runs `-Mode answer`, which starts a one-time SYSTEM helper on the secure desktop of the console session. It presses Yes or No only if the open prompt is still `<id>`; otherwise it fails with "the prompt changed".
+1. **Guest watcher.** `guest/admin-prompt.ps1 -Mode watch` runs in the VM as SYSTEM from boot (scheduled task `GpuVM-AdminPrompt`, installed by `Connect-GpuVM` under `C:\Program Files\GpuVM\AdminPrompt` and updated when its hash changes). When a UAC prompt opens, it starts itself on the secure desktop (`-Mode secure`) to read the program and publisher with UI Automation, and writes them, with the prompt's id (its `consent.exe` process id) and a one-time code, to the registry value `GpuVMAdminPrompt` under `HKLM\SOFTWARE\Microsoft\Virtual Machine\Guest`, which only SYSTEM and administrators can write.
+2. **App poller.** The Rust side calls `Get-GpuVMAdminPrompt` every second. It asks GpuVM's agent in each running machine for that value and rebuilds each value from short, checked strings, since everything comes from the guest. Polling lives in Rust, not in the page, so it keeps running while a machine's picture covers the window.
+3. **Dock or card.** While a prompt is open, the machine, program and publisher show with **Allow** and **Deny**: over the machine's picture, as a dock that drops from its top (`dock.rs`), a window of the app owned by the viewer's window, so the viewer, at Low integrity, can't click or type into it; for a machine whose picture isn't shown, as a separate always-on-top card. Answered prompts are remembered so a late update doesn't bring them back, and the focus returns afterwards to the window that had it.
+4. **Resolve.** `Resolve-GpuVMAdminPrompt -Name <vm> -Answer Allow|Deny -PromptId <id>` has the agent write the answer, with the prompt's one-time code, under `HKLM\SOFTWARE\Microsoft\Virtual Machine\External`, which only SYSTEM and administrators can write. The watcher presses Yes or No on the secure desktop only if the open prompt is still `<id>` and the code matches; otherwise it fails with "the prompt changed". With an older watcher, the module runs `-Mode answer` inside the machine through the agent instead.
 
 Only the host can start step 4: the guest publishes data but nothing in the guest can order an answer, so a program in the VM can't approve its own prompt.
 
@@ -114,11 +111,9 @@ While a picture is shown, the app tells its pages the window is covered: the hol
 
 ## Network isolation
 
-Network isolation is on by default (**Machine → Network → Internet only**, `vm.network.isolation`) and always on for agent machines. An isolated machine reaches the internet, but not this PC's services, the local network or other machines; from the host, only the stream comes in. It is enforced outside the machine, so an administrator inside it can't undo it. How depends on the backend.
+Network isolation is on by default (**Machine → Network → Internet only**, `vm.network.isolation`) and always on for agent machines. An isolated machine reaches the internet, but not this PC's services, the local network or other machines; from the host, only the stream comes in. It is enforced outside the machine, so an administrator inside it can't undo it.
 
-**Hyper-V machines.** Port ACLs on the machine's virtual switch port, enforced by the host: the machine keeps internet, DHCP and DNS, the host and private networks are blocked, and stateful rules let the stream's connections through.
-
-**Machines without Hyper-V.** Client Windows doesn't enforce Hyper-V-style port ACLs for HCS machines, and its NAT translates a machine's traffic before the host's firewall filters see it, so a NAT network can't be filtered. An isolated HCS machine never goes through Windows' NAT:
+Client Windows doesn't enforce port ACLs on these machines' network endpoints, and its NAT translates a machine's traffic before the host's firewall filters see it, so a NAT network can't be filtered. An isolated machine never goes through Windows' NAT:
 
 1. **A network of its own, with only the host.** Each isolated machine gets its own internal network (`GpuVM-<machine>`, no NAT, no forwarding) with a fixed address. Its only other member is this PC, so isolated machines see neither the local network nor each other.
 2. **Host firewall filters.** Filters in the Windows Filtering Platform (WFP) on the host's side of that network make the host accept nothing from the machine; the stream works because the host opens it.
@@ -126,7 +121,7 @@ Network isolation is on by default (**Machine → Network → Internet only**, `
 
 The agent keeps the setting inside the machine, so after a restart it has internet again before the host asks. Measured on a line of about 850 Mbit/s: downloads at about 100 MB/s, the same as without isolation, HTTPS handshakes as fast, and a connection to a refused address (the router, this PC's address on the local network) fails in about 2 s.
 
-A machine without isolation uses GpuVM's own NAT network, `GpuVM`, which works like Hyper-V's Default Switch (DHCP, DNS and NAT). On these machines a change of the setting applies at their next start.
+A machine without isolation uses GpuVM's own NAT network, `GpuVM` (DHCP, DNS and NAT). A change of the setting applies at the machine's next start.
 
 ## Security
 
@@ -136,7 +131,7 @@ A machine without isolation uses GpuVM's own NAT network, `GpuVM`, which works l
 - **Deletions confirmed in UAC:** see [the bridge](#bridge-between-the-app-and-powershell).
 - **Administrator prompts answered only from the host:** see [Administrator prompts](#administrator-prompts). The watcher lives under Program Files in the guest, where only administrators can change what runs as SYSTEM.
 - **Only scripts from Program Files:** the service runs the module, the scripts and PowerShell 7 bundled next to it in Program Files, which only an administrator can modify. PowerShell 7 is pinned by version and SHA-256 (`app/tools.json`).
-- **Data restricted to administrators:** `%ProgramData%\GpuVM` (labs, downloads) and the VMs folder (`C:\GpuVM`, which would inherit "Authenticated Users: modify" from `C:\`) are limited to Administrators, SYSTEM and Hyper-V's virtual machines.
+- **Data restricted to administrators:** `%ProgramData%\GpuVM` (labs, downloads) and the VMs folder (`C:\GpuVM`, which would inherit "Authenticated Users: modify" from `C:\`) are limited to Administrators and SYSTEM; each machine's worker process gets access to its own files when it starts.
 - **DPAPI:** the Sunshine credentials and the guest password are stored encrypted with DPAPI on the host.
 - **Pinned components:** Sunshine, the Virtual Display Driver, nefcon, usbip-win2 and ViGEmBus are pinned by SHA-256 in `streaming/components.json`. A file whose hash doesn't match isn't used. The guest downloads nothing. Only the certificate that signed the virtual display driver is trusted; usbip-win2's drivers must be signed by Microsoft. GpuVM's own Sunshine comes with the installer. App Installer (`winget`) for agent machines is pinned by SHA-256 and checked for Microsoft's signature on this PC and again inside the machine.
 - **Password cleanup:** `unattend.xml` holds the password in plain text and is deleted inside the VM as soon as it's no longer needed.
@@ -148,7 +143,7 @@ Two environment variables move data elsewhere: `GPUVM_DATA` (all data) and `GPUV
 
 ## Extending
 
-- **New backend** (for example `kvm-vfio`): a file in `src/GpuVM/Backends/` that calls `Register-GpuVMBackend` with `Test`, `New`, `Apply`, `SyncDriver`, `Rename` and `Remove`. Profiles choose it with `"backend"`.
+- **New backend** (for example `kvm-vfio`): a file in `src/GpuVM/Backends/` that calls `Register-GpuVMBackend` with `Test`, `New`, `Clone`, `Apply`, `SyncDriver`, `Rename` and `Remove`. Profiles choose it with `"backend"`.
 - **New guest optimization:** an entry in `guest/optimizations.ps1`, tested in a lab and added to a profile.
 - **New profile:** a JSON file in `profiles/` that extends an existing one.
 
@@ -158,4 +153,4 @@ Two environment variables move data elsewhere: `GPUVM_DATA` (all data) and `GPUV
 Invoke-Pester ./tests
 ```
 
-They cover profiles, `unattend.xml`, the driver copy, the GPU partition, labs, component verification, streaming credentials, pairing (with simulated Sunshine and Moonlight) and `sunshine.conf`, and don't need administrator.
+They cover profiles, `unattend.xml`, the driver copy, GPU sharing, labs, component verification, streaming credentials, pairing (with simulated Sunshine and Moonlight) and `sunshine.conf`, and don't need administrator.

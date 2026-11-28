@@ -16,6 +16,7 @@
         'Get-GpuVMOverview'
         'Get-GpuVMPlatform'
         'Enable-GpuVMPlatform'
+        'Restart-GpuVMHost'
         'Invoke-GpuVMPower'
         'Set-GpuVMGuestCredential'
         'Get-GpuVMIsoList'

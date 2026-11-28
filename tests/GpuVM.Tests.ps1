@@ -2638,3 +2638,30 @@ InModuleScope GpuVM {
         }
     }
 }
+
+InModuleScope GpuVM {
+    Describe 'Commands sent to a machine through its agent' {
+        It 'an array argument (the agent''s secret) arrives as one argument, not one per byte' {
+            $script:sent = $null
+            Mock Invoke-GpuVMHcsAgent {
+                if ($Method -eq 'sys.write' -and $Params['path'] -like '*.in.xml') { $script:sent = $Blob }
+                if ($Method -eq 'sys.exec') { return [pscustomobject]@{ Result = @{ timedOut = $false }; Blob = $null } }
+                if ($Method -eq 'sys.read') {
+                    $f = Join-Path $TestDrive 'out.xml'
+                    [pscustomobject]@{ Ok = $true; Output = @('done') } | Export-Clixml -LiteralPath $f
+                    return [pscustomobject]@{ Result = @{}; Blob = [IO.File]::ReadAllBytes($f) }
+                }
+                [pscustomobject]@{ Result = @{}; Blob = $null }
+            }
+            $secret = [byte[]](1..32)
+            $out = Invoke-HcsGuest -Name 'm1' -ArgumentList 'code', 'C:\dir', $secret, 'agent' -ScriptBlock { param($a, $b, $c, $d) }
+            $out | Should Be 'done'
+            $f = Join-Path $TestDrive 'in.xml'
+            [IO.File]::WriteAllBytes($f, $script:sent)
+            $in = Import-Clixml -LiteralPath $f
+            @($in.Args).Count | Should Be 4
+            @($in.Args)[2].Length | Should Be 32
+            @($in.Args)[3] | Should Be 'agent'
+        }
+    }
+}

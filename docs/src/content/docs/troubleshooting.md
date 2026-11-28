@@ -1,23 +1,23 @@
 ---
 title: Troubleshooting and known limits
-description: Black screen, a picture that stutters, administrator prompts, gamepads, driver sync, Virtual Machine Platform, anti-cheat, GPU selection on Windows 10 and other known limits of GPU-P.
+description: Black screen, a picture that stutters, administrator prompts, gamepads, driver sync, Virtual Machine Platform, anti-cheat, GPU selection and other known limits of GPU-PV.
 ---
 
 ## Black screen
 
 The usual causes, in order:
 
-1. **Sunshine is capturing the Hyper-V display** instead of the virtual one. **Start and open** points Sunshine at the virtual display every time. If it warns that Sunshine doesn't see the virtual display, check `C:\GpuVM\setup.log` inside the VM.
+1. **Sunshine is capturing the VM's basic display** instead of the virtual one. **Start and open** points Sunshine at the virtual display every time. If it warns that Sunshine doesn't see the virtual display, check `C:\GpuVM\setup.log` inside the VM.
 2. **The VM's driver doesn't match the host's** (after an NVIDIA driver update). Opening from the app syncs it on its own when the VM is off; or run `./gpuvm.ps1 sync-driver -Name <vm>` with the VM off.
 3. **Remote Desktop took the session** away from the GPU display. Close Remote Desktop and use **start and open** again: with the guest password saved, GpuVM moves the session back to the console.
 
-To look at the VM's screen without the GPU, open the Hyper-V console (**View Hyper-V console** in the machine's **⋯** menu, or `vmconnect.exe localhost <vm>`). While the virtual display works, the Hyper-V display is turned off; Remote Desktop still works as a fallback. Machines without Hyper-V have no Hyper-V console.
+Machines have no console window; to reach the VM's Windows without the stream, Remote Desktop still works as a fallback.
 
 Known open issue: Sunshine can report "Display device configuration API is temporarily unavailable" and not change the resolution.
 
 ## The picture stutters or slows down
 
-The machines share this PC's GPU through GPU-P. When another program uses the GPU heavily (a game, 3D work, many videos), the machine has less left to draw and encode its picture, and it can stutter. Close that program or lower what it draws.
+The machines share this PC's GPU through GPU-PV. When another program uses the GPU heavily (a game, 3D work, many videos), the machine has less left to draw and encode its picture, and it can stutter. Close that program or lower what it draws.
 
 GpuVM's own holograms and scenes stop while a machine's picture is shown, and draw at 30 FPS while GpuVM doesn't have the focus. While a machine stays connected and you are on Home, they still draw:
 
@@ -34,7 +34,7 @@ Windows' administrator prompts aren't drawn in the machine's picture; GpuVM show
 
 ## Windows open where I can't see them
 
-GPU-P VMs have an extra hidden 1024×768 output; if it was the primary display, new windows (Steam, installers) opened there instead of on the streamed display. **Start and open** fixes it automatically: it keeps the virtual display as the only and primary one. It needs the guest password; if a window is still missing, open the VM again from the app.
+VMs that share the GPU have an extra hidden 1024×768 output; if it was the primary display, new windows (Steam, installers) opened there instead of on the streamed display. **Start and open** fixes it automatically: it keeps the virtual display as the only and primary one. It needs the guest password; if a window is still missing, open the VM again from the app.
 
 ## Alt+F4 closed the stream
 
@@ -54,15 +54,15 @@ The guest has to use **the same driver version as the host**. After updating the
 
 ## The first start takes a while
 
-The first boot installs Windows and the streaming components, then restarts once. **Start and open** waits for Windows and for Sunshine, and says so on the button. If Sunshine never responds, the error points to `C:\GpuVM\setup.log` inside the VM. If the VM never gets an IP address, check its screen with the Hyper-V console and that the `Default Switch` exists (Hyper-V machines). If the VM is off, saved or paused, opening it says so at once instead of waiting for an address.
+The first boot installs Windows and the streaming components, then restarts once. **Start and open** waits for Windows and for Sunshine, and says so on the button. If Sunshine never responds, the error points to `C:\GpuVM\setup.log` inside the VM. If the VM is off or paused, opening it says so at once instead of waiting for an address.
 
-## A second machine takes two minutes to start (without Hyper-V)
+## A second machine takes two minutes to start
 
-On a PC without Hyper-V, while one machine with the GPU is running, starting a second one sometimes waits about two minutes before Windows boots: Windows' GPU sharing retries the GPU's device. The machine then works normally. The first machine and machines without a GPU aren't affected.
+While one machine with the GPU is running, starting a second one sometimes waits about two minutes before Windows boots: Windows' GPU sharing retries the GPU's device. The machine then works normally. The first machine and machines without a GPU aren't affected.
 
 ## Virtual Machine Platform is off
 
-On a PC without Hyper-V (Windows Home, or an edition with Hyper-V off), GpuVM runs machines on Windows' Virtual Machine Platform. If it is off, the app shows **Turn on Virtual Machine Platform**:
+GpuVM runs machines on Windows' Virtual Machine Platform. If it is off, the app shows **Turn on Virtual Machine Platform**:
 
 1. Press **Turn on**.
 2. Press **Restart now** (save your work first): Windows finishes turning it on when the PC starts again. Restarting later the usual way works too.
@@ -89,11 +89,11 @@ A VM's fixed memory must be free when it starts. Close programs, or lower the VM
 
 **Settings → Service → Diagnostics report → Save report** saves a text file in Downloads with the app's and the service's logs. Look at it, then attach it to the report. Every error GpuVM shows, or gets back from the service, is in it with its time.
 
-## Known limits of GPU-P
+## Known limits of GPU-PV
 
-- **Display:** the Hyper-V console doesn't show the GPU, and machines without Hyper-V have no console at all; streaming is the way to see it.
+- **Display:** machines have no console window; streaming is the way to see them.
 - **Audio:** the VM has no sound card; GpuVM's own USB speaker gives it one.
 - **Driver:** the guest has to use the same version as the host (see above).
-- **GPU selection on Windows 10 (Hyper-V):** Windows 10 can't be told which GPU a Hyper-V VM gets: it hands each starting VM to the partitionable GPU with the fewest VMs running. With two partitionable GPUs (an integrated one and the graphics card), GpuVM starts empty VMs for a moment while the machine starts, so it always gets the GPU its profile matches (`gpu.match`). `check` warns whenever there is more than one; with more than two, disable the ones you don't want in Device Manager before starting the VM. Machines without Hyper-V get a GPU of the profile's vendor directly.
+- **GPU selection:** a machine gets a GPU of its profile's vendor (`gpu.match`: NVIDIA, Intel or AMD). If this PC has no GPU of that vendor that Windows can share, Windows picks one, and `check` warns about it.
 - **No checkpoints or saved state:** the VM shuts down instead. GpuVM has its own [restore points](/docs/using-the-app/#restore-points).
 - **Anti-cheat:** some anti-cheat systems block virtual machines.
