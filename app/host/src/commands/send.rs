@@ -730,7 +730,7 @@ mod tests {
         guest::run(&vm, "Remove-Item -Recurse -Force C:\\GpuVM\\t55c-src", &[], 60).unwrap();
     }
 
-    // Names of a copy (GpuVM.Tests.ps1): two chosen items with one name, and what is under each, stay apart.
+    // Names of a copy: two chosen items with one name, and what is under each, stay apart.
     #[test]
     fn items_of_another_machine_with_one_name_stay_apart() {
         let raw = json!({ "skipped": 0, "entries": [

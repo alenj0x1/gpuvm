@@ -163,7 +163,7 @@ fn move_one(root: &Path, dir: &Path, name: &str, mut saved: Value, notes: &mut V
 mod tests {
     use super::*;
 
-    // Moving machines made with Hyper-V (GpuVM.Tests.ps1): what is refused before anything moves.
+    // Moving machines made with Hyper-V: what is refused before anything moves.
     #[test]
     fn a_disk_outside_the_folder_or_missing_is_refused_before_anything_moves() {
         let temp = std::env::temp_dir().join(format!("gpuvm-hyperv-{}", std::process::id()));

@@ -327,7 +327,7 @@ mod tests {
         PathBuf::from(paths::full(&d.to_string_lossy()))
     }
 
-    // User profiles, ISO library and apps (GpuVM.Tests.ps1).
+    // User profiles, ISO library and apps.
     #[test]
     fn user_profiles_are_saved_renamed_and_deleted() {
         let dir = scratch("profiles");

@@ -19,8 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REPO_URL = "https://github.com/alenj0x1/gpuvm"
 CHANGELOGS = [(ROOT / "CHANGELOG.md", "Unreleased"), (ROOT / "CHANGELOG.es.md", "Sin publicar")]
 VERSION_SPOTS = [
-    (ROOT / "src" / "GpuVM" / "GpuVM.psd1", r"(ModuleVersion\s*=\s*')[^']+"),
-    (ROOT / "src" / "GpuVM" / "GpuVM.psm1", r"(\$script:ToolVersion\s*=\s*')[^']+"),
+    (ROOT / "app" / "host" / "src" / "commands" / "transfer.rs", r'(pub const TOOL_VERSION: &str = ")[^"]+'),
     (ROOT / "app" / "package.json", r'("version"\s*:\s*")[^"]+'),
     (ROOT / "app" / "src-tauri" / "tauri.conf.json", r'("version"\s*:\s*")[^"]+'),
     (ROOT / "app" / "src-tauri" / "Cargo.toml", r'(?m)(^version = ")[^"]+'),
@@ -126,8 +125,8 @@ def main() -> int:
         write(path, text)
     files = [p for p, _ in CHANGELOGS] + [p for p, _ in VERSION_SPOTS]
     git("add", *(str(p) for p in files))
-    body = (f"- Version {a.version} in the module (GpuVM.psd1, GpuVM.psm1), the app (package.json, Cargo.toml, "
-            f"Cargo.lock, tauri.conf.json) and the docs package.json.\n"
+    body = (f"- Version {a.version} in the service (the version machines and exports record), the app "
+            f"(package.json, Cargo.toml, Cargo.lock, tauri.conf.json) and the docs package.json.\n"
             f"- CHANGELOG.md and CHANGELOG.es.md: the unreleased section becomes {a.version}, with its compare link; "
             f"the docs changelog is generated from them.")
     git("commit", "-m", f"chore(release): {a.version}", "-m", body)
