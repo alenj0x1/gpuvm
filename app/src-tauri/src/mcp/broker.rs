@@ -55,7 +55,7 @@ fn s(args: &Value, key: &str) -> Value {
     args.get(key).cloned().unwrap_or(Value::Null)
 }
 
-// Drops null arguments: the bridge passes every key it gets to the cmdlet.
+// Drops null arguments: the service hands every key it gets to the command.
 fn clean(args: Value) -> Value {
     match args {
         Value::Object(map) => Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).collect()),

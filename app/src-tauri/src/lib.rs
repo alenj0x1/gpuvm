@@ -18,31 +18,8 @@ mod status;
 mod mcp;
 
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
-
-#[link(name = "kernel32")]
-extern "system" {
-    fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
-}
-
-pub(crate) fn wide_to_path(wide: &[u16]) -> PathBuf {
-    use std::os::windows::ffi::OsStringExt;
-    PathBuf::from(std::ffi::OsString::from_wide(wide))
-}
-
-// System folders come from Windows, never from environment variables any program of the user can change.
-fn system_directory() -> PathBuf {
-    let mut buffer = [0u16; 260];
-    // SAFETY: the buffer holds 260 UTF-16 units and Windows writes at most that many.
-    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
-    if len == 0 || len >= buffer.len() { PathBuf::from(r"C:\Windows\System32") } else { wide_to_path(&buffer[..len]) }
-}
-
-pub(crate) fn system32(exe: &str) -> PathBuf {
-    system_directory().join(exe)
-}
 
 #[derive(Default)]
 pub(crate) struct AppState {
@@ -473,7 +450,6 @@ pub fn consent(code: &str) -> i32 {
 pub fn mcp(fake: bool) -> i32 {
     mcp::run(fake)
 }
-
 fn log_to_file() {
     use std::os::windows::io::IntoRawHandle;
     // Elevated, a path under the user's own folder could be redirected to any file.

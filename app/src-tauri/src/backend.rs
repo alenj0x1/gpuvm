@@ -85,7 +85,7 @@ impl Conn {
 #[cfg(debug_assertions)]
 pub fn connect() -> Result<Conn, String> {
     use std::os::windows::io::AsRawHandle;
-    let mut child = crate::direct::spawn_bridge()?;
+    let mut child = crate::direct::spawn_worker()?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let abort = Aborter(child.as_raw_handle() as usize);
