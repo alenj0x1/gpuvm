@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "..");
-const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+const windowsPowerShell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0");
 
-execFileSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "..", "guest", "agent", "build.ps1")], { stdio: "inherit" });
+// Its own modules only: a PowerShell 7 that started the build leaves modules Windows PowerShell can't load.
+execFileSync(join(windowsPowerShell, "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "..", "guest", "agent", "build.ps1")],
+  { stdio: "inherit", env: { ...process.env, PSModulePath: join(windowsPowerShell, "Modules") } });
 
 // Always into host/target (tauri.conf.json reads it there), whatever CARGO_TARGET_DIR says.
 execFileSync("cargo", ["build", "--release", "--manifest-path", join(app, "host", "Cargo.toml"), "--target-dir", join(app, "host", "target")], { stdio: "inherit" });
