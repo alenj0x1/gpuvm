@@ -351,9 +351,6 @@ fn export_core(args: &Args, ctx: &mut Ctx, name: &str, target: &str, file: &mut 
 
 pub fn export(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Path", "ShutdownIfRunning", "Compression", "Confirm", "WhatIf"])?;
-    if flag(args, "WhatIf") {
-        return Err(PASS.into());
-    }
     let name = args.get("Name").and_then(Value::as_str).unwrap_or_default();
     if !paths::valid_name(name) {
         return Err(pattern_error("Name", name, r"^[\w-]{1,40}$"));
@@ -391,6 +388,9 @@ pub fn export(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         if need > free {
             return Err(format!("There's no room on {} to export: up to {need} GB are needed and {free} GB are free.", sys::drive_of(&at)));
         }
+    }
+    if flag(args, "WhatIf") {
+        return Ok(Vec::new());
     }
     let mut file = safefile::create_new(&target)?;
     acl::init_root(&root)?;
@@ -526,10 +526,51 @@ fn import_core(args: &Args, ctx: &mut Ctx, a: &mut Archive, root: &Path, vm_name
     state::save(root, vm_name, &state)
 }
 
+fn in_set<'a>(param: &str, value: &'a str, set: &[&'static str]) -> Result<&'static str, String> {
+    set.iter().find(|s| s.eq_ignore_ascii_case(value)).copied().ok_or_else(|| {
+        format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not belong to the set \"{}\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again.", set.join(","))
+    })
+}
+
+// -Use agent and -AgentUser: the account the agent signs in with, when the machine is for the agent.
+fn agent_use_args(args: &Args) -> Result<Option<&'static str>, String> {
+    let user = match args.get("AgentUser").map(super::inside::ps_string) {
+        Some(u) if !u.is_empty() => in_set("AgentUser", &u, &["agent", "own"])?,
+        _ => "agent",
+    };
+    match args.get("Use").map(super::inside::ps_string) {
+        Some(u) if !u.is_empty() => {
+            in_set("Use", &u, &["agent"])?;
+            Ok(Some(user))
+        }
+        _ => Ok(None),
+    }
+}
+
+// Initialize-GpuVMAgentUse: the machine is for the agent; it gets it now if it runs, or at its next start.
+pub fn initialize_agent_use(root: &Path, name: &str, user: &str, ctx: &mut Ctx) {
+    let outcome = (|| {
+        let mut saved = state::load(root, name)?;
+        saved["agent"] = json!({ "pending": true, "signInAs": user });
+        saved["use"] = json!("agent");
+        state::save(root, name, &saved)?;
+        if power_state(&machine::load(root, name)?) == "Running" && js::truthy(&saved["guest"]) {
+            super::inside::wait_ready(root, name, ctx, 1800, "Waiting for Windows")?;
+        }
+        let use_args: Args = Map::from_iter([("Name".to_string(), json!(name)), ("Use".to_string(), json!("agent"))]);
+        super::inside::set_use(&use_args, ctx).map(|_| ())
+    })();
+    if let Err(e) = outcome {
+        ctx.warning(&format!("The machine is ready, but GpuVM's agent isn't installed yet: {e}"));
+    }
+}
+
 pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Path", "Name", "Profile", "Override", "Credential", "Start", "Use", "AgentUser", "Confirm", "WhatIf"])?;
-    // An agent machine is set up by the module's agent steps; a dry run is answered there too.
-    if flag(args, "WhatIf") || args.get("Use").is_some_and(js::truthy) {
+    let agent_user = agent_use_args(args)?;
+    // Seam with Install-GpuVMAgent: a machine started for the agent gets it installed while it runs, which is still the
+    // module's. Without -Start the machine stays off and the agent waits for its next start (Set-GpuVMUse), here.
+    if agent_user.is_some() && flag(args, "Start") {
         return Err(PASS.into());
     }
     let path = str_arg(args, "Path")?;
@@ -577,6 +618,9 @@ pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("There's no room to import: the disk takes {} GB and {free} GB are free.", gb(disk_bytes).ceil()));
     }
     super::hostcheck::assert_passes(profile_name, Some(&check_over))?;
+    if flag(args, "WhatIf") {
+        return Ok(Vec::new());
+    }
     acl::init_root(&root)?;
     let vm_dir = root.join(&vm_name);
     if vm_dir.exists() {
@@ -607,6 +651,9 @@ pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             ctx.warning(&format!("The machine was imported but couldn't turn on: {e}"));
         }
     }
+    if let Some(user) = agent_user {
+        initialize_agent_use(&root, &vm_name, user, ctx);
+    }
     let mut list_args = Map::new();
     list_args.insert("Name".into(), json!(vm_name));
     super::lifecycle::list(&list_args, ctx)
@@ -635,6 +682,17 @@ mod tests {
         let bad = manifest("").replace("\"user\":\"gpuvm\"", "\"user\":\"a\\\\b\"").replace("\"edition\":\"Windows 10 Pro\"", "\"edition\":\"<script>\"");
         let m = read_manifest(&bad).unwrap();
         assert!(m.user.is_none() && m.edition.is_none());
+    }
+
+    #[test]
+    fn the_agent_use_is_read_as_the_module_binds_it() {
+        let a = |v: Value| agent_use_args(v.as_object().unwrap());
+        assert_eq!(a(json!({})).unwrap(), None);
+        assert_eq!(a(json!({ "AgentUser": "own" })).unwrap(), None);
+        assert_eq!(a(json!({ "Use": "Agent" })).unwrap(), Some("agent"));
+        assert_eq!(a(json!({ "Use": "agent", "AgentUser": "OWN" })).unwrap(), Some("own"));
+        assert!(a(json!({ "Use": "none" })).unwrap_err().contains("does not belong to the set \"agent\""));
+        assert!(a(json!({ "Use": "agent", "AgentUser": "x" })).unwrap_err().contains("\"agent,own\""));
     }
 
     #[test]
