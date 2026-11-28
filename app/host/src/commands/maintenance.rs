@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::create::{driver_files, FileSet};
+use super::driver::{self, FileSet};
 use super::inside::{self, load_state, load_vm, name_arg, ps_string};
 use super::power::{self, power_state};
 use super::transfer::{install_agent, machine_from_disk, now, TOOL_VERSION};
 use super::{lifecycle, machines, settings};
 use crate::core::{guest, json as js, paths, profile, secure, state, sys, time};
 use crate::hcs::{disk, machine};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 const CLEANUP_APPLY: &str = include_str!("../../../../guest/run/cleanup-apply.ps1");
 const LEVELS: [&str; 4] = ["none", "privacy", "apps", "minimal"];
@@ -29,7 +29,7 @@ fn listed(name: &str, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 }
 
 // Assert-NoReparsePoint: nothing on a machine's disk is followed out of it through a link.
-fn no_link(root: &Path, path: &Path) -> Result<(), String> {
+pub(super) fn no_link(root: &Path, path: &Path) -> Result<(), String> {
     let rest = path.strip_prefix(root).map_err(|_| format!("The path {} is outside the VM's disk; nothing is written there.", path.display()))?;
     let mut current = root.to_path_buf();
     for part in rest.components() {
@@ -73,7 +73,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 
 // Copy-GpuDriverToWindows: DriverStore folders go to HostDriverStore (where GPU-P looks for them), staged first so a
 // copy that fails halfway leaves the driver the machine had.
-fn copy_driver(set: &FileSet, win: &Path) -> Result<(usize, usize), String> {
+pub(super) fn copy_driver(set: &FileSet, win: &Path) -> Result<(usize, usize), String> {
     let host_store = win.join(r"Windows\System32\HostDriverStore\FileRepository");
     let staging = win.join(r"Windows\System32\HostDriverStore\FileRepository.gpuvm-new");
     let loose: Vec<(PathBuf, PathBuf)> = set.files.iter().filter(|f| Path::new(f).is_file() && f.len() > 3).map(|f| (PathBuf::from(f), win.join(&f[3..]))).collect();
@@ -150,11 +150,6 @@ pub fn sync_driver(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let m = load_vm(&root, name)?;
     let matching = ps_string(&saved["config"]["gpu"]["match"]);
     let gpu = sys::host_gpu(&matching);
-    // Seam with New-GpuVM: without a valid remembered list, the driver's files are read from WMI by the module.
-    let set = match &gpu {
-        Some(g) => Some(driver_files(&g.pnp_id, &g.driver_version).ok_or(PASS)?),
-        None => None,
-    };
     let restart = power_state(&m) == "Running" && flag(args, "ShutdownIfRunning");
     if restart {
         ctx.progress("Shutting down");
@@ -164,9 +159,10 @@ pub fn sync_driver(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         if power_state(&m) != "Off" {
             return Err(format!("Turn off the VM '{name}' before syncing the driver."));
         }
-        let (Some(g), Some(set)) = (&gpu, &set) else { return Err(format!("The GPU '{matching}' wasn't found on the host.")) };
+        let Some(g) = &gpu else { return Err(format!("The GPU '{matching}' wasn't found on the host.")) };
         ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
-        let (folders, files) = with_windows(&m.disk(), false, |win| copy_driver(set, win))?;
+        let set = driver::file_set(&g.pnp_id, &g.driver_version)?;
+        let (folders, files) = with_windows(&m.disk(), false, |win| copy_driver(&set, win))?;
         ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
         saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
         state::save(&root, name, &saved)

@@ -12,7 +12,7 @@ use super::templates::{self, bundled_stamp, file_hash, stale, WINGET_KEY};
 use super::transfer::{chain_bytes, now, remove_agent_secret};
 use crate::core::{acl, gb, json as js, paths, round, state, time, volume};
 use crate::hcs::{disk, machine};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 fn flag(args: &Args, key: &str) -> bool {
     args.get(key).is_some_and(js::truthy)
@@ -192,29 +192,242 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         }
     };
     let bundled = bundled_stamp();
-    let mut said: Vec<(bool, String)> = Vec::new();
+    let mut out = Vec::new();
     for n in names {
         let t = match templates::read(&root, &n) {
             Ok(t) => t,
             Err(e) if name.is_some() => return Err(e),
             Err(e) => {
-                said.push((true, e));
+                ctx.warning(&e);
                 continue;
             }
         };
         match decide(&n, &t.meta, &t.dir, &bundled, name.is_some(), force) {
             Step::Skip => {}
             Step::Fail(e) => return Err(e),
-            Step::Say(text) => said.push((false, text)),
-            Step::Warn(text) => said.push((true, text)),
-            // This one gets a new layer: the whole request runs in the module, which says all of the above itself.
-            Step::Layer => return Err(PASS.into()),
+            Step::Say(text) => ctx.progress(&text),
+            Step::Warn(text) => ctx.warning(&text),
+            Step::Layer => {
+                if flag(args, "WhatIf") {
+                    continue;
+                }
+                out.push(add_layer(&root, &t, &bundled, ctx)?);
+            }
         }
     }
-    for (warning, text) in said {
-        if warning { ctx.warning(&text) } else { ctx.progress(&text) }
+    Ok(out)
+}
+
+const LAYER_IDENTITY: &str = include_str!("../../../../guest/run/layer-identity.ps1");
+
+// Stop-GuestCleanly: true when Windows shut down by itself; turned off (and false) when it didn't in time.
+fn stop_cleanly(root: &Path, name: &str, ctx: &mut Ctx) -> Result<bool, String> {
+    let off = |secs: u64| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        while std::time::Instant::now() < deadline && machine::load(root, name).map(|m| power_state(&m) != "Off").unwrap_or(false) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        machine::load(root, name).map(|m| power_state(&m) == "Off").unwrap_or(true)
+    };
+    if off(0) {
+        return Ok(true);
     }
-    Ok(Vec::new())
+    if let Err(e) = crate::core::broker::agent(name, "sys.power", json!({ "action": "shutdown" }), 15) {
+        crate::core::power::log(&format!("{name}'s agent didn't take the shutdown ({e})"));
+    }
+    if off(120) {
+        return Ok(true);
+    }
+    ctx.warning(&format!("Windows in '{name}' didn't shut down in 120 s; it is turned off."));
+    let mut m = machine::load(root, name)?;
+    machine::power_off(&mut m)?;
+    if !off(30) {
+        return Err(format!("'{name}' couldn't be turned off (it is {}).", power_state(&machine::load(root, name)?)));
+    }
+    Ok(false)
+}
+
+// Clear-GuestIdentityForLayer: the copy's own identity removed inside it, and its components' hashes.
+fn clear_identity(name: &str, keys: &[String], ctx: &mut Ctx) -> Result<Map<String, Value>, String> {
+    ctx.progress("Removing the temporary copy's own identity");
+    let out = crate::core::guest::run(name, LAYER_IDENTITY, &[json!(keys)], 180)
+        .map_err(|e| if e.contains("didn't finish") { "The temporary copy didn't answer in 3 minutes.".to_string() } else { e })?;
+    let result = out.last().cloned().unwrap_or(Value::Null);
+    let mut components = Map::new();
+    for key in keys {
+        let hash = super::inside::ps_string(&result[key.as_str()]);
+        let ok = hash.len() == 64 && hash.chars().all(|c| c.is_ascii_digit() || ('A'..='F').contains(&c));
+        components.insert(key.clone(), if ok { json!(hash) } else { Value::Null });
+    }
+    Ok(components)
+}
+
+// Add-TemplateLayer: a temporary copy gets the install every copy would otherwise get, is shut down cleanly and its
+// disk becomes the template's newest, read-only layer, without the agent's secret or Sunshine's identity.
+fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>, ctx: &mut Ctx) -> Result<Value, String> {
+    let n = t.name.as_str();
+    let watch = std::time::Instant::now();
+    let copy: String = format!("{n}-update").chars().take(40).collect();
+    let run = crate::win::random_hex();
+    let marker = t.dir.join("updating.json");
+    let failed_path = t.dir.join("update-failed.json");
+    let index = t.layers.len();
+    let layer_name = format!("{n}.{index}.vhdx");
+    let layer = t.dir.join(&layer_name);
+    // Windows' disk engine only opens a disk whose name ends in .vhdx.
+    let building = t.dir.join(format!("{n}.{index}.building.vhdx"));
+    let meta_path = t.dir.join("template.json");
+    let mark = json!({ "pid": std::process::id(), "startedAt": time::utc_iso(std::time::SystemTime::now()), "copy": copy, "run": run });
+    // Only one update per template: the marker is created, never overwritten (a second run stops here).
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&marker) {
+        Ok(mut f) => {
+            use std::io::Write;
+            f.write_all(serde_json::to_string_pretty(&mark).unwrap_or_default().as_bytes()).map_err(|e| e.to_string())?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if templates::updating(&t.dir) {
+                return Err(format!("The template '{n}' is already being updated."));
+            }
+            state::write(&marker, &mark)?;
+        }
+        Err(e) => return Err(format!("{}: {e}", marker.display())),
+    }
+    let agent = t.meta["use"].as_str() == Some("agent");
+    let streams = t.meta["streaming"].is_object() && t.meta["streaming"]["provider"].as_str() == Some("sunshine");
+    let mut created = false;
+    let made = (|| -> Result<Value, String> {
+        if layer.exists() {
+            if !templates::children_of(root, std::slice::from_ref(&layer)).is_empty() {
+                return Err(format!("The template '{n}' has a disk {layer_name} that it doesn't list and a machine uses; GpuVM leaves it alone."));
+            }
+            set_read_only(&layer, false);
+            std::fs::remove_file(&layer).map_err(|e| format!("{}: {e}", layer.display()))?;
+        }
+        if !js::truthy(&t.meta["guest"]) {
+            return Err(format!("GpuVM doesn't know the Windows account of the template '{n}', so it can't update it."));
+        }
+        if machine::load(root, &copy).is_ok() {
+            let old = state::load(root, &copy).ok();
+            let mine = old.as_ref().is_some_and(|o| o["templateUpdate"].is_object() && super::inside::ps_string(&o["templateUpdate"]["template"]) == n);
+            if !mine {
+                return Err(format!("A machine called '{copy}' exists and isn't an update of '{n}'; rename it so the template can be updated."));
+            }
+            super::lifecycle::remove_machine(root, &copy, true, ctx)?;
+        }
+        if building.exists() {
+            std::fs::remove_file(&building).map_err(|e| format!("{}: {e}", building.display()))?;
+        }
+        ctx.progress(&format!("Updating the template '{n}' with this GpuVM's Sunshine{} (a temporary copy, a few minutes)", if agent { " and agent" } else { "" }));
+        let mut a = Map::new();
+        a.insert("Name".into(), json!(copy));
+        a.insert("Template".into(), json!(n));
+        super::create::create(&a, ctx)?;
+        created = true;
+        let mut s = state::load(root, &copy)?;
+        s["templateUpdate"] = json!({ "template": n, "run": run });
+        state::save(root, &copy, &s)?;
+        let m = machine::load(root, &copy)?;
+        power::transition(&m, true, ctx, |ctx| power::start_machine(root, &copy, ctx))?;
+        let installed = if agent {
+            let sign_in = if t.meta["agentSignInAs"].as_str() == Some("own") { "own" } else { "agent" };
+            let installed = super::agent_setup::install(root, &copy, sign_in, ctx)?;
+            if installed["streaming"] == json!("failed") {
+                return Err("Sunshine's setup in the temporary copy didn't finish; the template stays as it was.".into());
+            }
+            if streams && installed["streaming"] != json!("ready") {
+                super::guestops::install_sunshine_capture(root, &copy, ctx)?;
+            }
+            installed
+        } else {
+            let w = std::time::Instant::now();
+            super::inside::wait_ready(root, &copy, ctx, 1800, "Waiting for Windows")?;
+            super::guestops::install_sunshine_capture(root, &copy, ctx)?;
+            super::guestops::capture_mode(&copy, false, ctx)?;
+            json!({ "restarted": false, "ms": { "total": w.elapsed().as_millis() as u64 } })
+        };
+        if streams {
+            super::guestops::install_gamepad(&copy, ctx)?;
+        }
+        // Right after the install Windows shuts down but the machine never turns off; after one more boot it shuts down cleanly.
+        if !js::truthy(&installed["restarted"]) {
+            super::agent_setup::restart_cold(root, &copy, ctx)?;
+        }
+        super::inside::wait_ready(root, &copy, ctx, 1800, "Waiting for Windows")?;
+        // Read and cleaned inside the copy, not by mounting its disk on this PC.
+        let keys = component_keys(&t.meta, bundled);
+        let components = clear_identity(&copy, &keys, ctx)?;
+        for key in &keys {
+            let have = components.get(key).map(super::inside::ps_string).unwrap_or_default();
+            if !have.eq_ignore_ascii_case(&super::inside::ps_string(&bundled[key.as_str()])) {
+                let leaf = key.rsplit('\\').next().unwrap_or(key);
+                return Err(format!("The temporary copy doesn't have this GpuVM's {leaf}; the template stays as it was."));
+            }
+        }
+        ctx.progress("Shutting the temporary copy down");
+        if !stop_cleanly(root, &copy, ctx)? {
+            return Err(format!("Windows in the temporary copy '{copy}' didn't shut down cleanly; the template stays as it was."));
+        }
+        // The agent ran this cleanup, so its secret and machine id go with the copy off, by the service's own writer.
+        machine::clear_agent(&machine::load(root, &copy)?)?;
+        let mut timing = Map::new();
+        timing.insert("install".into(), installed["ms"]["total"].clone());
+        timing.insert("ready".into(), json!(watch.elapsed().as_millis() as u64));
+        let disk_path = machine::load(root, &copy)?.disk();
+        let parent = disk::parent_of(&disk_path).ok().flatten();
+        let newest = t.layers.last().cloned().unwrap_or_default();
+        if !parent.is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&newest.to_string_lossy())) {
+            return Err("The temporary copy's disk isn't on the template's newest layer; the template stays as it was.".into());
+        }
+        std::fs::rename(&disk_path, &building).map_err(|e| format!("{}: {e}", building.display()))?;
+        super::lifecycle::remove_machine(root, &copy, true, ctx)?;
+        created = false;
+        // The template folder's permissions (Administrators and SYSTEM), not the copy's (it carried the machine's own access).
+        if !std::process::Command::new("icacls.exe").arg(&building).args(["/reset", "/Q"]).output().is_ok_and(|o| o.status.success()) {
+            return Err(format!("Couldn't set the permissions of {}.", building.display()));
+        }
+        std::fs::rename(&building, &layer).map_err(|e| format!("{}: {e}", layer.display()))?;
+        set_read_only(&layer, true);
+        let mut data = js::read(&meta_path)?;
+        let mut layers: Vec<Value> = t.layers.iter().map(|p| json!(p.file_name().unwrap_or_default().to_string_lossy())).collect();
+        layers.push(json!(layer_name));
+        data["layers"] = json!(layers);
+        data["components"] = Value::Object(components);
+        if streams {
+            data["gamepad"] = json!("vigembus");
+        }
+        data["updatedAt"] = json!(now());
+        state::write(&meta_path, &data)?;
+        let _ = std::fs::remove_file(&failed_path);
+        timing.insert("total".into(), json!(watch.elapsed().as_millis() as u64));
+        let mb = std::fs::metadata(&layer).map(|m| m.len()).unwrap_or(0) as f64 / (1u64 << 20) as f64;
+        ctx.progress(&format!("Template '{n}' is up to date (layer {index}, {} MB)", round(mb, 0)));
+        Ok(json!({ "name": n, "layer": layer_name, "layers": index + 1, "ms": timing }))
+    })();
+    if let Err(message) = &made {
+        // Written but not recorded (template.json is swapped in whole, so it either lists it or not): not the template's.
+        let listed = js::read(&meta_path).ok().and_then(|d| d["layers"].as_array().cloned()).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(layer_name.as_str())));
+        if layer.exists() && !listed {
+            set_read_only(&layer, false);
+            let _ = std::fs::remove_file(&layer);
+        }
+        let _ = state::write(&failed_path, &json!({ "at": time::utc_iso(std::time::SystemTime::now()), "message": message }));
+    }
+    // Only the copy this run made (by its mark): never another machine with the same name.
+    if created && machine::load(root, &copy).is_ok() {
+        let mine = state::load(root, &copy).is_ok_and(|s| super::inside::ps_string(&s["templateUpdate"]["run"]) == run);
+        if mine {
+            if let Err(e) = super::lifecycle::remove_machine(root, &copy, true, ctx) {
+                ctx.warning(&format!("The temporary copy '{copy}' couldn't be deleted: {e}"));
+            }
+        }
+    }
+    if building.exists() {
+        if let Err(e) = std::fs::remove_file(&building) {
+            ctx.warning(&format!("{} couldn't be deleted: {e}", building.display()));
+        }
+    }
+    let _ = std::fs::remove_file(&marker);
+    made
 }
 
 #[derive(Debug, PartialEq)]

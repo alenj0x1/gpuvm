@@ -1,67 +1,28 @@
 // Creating a machine from a Windows ISO: the edition picked from the image, Windows applied once per image into a
 // prepared base (DISM and bcdboot at idle priority), copied and grown for the machine, the unattended install, GpuVM's
-// guest scripts, the streaming components and the GPU driver written into it offline, then its agent. Copies of a
-// template, agent machines and disposable ones are made by the module.
+// guest scripts, the streaming components and the GPU driver written into it offline, then its agent. Or a copy of a
+// template: a differencing disk on its newest layer with its own streaming identity and agent. Either can be a
+// disposable machine or an agent machine.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
+use super::driver::{self, FileSet};
+use super::maintenance::{copy_driver, no_link};
 use super::power::{self, power_state};
 use super::transfer::{install_agent, machine_from_disk, now};
-use crate::core::volume::{self, FolderMount, IsoAttach, Part};
+use crate::core::volume::{self, FolderMount, Part};
 use crate::core::{acl, dism, download, gb, json as js, lowprio, paths, profile, secure, state, sys};
 use crate::hcs::{disk, machine};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 const BASE_FORMAT: u32 = 1;
 const BASE_DISK_GB: u64 = 32;
 
 fn flag(args: &Args, key: &str) -> bool {
     args.get(key).is_some_and(js::truthy)
-}
-
-pub(super) struct FileSet {
-    pub(super) folders: Vec<String>,
-    pub(super) files: Vec<String>,
-}
-
-// Read-GpuDriverFileSetCache: what is copied from this PC into the machine, only while it is still under the driver's
-// folders. Without a valid list the module reads it from WMI.
-pub(super) fn driver_files(pnp: &str, version: &str) -> Option<FileSet> {
-    let entry = js::read(&paths::data_root().join("gpu-driver-files.json")).ok()?;
-    if !entry["pnpDeviceId"].as_str().is_some_and(|p| p.eq_ignore_ascii_case(pnp)) || !entry["driverVersion"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(version)) {
-        return None;
-    }
-    let windir = std::env::var("windir").ok()?;
-    let windows = format!("{}\\", paths::full(&windir).trim_end_matches('\\'));
-    let store = format!("{windows}System32\\DriverStore\\FileRepository\\").to_lowercase();
-    let inf = format!("{windows}INF\\").to_lowercase();
-    let list = |v: &Value| -> Vec<String> {
-        match v {
-            Value::Array(a) => a.iter().map(|x| x.as_str().unwrap_or_default().to_string()).collect(),
-            Value::String(s) => vec![s.clone()],
-            _ => Vec::new(),
-        }
-    };
-    let (folders, files) = (list(&entry["driverStoreFolders"]), list(&entry["files"]));
-    if folders.is_empty() {
-        return None;
-    }
-    let plain = |f: &str| !f.is_empty() && paths::full(f).eq_ignore_ascii_case(f);
-    for f in &folders {
-        if !plain(f) || !f.to_lowercase().starts_with(&store) || !Path::new(f).is_dir() {
-            return None;
-        }
-    }
-    for f in &files {
-        let l = f.to_lowercase();
-        if !plain(f) || !l.starts_with(&windows.to_lowercase()) || l.starts_with(&inf) || !Path::new(f).is_file() {
-            return None;
-        }
-    }
-    Some(FileSet { folders, files })
 }
 
 fn escape(v: &str) -> String {
@@ -241,7 +202,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let target = to.join(entry.file_name());
-        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+        // GpuVM's own files (this PC's side): a folder that is a link is copied as the folder it points to, like Copy-Item did.
+        if std::fs::metadata(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?.is_dir() {
             copy_tree(&entry.path(), &target)?;
         } else {
             std::fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
@@ -252,36 +214,6 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 
 fn write_json(path: &Path, data: &Value) -> Result<(), String> {
     state::write(path, data)
-}
-
-// Copy-GpuDriverToWindows: DriverStore folders go to HostDriverStore (where GPU-P looks for them), staged first.
-fn copy_driver(set: &FileSet, root: &Path) -> Result<(usize, usize), String> {
-    let host_store = root.join(r"Windows\System32\HostDriverStore\FileRepository");
-    let staging = root.join(r"Windows\System32\HostDriverStore\FileRepository.gpuvm-new");
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(|e| e.to_string())?;
-    }
-    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    for folder in &set.folders {
-        let src = Path::new(folder);
-        if src.exists() {
-            copy_tree(src, &staging.join(src.file_name().unwrap_or_default()))?;
-        }
-    }
-    if host_store.exists() {
-        std::fs::remove_dir_all(&host_store).map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&staging, &host_store).map_err(|e| e.to_string())?;
-    let mut copied = 0;
-    for file in set.files.iter().filter(|f| Path::new(f).is_file()) {
-        let target = root.join(&file[3..]);
-        if let Some(dir) = target.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::copy(file, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        copied += 1;
-    }
-    Ok((set.folders.len(), copied))
 }
 
 // Initialize-NewGuestWindows.
@@ -434,7 +366,7 @@ fn machine_disk(path: &Path, size_gb: u64, base: &Path, prepare: &mut dyn FnMut(
 }
 
 // .NET's {0:N0}: rounded, with thousands separators.
-fn grouped(x: f64) -> String {
+pub(super) fn grouped(x: f64) -> String {
     let digits = format!("{}", x.round() as i64);
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -472,7 +404,8 @@ fn start_new(root: &Path, name: &str, ctx: &mut Ctx) -> Value {
         if power_state(&m) == "Off" {
             power::assert_free_memory(gb(m.memory_mb << 20), 0.0)?;
         }
-        power::transition(&m, true, ctx, |ctx| power::start_machine(root, name, ctx))
+        power::transition(&m, true, ctx, |ctx| power::start_machine(root, name, ctx))?;
+        power::mark_disposable_started(root, name)
     })();
     match started {
         Ok(()) => json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }),
@@ -491,51 +424,305 @@ fn start_new(root: &Path, name: &str, ctx: &mut Ctx) -> Value {
     }
 }
 
-pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "IsoPath", "Profile", "Override", "Edition", "Credential", "Template", "Start", "Disposable", "Use", "AgentUser", "ForAgent", "Confirm", "WhatIf"])?;
-    for key in ["Template", "Disposable", "Use", "ForAgent", "WhatIf"] {
-        if args.get(key).is_some_and(js::truthy) {
-            return Err(PASS.into());
+fn in_set(param: &str, value: &str, set: &[&str]) -> Result<String, String> {
+    match set.iter().find(|s| s.eq_ignore_ascii_case(value)) {
+        Some(s) => Ok(s.to_string()),
+        None => Err(format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not belong to the set \"{}\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again.", set.join(","))),
+    }
+}
+
+// Add-DefaultMemory: the override with this memory unless it names one.
+fn default_memory(over: Option<&Value>, gb: u64) -> Value {
+    let mut copy = over.filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+    let mut vm = copy["vm"].as_object().cloned().unwrap_or_default();
+    vm.entry("memoryGB").or_insert(json!(gb));
+    copy["vm"] = Value::Object(vm);
+    copy
+}
+
+// Get-TemplateMachineOverride: the template's memory and processors unless the override names them.
+fn template_machine_override(meta: &Value, over: Option<&Value>) -> Value {
+    let mut copy = over.filter(|o| o.is_object()).cloned().unwrap_or_else(|| json!({}));
+    let mut vm = copy["vm"].as_object().cloned().unwrap_or_default();
+    let source = &meta["config"]["vm"];
+    if source.is_object() {
+        if !vm.contains_key("memoryGB") && js::truthy(&source["memoryGB"]) {
+            vm.insert("memoryGB".into(), json!(source["memoryGB"].as_f64().unwrap_or(0.0).round() as i64));
+        }
+        let count = &source["cpu"]["count"];
+        if js::truthy(count) {
+            let mut cpu = vm.get("cpu").and_then(Value::as_object).cloned().unwrap_or_default();
+            cpu.entry("count").or_insert(json!(count.as_f64().unwrap_or(0.0).round() as i64));
+            vm.insert("cpu".into(), Value::Object(cpu));
         }
     }
-    let name = args.get("Name").and_then(Value::as_str).unwrap_or_default();
-    if !name.is_empty() && !paths::valid_name(name) {
-        return Err(pattern_error("Name", name, r"^[\w-]{1,40}$"));
+    copy["vm"] = Value::Object(vm);
+    copy
+}
+
+// New-TemplateCloneConfig: Windows, its apps and password from the template; a differencing disk of its exact size.
+fn clone_config(mut config: Value, meta: &Value) -> Value {
+    config["guest"] = meta["config"]["guest"].clone();
+    config["vm"]["disk"]["sizeGB"] = json!(meta["sizeGB"].as_f64().unwrap_or(0.0).round() as i64);
+    config["vm"]["disk"]["type"] = json!("Differencing");
+    if let Some(o) = config.as_object_mut() {
+        o.shift_remove("iso");
+    }
+    config
+}
+
+// Reset-ClonedGuestIdentity: Sunshine makes a new identity and certificate when they are missing; never the
+// template's agent secret, each copy gets its own.
+fn reset_cloned_identity(volume: &Path) -> Result<(), String> {
+    let config = volume.join(r"Program Files\Sunshine\config");
+    let state_path = config.join("sunshine_state.json");
+    let pems = [config.join(r"credentials\cacert.pem"), config.join(r"credentials\cakey.pem")];
+    for p in std::iter::once(&state_path).chain(pems.iter()) {
+        no_link(volume, p)?;
+    }
+    if state_path.exists() {
+        let mut s = js::read(&state_path)?;
+        if let Some(o) = s.as_object_mut() {
+            o.shift_remove("root");
+        }
+        std::fs::write(&state_path, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?.replace('\n', "\r\n")).map_err(|e| format!("{}: {e}", state_path.display()))?;
+    }
+    for p in &pems {
+        if p.exists() {
+            std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    super::transfer::remove_agent_secret(volume)
+}
+
+const DISPOSABLE_RESERVE_GB: f64 = 20.0;
+const AGENT_MEMORY_GB: u64 = 4;
+
+#[allow(clippy::too_many_arguments)]
+fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, over: Option<&Value>, start: bool, disposable: bool, profile_given: bool, for_agent: bool, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    let base = super::templates::read(root, template)?;
+    let meta = &base.meta;
+    let over = if profile_given { over.cloned() } else { Some(template_machine_override(meta, over)) };
+    let size = meta["sizeGB"].as_f64().unwrap_or(0.0).round() as i64;
+    let disk_over = json!({ "vm": { "disk": { "type": "Dynamic", "sizeGB": size } } });
+    let check_over = match &over {
+        Some(o) => js::merge(o, &disk_over),
+        None => disk_over,
+    };
+    let mut failed = super::hostcheck::failures(profile_name, Some(&check_over));
+    if disposable {
+        let budget = super::machines::fresh_budget(root, root, None);
+        let available = budget["availableGB"].as_f64().unwrap_or(0.0);
+        if available < DISPOSABLE_RESERVE_GB {
+            failed.push(format!("Disk: A disposable machine needs {} GB free on {} besides what is reserved for the other machines; there are {} GB.", DISPOSABLE_RESERVE_GB, budget["drive"].as_str().unwrap_or_default(), available));
+        }
+    }
+    if !failed.is_empty() {
+        return Err(format!("This PC doesn't pass the check: {}", failed.join("; ")));
+    }
+    let mut config = clone_config(profile::resolve(profile_name, over.as_ref())?, meta);
+    let agent_copy = meta["use"].as_str() == Some("agent");
+    if for_agent && !agent_copy {
+        return Err(format!("An agent session can only copy a template made for agents, and '{template}' isn't one (its source wasn't an agent machine)."));
+    }
+    if agent_copy {
+        if config["vm"]["network"]["isolation"] == json!(false) {
+            config["vm"]["network"]["isolation"] = json!(true);
+        }
+        if config["streaming"].is_object() {
+            config["streaming"]["disableHyperVVideo"] = json!(false);
+        }
+    }
+
+    // The HCS backend's Clone.
+    if root.join(name).exists() {
+        return Err(format!("The folder {} already exists from an earlier attempt. Choose another name or delete it.", root.join(name).display()));
+    }
+    acl::init_root(root)?;
+    ctx.progress(&format!("Creating the disk on top of the template '{template}'"));
+    let layer = base.layers.last().cloned().ok_or("The template has no disk.")?;
+    let dir = machine_from_disk(root, name, &config, machine::DiskSource::Template(&layer))?;
+    let agent = (|| {
+        {
+            let attached = disk::attach(&dir.join("disk.vhdx"), false)?;
+            let vol = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", dir.join("disk.vhdx").display()))?;
+            ctx.progress("Giving the copy its own streaming identity");
+            reset_cloned_identity(Path::new(&vol))?;
+        }
+        install_agent(root, name, ctx)
+    })();
+    let agent = match agent {
+        Ok(a) => a,
+        Err(e) => {
+            ctx.progress("Creation failed; cleaning up what was already made");
+            if let Ok(m) = machine::load(root, name) {
+                let _ = machine::delete(&m);
+            }
+            return Err(e);
+        }
+    };
+    let mut saved = json!({
+        "name": name,
+        "backend": "hcs",
+        "profile": config["name"],
+        "config": config,
+        "vmDir": dir,
+        "vhdPath": dir.join("disk.vhdx"),
+        "gpu": meta["gpu"],
+        "template": template,
+        "agentChannel": agent,
+        "createdAt": now(),
+        "toolVersion": super::transfer::TOOL_VERSION,
+        "edition": meta["edition"],
+        "streaming": meta["streaming"],
+        "guest": meta["guest"],
+        "pendingRename": true,
+    });
+    if js::truthy(&meta["gamepad"]) {
+        saved["gamepad"] = json!(super::inside::ps_string(&meta["gamepad"]));
+    }
+    let list = |v: &Value| match v {
+        Value::Array(a) => json!(a),
+        Value::Null => json!([]),
+        one => json!([one]),
+    };
+    saved["pendingApps"] = list(&meta["pendingApps"]);
+    saved["installedApps"] = list(&meta["installedApps"]);
+    if disposable {
+        saved["disposable"] = json!({ "createdAt": now(), "startedAt": null });
+    }
+    if agent_copy {
+        saved["use"] = json!("agent");
+        let sign_in = if meta["agentSignInAs"].as_str() == Some("own") { "own" } else { "agent" };
+        saved["agent"] = json!({ "pending": true, "signInAs": sign_in });
+        if js::truthy(&meta["updatedAt"]) && js::truthy(&meta["components"]) && !super::templates::stale(meta, &super::templates::bundled_stamp()) {
+            saved["streamingFromTemplate"] = json!(true);
+        }
+    }
+    state::save(root, name, &saved)?;
+    ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
+    let started = start.then(|| start_new(root, name, ctx));
+    with_start(root, name, started, ctx)
+}
+
+// Add-StartResult on Get-GpuVM's answer: the machine's id, and how starting it went.
+fn with_start(root: &Path, name: &str, start: Option<Value>, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    let mut list = Map::new();
+    list.insert("Name".into(), json!(name));
+    let mut info = super::lifecycle::list(&list, ctx)?;
+    if let Some(Value::Object(o)) = info.first_mut() {
+        if !o.contains_key("vmId") {
+            if let Some(id) = machine::load(root, name).ok().and_then(|m| m.vm_id) {
+                o.insert("vmId".into(), json!(id.to_lowercase()));
+            }
+        }
+        if let Some(Value::Object(s)) = start {
+            for k in ["started", "startError", "neededGB", "freeGB"] {
+                o.insert(k.into(), s[k].clone());
+            }
+        }
+    }
+    Ok(info)
+}
+
+// Initialize-GpuVMAgentUse: the machine becomes an agent machine, with the agent installed now if it runs.
+fn init_agent_use(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<(), String> {
+    let mut saved = state::load(root, name)?;
+    saved["agent"] = json!({ "pending": true, "signInAs": user });
+    saved["use"] = json!("agent");
+    state::save(root, name, &saved)?;
+    let done = (|| {
+        if power_state(&machine::load(root, name)?) == "Running" && js::truthy(&saved["guest"]) {
+            super::inside::wait_ready(root, name, ctx, 1800, "Waiting for Windows")?;
+        }
+        let mut a = Map::new();
+        a.insert("Name".into(), json!(name));
+        a.insert("Use".into(), json!("agent"));
+        super::inside::set_use(&a, ctx)
+    })();
+    if let Err(e) = done {
+        ctx.warning(&format!("The machine is ready, but GpuVM's agent isn't installed yet: {e}"));
+    }
+    Ok(())
+}
+
+pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "IsoPath", "Profile", "Override", "Edition", "Credential", "Template", "Start", "Disposable", "Use", "AgentUser", "ForAgent", "Confirm", "WhatIf"])?;
+    let whatif = flag(args, "WhatIf");
+    let mut name = args.get("Name").and_then(Value::as_str).unwrap_or_default().to_string();
+    if !name.is_empty() && !paths::valid_name(&name) {
+        return Err(pattern_error("Name", &name, r"^[\w-]{1,40}$"));
+    }
+    let template = args.get("Template").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    if let Some(t) = &template {
+        if !paths::valid_name(t) {
+            return Err(pattern_error("Template", t, r"^[\w-]{1,40}$"));
+        }
+    }
+    let use_ = match args.get("Use").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(u) => Some(in_set("Use", u, &["agent"])?),
+        None => None,
+    };
+    let agent_user = match args.get("AgentUser").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        Some(u) => in_set("AgentUser", u, &["agent", "own"])?,
+        None => "agent".to_string(),
+    };
+    let for_agent = flag(args, "ForAgent");
+    let disposable = flag(args, "Disposable");
+    let mut start = flag(args, "Start");
+    if for_agent && template.is_none() {
+        return Err("An agent session only makes copies of a template made for agents.".into());
+    }
+    let mut over = args.get("Override").filter(|o| o.is_object()).cloned();
+    if use_.is_some() {
+        let with_memory = default_memory(over.as_ref(), AGENT_MEMORY_GB);
+        // Its first-time setup must not turn the Hyper-V display off (the agent needs a display before any viewer).
+        over = Some(js::merge(&with_memory, &json!({ "streaming": { "disableHyperVVideo": false } })));
+    }
+    let root = paths::default_root()?;
+    if disposable {
+        let Some(t) = &template else { return Err("A disposable machine is made from a template (-Template).".into()) };
+        if name.is_empty() {
+            name = super::transfer::free_name(&root, &format!("{}-desechable", t.chars().take(29).collect::<String>()))?;
+        }
+        start = true;
     }
     if name.is_empty() {
         return Err("Choose a name for the machine (-Name).".into());
     }
-    let root = paths::default_root()?;
+    let name = name.as_str();
     if machine::load(&root, name).is_ok() {
         return Err(format!("There's already a VM called '{name}'."));
     }
     let profile_name = args.get("Profile").and_then(Value::as_str).unwrap_or("balanced");
-    let over = args.get("Override").filter(|o| o.is_object());
+    if let Some(t) = &template {
+        if ["IsoPath", "Edition", "Credential"].iter().any(|k| args.get(*k).is_some_and(js::truthy)) {
+            return Err("With -Template, Windows, its edition and its password come from the template; remove -IsoPath, -Edition and -Credential.".into());
+        }
+        if whatif {
+            return Ok(Vec::new());
+        }
+        let made = from_template(&root, name, t, profile_name, over.as_ref(), start, disposable, args.contains_key("Profile"), for_agent, ctx)?;
+        let Some(_) = use_ else { return Ok(made) };
+        init_agent_use(&root, name, &agent_user, ctx)?;
+        let started = made.first().filter(|m| m.get("started").is_some()).map(|m| json!({ "started": m["started"], "startError": m["startError"], "neededGB": m["neededGB"], "freeGB": m["freeGB"] }));
+        return with_start(&root, name, started, ctx);
+    }
+    let over = over.as_ref();
     super::hostcheck::assert_passes(profile_name, over)?;
     let config = profile::resolve(profile_name, over)?;
     let iso = args.get("IsoPath").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| config["iso"].as_str().filter(|s| !s.is_empty()).map(str::to_string));
     let Some(iso) = iso else { return Err("Choose the Windows image (ISO).".into()) };
     let edition = args.get("Edition").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| config["guest"]["edition"].as_str().unwrap_or_default().to_string());
-    // Without a password the module asks for one.
-    let Some(cred) = args.get("Credential").filter(|c| c["user"].is_string() && c["password"].is_string()) else { return Err(PASS.into()) };
+    // The module asked for one in a console; the service has none to ask in.
+    let Some(cred) = args.get("Credential").filter(|c| c["user"].is_string() && c["password"].is_string()) else { return Err("The VM needs a user name.".into()) };
     let gpu_match = config["gpu"]["match"].as_str().unwrap_or_default().to_string();
     let host = sys::host_gpu(&gpu_match);
-    // The driver's file list comes from WMI the first time: that, and an ISO someone has open, stay in the module.
-    let file_set = match &host {
-        Some(g) => match driver_files(&g.pnp_id, &g.driver_version) {
-            Some(s) => Some(s),
-            None => return Err(PASS.into()),
-        },
-        None => None,
-    };
     let iso_full = paths::full(&iso);
     if !Path::new(&iso_full).exists() {
         return Err(format!("Cannot find path '{iso}' because it does not exist."));
     }
-    let attached_iso = match volume::attach_iso(Path::new(&iso_full))? {
-        IsoAttach::Attached(i) => i,
-        IsoAttach::InUse => return Err(PASS.into()),
-    };
+    let attached_iso = volume::attach_iso(Path::new(&iso_full))?;
     let iso_mount = FolderMount::new(&attached_iso.volume)?;
     let image_file = ["install.wim", "install.esd"].iter().map(|f| iso_mount.path.join("sources").join(f)).find(|p| p.is_file());
     let Some(image_file) = image_file else { return Err(format!("The ISO doesn't contain sources\\install.wim or install.esd: {iso_full}")) };
@@ -551,6 +738,9 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let user = cred["user"].as_str().unwrap_or_default();
     let password = cred["password"].as_str().unwrap_or_default();
     let xml = unattend(&computer_name(name), user, password, &language, js::truthy(&config["guest"]["autoLogon"]))?;
+    if whatif {
+        return Ok(Vec::new());
+    }
     let streaming = streaming_payload(&config, ctx)?;
 
     // The HCS backend's New.
@@ -559,8 +749,8 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     acl::init_root(&root)?;
     let Some(gpu) = host else { return Err(format!("The GPU '{gpu_match}' wasn't found on the host.")) };
-    let set = file_set.unwrap();
     ctx.progress(&format!("Reading the files of driver {} for {}", gpu.driver_version, gpu.name));
+    let set = driver::file_set(&gpu.pnp_id, &gpu.driver_version)?;
     let staging = root.join(format!(".staging-{name}.vhdx"));
     let made = (|| {
         let base = base_disk(&root, &image_file, &image, &language, ctx)?;
@@ -610,26 +800,48 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if streaming.is_some() {
         ctx.progress(&format!("To see it with the GPU: ./gpuvm.ps1 connect -Name {name}"));
     }
-    let start = flag(args, "Start").then(|| start_new(&root, name, ctx));
-    let mut list = Map::new();
-    list.insert("Name".into(), json!(name));
-    let mut info = super::lifecycle::list(&list, ctx)?;
-    if let Some(Value::Object(o)) = info.first_mut() {
-        if let Some(id) = machine::load(&root, name).ok().and_then(|m| m.vm_id) {
-            o.insert("vmId".into(), json!(id.to_lowercase()));
-        }
-        if let Some(Value::Object(s)) = start {
-            for k in ["started", "startError", "neededGB", "freeGB"] {
-                o.insert(k.into(), s[k].clone());
-            }
-        }
+    let started = start.then(|| start_new(&root, name, ctx));
+    if use_.is_some() {
+        init_agent_use(&root, name, &agent_user, ctx)?;
     }
-    Ok(info)
+    with_start(&root, name, started, ctx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_keeps_the_templates_memory_and_processors_unless_the_override_names_them() {
+        let meta = json!({ "config": { "vm": { "memoryGB": 6, "cpu": { "count": 4 } }, "guest": { "user": "t" } }, "sizeGB": 64.0 });
+        assert_eq!(template_machine_override(&meta, None), json!({ "vm": { "memoryGB": 6, "cpu": { "count": 4 } } }));
+        let over = json!({ "vm": { "memoryGB": 12 }, "gpu": { "match": "x" } });
+        assert_eq!(template_machine_override(&meta, Some(&over)), json!({ "vm": { "memoryGB": 12, "cpu": { "count": 4 } }, "gpu": { "match": "x" } }));
+        assert_eq!(default_memory(None, 4), json!({ "vm": { "memoryGB": 4 } }));
+        assert_eq!(default_memory(Some(&json!({ "vm": { "memoryGB": 8 } })), 4), json!({ "vm": { "memoryGB": 8 } }));
+        let config = json!({ "iso": "x.iso", "vm": { "disk": { "sizeGB": 128, "type": "Dynamic" } }, "guest": { "user": "p" } });
+        let c = clone_config(config, &meta);
+        assert_eq!(c, json!({ "vm": { "disk": { "sizeGB": 64, "type": "Differencing" } }, "guest": { "user": "t" } }));
+    }
+
+    #[test]
+    fn a_copy_gets_its_own_sunshine_identity_and_no_agent_secret() {
+        let vol = std::env::temp_dir().join(format!("gpuvm-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vol);
+        let config = vol.join(r"Program Files\Sunshine\config");
+        std::fs::create_dir_all(config.join("credentials")).unwrap();
+        std::fs::write(config.join("sunshine_state.json"), r#"{"root":{"uniqueid":"A"},"username":"gpuvm"}"#).unwrap();
+        std::fs::write(config.join(r"credentials\cacert.pem"), "x").unwrap();
+        std::fs::write(config.join(r"credentials\cakey.pem"), "x").unwrap();
+        let agent = vol.join(r"ProgramData\GpuVM\Agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::write(agent.join("secret"), "s").unwrap();
+        reset_cloned_identity(&vol).unwrap();
+        assert_eq!(js::read(&config.join("sunshine_state.json")).unwrap(), json!({ "username": "gpuvm" }));
+        assert!(!config.join(r"credentials\cacert.pem").exists() && !config.join(r"credentials\cakey.pem").exists());
+        assert!(!agent.join("secret").exists());
+        std::fs::remove_dir_all(&vol).unwrap();
+    }
 
     #[test]
     fn computer_names_fit_netbios() {

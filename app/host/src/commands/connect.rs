@@ -463,7 +463,10 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             let host = sys::host_gpu(saved["config"]["gpu"]["match"].as_str().unwrap_or("NVIDIA"));
             if host.is_some_and(|g| g.driver_version != ps_string(&saved["gpu"]["driverVersion"])) {
                 ctx.progress("Updating the GPU driver");
-                super::driver::sync(&root, name, ctx)?;
+                let mut a = Map::new();
+                a.insert("Name".into(), json!(name));
+                a.insert("Confirm".into(), json!(false));
+                super::maintenance::sync_driver(&a, ctx)?;
                 saved = load_state(&root, name)?;
             }
             if let Some(gb) = r.memory_gb {

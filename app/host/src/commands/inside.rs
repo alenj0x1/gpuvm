@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 use super::power::{self, power_state};
 use crate::core::{broker, gb, guest, json as js, paths, state};
 use crate::hcs::machine::{self, Machine};
-use crate::worker::{only, Args, Ctx, PASS};
+use crate::worker::{only, Args, Ctx};
 
 const READY: &str = include_str!("../../../../guest/run/ready.ps1");
 const RUN_AS_USER: &str = include_str!("../../../../guest/run/run-as-user.ps1");

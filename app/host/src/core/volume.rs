@@ -276,62 +276,74 @@ pub fn grow_to_max(number: u32, volume: &str) -> Result<(), String> {
     ioctl::<_, ()>(&h, FSCTL_EXTEND_VOLUME, Some(&sectors), None, "extend the volume")
 }
 
-// An ISO attached read-only (a CD drive without a letter), detached when dropped.
+// An ISO attached read-only (a CD drive without a letter), detached when dropped. One the person already has open
+// (in Explorer) is used where it is and left attached, as Mount-WindowsIso did.
 pub struct Iso {
-    disk: Handle,
+    disk: Option<Handle>,
     pub volume: String,
 }
 
 impl Drop for Iso {
     fn drop(&mut self) {
-        unsafe { windows_sys::Win32::Storage::Vhd::DetachVirtualDisk(self.disk.0, 0, 0) };
+        if let Some(d) = &self.disk {
+            unsafe { windows_sys::Win32::Storage::Vhd::DetachVirtualDisk(d.0, 0, 0) };
+        }
     }
 }
 
-pub enum IsoAttach {
-    Attached(Iso),
-    // Someone (the person, in Explorer) already has it open.
-    InUse,
-}
-
-pub fn attach_iso(path: &Path) -> Result<IsoAttach, String> {
-    use windows_sys::Win32::Storage::Vhd::*;
-    let kind = VIRTUAL_STORAGE_TYPE { DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_ISO, VendorId: GUID::from_u128(0xec984aec_a0f9_47e9_901f_71415a66345b) };
-    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
-    params.Version = OPEN_VIRTUAL_DISK_VERSION_1;
-    let mut h: HANDLE = std::ptr::null_mut();
-    let code = unsafe { OpenVirtualDisk(&kind, wide_path(path).as_ptr(), VIRTUAL_DISK_ACCESS_READ | VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO, OPEN_VIRTUAL_DISK_FLAG_NONE, &params, &mut h) };
-    if code == ERROR_SHARING_VIOLATION {
-        return Ok(IsoAttach::InUse);
-    }
-    if code != 0 {
-        return Err(format!("open {}: {}", path.display(), std::io::Error::from_raw_os_error(code as i32)));
-    }
-    let disk = Handle(h);
-    let mut attach: ATTACH_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
-    attach.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
-    let code = unsafe { AttachVirtualDisk(disk.0, std::ptr::null_mut(), ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, 0, &attach, std::ptr::null()) };
-    // Already attached (opened in Explorer) or refused for another reason: the module's own way handles it.
-    if code != 0 {
-        return Ok(IsoAttach::InUse);
-    }
+fn iso_device(disk: &Handle) -> String {
+    use windows_sys::Win32::Storage::Vhd::GetVirtualDiskPhysicalPath;
     let mut buf = [0u16; 260];
     let mut bytes = (buf.len() * 2) as u32;
     unsafe { GetVirtualDiskPhysicalPath(disk.0, &mut bytes, buf.as_mut_ptr()) };
     let physical = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]).to_uppercase();
-    let device = physical.strip_prefix(r"\\.\").map(|d| format!(r"\DEVICE\{d}")).unwrap_or_default();
-    let mut iso = Iso { disk, volume: String::new() };
+    physical.strip_prefix(r"\\.\").map(|d| format!(r"\DEVICE\{d}")).unwrap_or_default()
+}
+
+fn wait_cd_volume(device: &str) -> Result<String, String> {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Some(v) = cd_volume(&device) {
-            iso.volume = v;
-            return Ok(IsoAttach::Attached(iso));
+        if let Some(v) = cd_volume(device) {
+            return Ok(v);
         }
-        if Instant::now() >= until {
+        if device.is_empty() || Instant::now() >= until {
             return Err("The ISO's volume didn't appear.".into());
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+pub fn attach_iso(path: &Path) -> Result<Iso, String> {
+    use windows_sys::Win32::Storage::Vhd::*;
+    let kind = VIRTUAL_STORAGE_TYPE { DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_ISO, VendorId: GUID::from_u128(0xec984aec_a0f9_47e9_901f_71415a66345b) };
+    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    params.Version = OPEN_VIRTUAL_DISK_VERSION_1;
+    let open = |access: VIRTUAL_DISK_ACCESS_MASK| {
+        let mut h: HANDLE = std::ptr::null_mut();
+        let code = unsafe { OpenVirtualDisk(&kind, wide_path(path).as_ptr(), access, OPEN_VIRTUAL_DISK_FLAG_NONE, &params, &mut h) };
+        if code == 0 { Ok(Handle(h)) } else { Err(code) }
+    };
+    let opened = open(VIRTUAL_DISK_ACCESS_READ | VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO);
+    let disk = match opened {
+        Ok(d) => {
+            let mut attach: ATTACH_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+            attach.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
+            let code = unsafe { AttachVirtualDisk(d.0, std::ptr::null_mut(), ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, 0, &attach, std::ptr::null()) };
+            if code == 0 {
+                let mut iso = Iso { volume: String::new(), disk: None };
+                let device = iso_device(&d);
+                iso.disk = Some(d);
+                iso.volume = wait_cd_volume(&device)?;
+                return Ok(iso);
+            }
+            d
+        }
+        Err(ERROR_SHARING_VIOLATION) => open(VIRTUAL_DISK_ACCESS_GET_INFO).map_err(|c| format!("open {}: {}", path.display(), std::io::Error::from_raw_os_error(c as i32)))?,
+        Err(code) => return Err(format!("open {}: {}", path.display(), std::io::Error::from_raw_os_error(code as i32))),
+    };
+    // Already attached by someone else: its volume, found by its device.
+    let volume = wait_cd_volume(&iso_device(&disk)).map_err(|_| format!("The ISO {} is open elsewhere and its drive wasn't found; close it and try again.", path.display()))?;
+    Ok(Iso { disk: None, volume })
 }
 
 // The volume of a CD device (\Device\CdRom1), by asking each volume which device it is.

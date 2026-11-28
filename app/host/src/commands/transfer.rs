@@ -12,7 +12,7 @@ use super::points;
 use super::power::{self, power_state};
 use crate::core::{acl, gb, json as js, paths, profile, round, safefile, secure, state, sys, time, zip};
 use crate::hcs::{cli, disk, machine, ops};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 const FORMAT: i64 = 1;
 const EXTENSION: &str = ".gpuvm";
@@ -568,11 +568,6 @@ pub fn initialize_agent_use(root: &Path, name: &str, user: &str, ctx: &mut Ctx) 
 pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Path", "Name", "Profile", "Override", "Credential", "Start", "Use", "AgentUser", "Confirm", "WhatIf"])?;
     let agent_user = agent_use_args(args)?;
-    // Seam with Install-GpuVMAgent: a machine started for the agent gets it installed while it runs, which is still the
-    // module's. Without -Start the machine stays off and the agent waits for its next start (Set-GpuVMUse), here.
-    if agent_user.is_some() && flag(args, "Start") {
-        return Err(PASS.into());
-    }
     let path = str_arg(args, "Path")?;
     if let Some(n) = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
         if !paths::valid_name(n) {

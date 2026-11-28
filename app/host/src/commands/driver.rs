@@ -1,19 +1,13 @@
-// The GPU driver a machine gets from this PC: its files (the installed driver's file queue, read from SetupAPI the
-// way WMI's Win32_PnPSignedDriverCIMDataFile reads it, remembered per driver version) copied into the machine's
-// Windows offline, DriverStore folders to HostDriverStore where GPU-P looks for them.
+// The GPU driver files a machine gets from this PC: the installed driver's file queue, read from SetupAPI the way WMI's
+// Win32_PnPSignedDriverCIMDataFile reads it, remembered per driver version.
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 
 use serde_json::{json, Value};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 
-use super::power::power_state;
-use crate::core::volume::{self, FolderMount};
-use crate::core::{json as js, paths, state, sys};
-use crate::hcs::{disk, machine};
+use crate::core::{json as js, paths, state};
 use crate::win::wide;
-use crate::worker::Ctx;
 
 pub struct FileSet {
     pub folders: Vec<String>,
@@ -184,121 +178,10 @@ pub fn file_set(pnp: &str, version: &str) -> Result<FileSet, String> {
     Ok(set)
 }
 
-// Assert-NoReparsePoint: the guest could plant a junction (System32 -> this PC's C:\Windows); nothing is written through one.
-pub fn assert_plain(root: &Path, path: &Path) -> Result<(), String> {
-    let rel = path.strip_prefix(root).map_err(|_| format!("The path {} is outside the VM's disk; nothing is written there.", path.display()))?;
-    let mut current = root.to_path_buf();
-    for part in rel.components() {
-        current.push(part);
-        let Ok(md) = std::fs::symlink_metadata(&current) else { return Ok(()) };
-        use std::os::windows::fs::MetadataExt;
-        if md.file_attributes() & 0x400 != 0 {
-            return Err(format!("The VM's disk has a link at {}; nothing is written through it so nothing lands outside the VM.", current.display()));
-        }
-    }
-    Ok(())
-}
-
-// Remove-GuestDirectory: links inside are removed themselves, never followed.
-fn remove_guest_dir(path: &Path) -> Result<(), String> {
-    use std::os::windows::fs::MetadataExt;
-    for entry in std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let p = entry.path();
-        let md = std::fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
-        if md.file_attributes() & 0x400 != 0 {
-            let _ = std::fs::remove_dir(&p).or_else(|_| std::fs::remove_file(&p));
-        } else if md.is_dir() {
-            remove_guest_dir(&p)?;
-        } else {
-            let mut perm = md.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            perm.set_readonly(false);
-            let _ = std::fs::set_permissions(&p, perm);
-            std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-        }
-    }
-    std::fs::remove_dir(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let target = to.join(entry.file_name());
-        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-    }
-    Ok(())
-}
-
-// Copy-GpuDriverToWindows: staged first, so a copy that fails halfway leaves the guest with the driver it had.
-pub fn copy_to_windows(set: &FileSet, root: &Path) -> Result<(usize, usize), String> {
-    let host_store = root.join(r"Windows\System32\HostDriverStore\FileRepository");
-    let staging = root.join(r"Windows\System32\HostDriverStore\FileRepository.gpuvm-new");
-    let loose: Vec<(PathBuf, PathBuf)> = set.files.iter().filter(|f| Path::new(f).is_file()).map(|f| (PathBuf::from(f), root.join(&f[3..]))).collect();
-    for p in [&host_store, &staging].into_iter().chain(loose.iter().map(|(_, t)| t)) {
-        assert_plain(root, p)?;
-    }
-    if staging.exists() {
-        remove_guest_dir(&staging)?;
-    }
-    assert_plain(root, &staging)?;
-    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    for folder in &set.folders {
-        let src = Path::new(folder);
-        if src.exists() {
-            copy_tree(src, &staging.join(src.file_name().unwrap_or_default()))?;
-        }
-    }
-    assert_plain(root, &host_store)?;
-    if host_store.exists() {
-        remove_guest_dir(&host_store)?;
-    }
-    std::fs::rename(&staging, &host_store).map_err(|e| e.to_string())?;
-    let mut copied = 0;
-    for (source, target) in &loose {
-        assert_plain(root, target)?;
-        if let Some(dir) = target.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        std::fs::copy(source, target).map_err(|e| format!("{}: {e}", target.display()))?;
-        copied += 1;
-    }
-    Ok((set.folders.len(), copied))
-}
-
-// Sync-GpuVMDriverFiles and the state Sync-GpuVMDriver records: this PC's driver into the machine's Windows, off.
-pub fn sync(root: &Path, name: &str, ctx: &mut Ctx) -> Result<sys::Gpu, String> {
-    let m = machine::load(root, name)?;
-    if power_state(&m) != "Off" {
-        return Err(format!("Turn off the VM '{name}' before syncing the driver."));
-    }
-    let mut saved = state::load(root, name)?;
-    let matching = saved["config"]["gpu"]["match"].as_str().unwrap_or("NVIDIA").to_string();
-    let gpu = sys::host_gpu(&matching).ok_or_else(|| format!("The GPU '{matching}' wasn't found on the host."))?;
-    ctx.progress(&format!("Reading the files of driver {} for {}", gpu.driver_version, gpu.name));
-    let set = file_set(&gpu.pnp_id, &gpu.driver_version)?;
-    let attached = disk::attach(&m.disk(), false)?;
-    let (start, _, _) = volume::largest_basic(attached.number).map_err(|_| format!("The Windows partition wasn't found in {}.", m.disk().display()))?;
-    let vol = volume::volume_at(attached.number, start, Duration::from_secs(30))?;
-    let mount = FolderMount::new(&vol)?;
-    let copied = copy_to_windows(&set, &mount.path);
-    drop(mount);
-    drop(attached);
-    let (folders, files) = copied?;
-    ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
-    saved["gpu"] = json!({ "name": gpu.name, "pnpDeviceId": gpu.pnp_id, "driverVersion": gpu.driver_version, "syncedAt": crate::core::time::local_iso(std::time::SystemTime::now()) });
-    state::save(root, name, &saved)?;
-    Ok(gpu)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::sys;
 
     #[test]
     fn targets_become_folders_and_loose_files() {
@@ -326,21 +209,6 @@ mod tests {
         assert!(!valid(&FileSet { folders: vec![folder.clone()], files: vec![r"C:\Users\x.dll".into()] }), "outside Windows");
         assert!(!valid(&FileSet { folders: vec![format!("{windows}System32")], files: vec![] }), "a folder outside the DriverStore");
         assert!(!valid(&FileSet { folders: vec![format!("{folder}\\..\\..")], files: vec![] }), "a path that climbs out");
-    }
-
-    #[test]
-    fn nothing_is_written_through_a_link_in_the_guest() {
-        let dir = std::env::temp_dir().join(format!("gpuvm-plain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("Windows")).unwrap();
-        assert!(assert_plain(&dir, &dir.join(r"Windows\System32\x.dll")).is_ok());
-        assert!(assert_plain(&dir, Path::new(r"C:\Windows\x.dll")).is_err());
-        let link = dir.join("Windows").join("System32");
-        if std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(std::env::temp_dir()).output().is_ok_and(|o| o.status.success()) {
-            assert!(assert_plain(&dir, &link.join("x.dll")).unwrap_err().contains("has a link"));
-            std::fs::remove_dir(&link).unwrap();
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     // Compares the list with the one WMI gave on this PC (gpu-driver-files.json): cargo test -- --ignored driver_files
