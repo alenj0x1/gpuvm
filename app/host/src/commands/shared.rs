@@ -100,9 +100,13 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
 // Assert-ImportableFolder: never a whole drive, GpuVM's or Windows' folders, nor a folder that holds them.
 fn importable(source: &str, root: &Path) -> Result<(), String> {
-    // Resolved once more, as the module does: "C:" alone is the current folder on C:.
+    // "C:" alone would resolve to the current folder on C:; it names the whole drive here.
+    let whole_drive = |s: &str| s.trim_end_matches('\\').chars().count() <= 3;
+    if whole_drive(source) {
+        return Err("A whole drive can't be imported; choose a folder.".into());
+    }
     let source = &full(source).trim_end_matches('\\').to_string();
-    if source.chars().count() <= 3 {
+    if whole_drive(source) {
         return Err("A whole drive can't be imported; choose a folder.".into());
     }
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -160,7 +164,10 @@ fn no_link_below(root: &Path, dir: &Path) -> Result<(), String> {
 
 fn copy_into(name: &str, source: &Path, folder: &str, total: u64, disk_path: &Path, ctx: &mut Ctx) -> Result<(), String> {
     let attached = disk::attach(disk_path, false)?;
-    let vol = volume::volumes(attached.number).into_iter().next().map(|v| v.0).ok_or_else(|| format!("The disk '{name}' has no data partition."))?;
+    // Its volume appears a moment after attaching (right after a machine let go of the disk, a few seconds).
+    let no_data = || format!("The disk '{name}' has no data partition.");
+    let (start, _, _) = volume::largest_basic(attached.number).map_err(|_| no_data())?;
+    let vol = volume::volume_at(attached.number, start, Duration::from_secs(30)).map_err(|_| no_data())?;
     let mount = volume::FolderMount::new(&vol)?;
     let free = mount.free_bytes();
     if total + (1 << 30) > free {
