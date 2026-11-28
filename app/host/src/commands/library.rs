@@ -62,20 +62,19 @@ fn library_file() -> PathBuf {
     paths::data_root().join("isos.json")
 }
 
-fn read_library() -> Result<Vec<Value>, String> {
-    let file = library_file();
+fn read_library(file: &Path) -> Result<Vec<Value>, String> {
     if !file.exists() {
         return Ok(Vec::new());
     }
-    Ok(match js::read(&file)?["isos"].clone() {
+    Ok(match js::read(file)?["isos"].clone() {
         Value::Array(a) => a.into_iter().filter(js::truthy).collect(),
         Value::Null => Vec::new(),
         one => vec![one].into_iter().filter(js::truthy).collect(),
     })
 }
 
-fn save_library(entries: Vec<Value>) -> Result<(), String> {
-    state::write(&library_file(), &json!({ "isos": entries }))
+fn save_library(file: &Path, entries: Vec<Value>) -> Result<(), String> {
+    state::write(file, &json!({ "isos": entries }))
 }
 
 fn same_path(entry: &Value, full: &str) -> bool {
@@ -84,28 +83,35 @@ fn same_path(entry: &Value, full: &str) -> bool {
 
 pub fn add_iso(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Path"])?;
-    let path = string_param(args, "Path")?;
+    add_iso_to(&library_file(), &string_param(args, "Path")?)?;
+    Ok(Vec::new())
+}
+
+fn add_iso_to(file: &Path, path: &str) -> Result<(), String> {
     let is_iso = Path::new(&path).extension().is_some_and(|x| x.eq_ignore_ascii_case("iso"));
     if !is_iso || !Path::new(&path).is_file() {
         return Err(format!("The image {path} wasn't found."));
     }
-    let full = paths::full(&path);
-    let mut entries = read_library()?;
+    let full = paths::full(path);
+    let mut entries = read_library(file)?;
     let entry = match entries.iter().position(|e| same_path(e, &full)) {
         Some(i) => entries.remove(i),
         None => json!({ "path": full, "addedAt": time::local_iso(std::time::SystemTime::now()), "lastUsed": null, "usedBy": [] }),
     };
     entries.insert(0, entry);
-    save_library(entries)?;
-    Ok(Vec::new())
+    save_library(file, entries)
 }
 
 pub fn remove_iso(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Path"])?;
-    let full = paths::full(&string_param(args, "Path")?);
-    let kept = read_library()?.into_iter().filter(|e| !same_path(e, &full)).collect();
-    save_library(kept)?;
+    remove_iso_from(&library_file(), &string_param(args, "Path")?)?;
     Ok(Vec::new())
+}
+
+fn remove_iso_from(file: &Path, path: &str) -> Result<(), String> {
+    let full = paths::full(path);
+    let kept = read_library(file)?.into_iter().filter(|e| !same_path(e, &full)).collect();
+    save_library(file, kept)
 }
 
 // User profiles in `dir` that extend `parent`, by file name as Get-ChildItem lists them.
@@ -232,21 +238,25 @@ pub fn save_profile(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     if description.encode_utf16().count() > 200 {
         return Err("The description is too long.".into());
     }
-    let data = profile_data(&extends, &description, settings)?;
-    let config = js::merge(&profile::resolve(&extends, None)?, &data);
+    save_profile_in(&paths::user_profile_dir(), &name, &extends, &description, previous.as_deref(), settings)?;
+    Ok(profile::list().into_iter().filter(|p| ps_string(&p["Name"]).eq_ignore_ascii_case(&name)).collect())
+}
+
+fn save_profile_in(dir: &Path, name: &str, extends: &str, description: &str, previous: Option<&str>, settings: &Map<String, Value>) -> Result<(), String> {
+    let data = profile_data(extends, description, settings)?;
+    let config = js::merge(&profile::resolve(extends, None)?, &data);
     let problems = profile::problems(&config, sys::logical_processors(), gb(sys::memory().total));
     if !problems.is_empty() {
         return Err(problems.join(" "));
     }
-    let dir = paths::user_profile_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("{name}.json"));
-    let renamed = previous.as_deref().filter(|p| !p.eq_ignore_ascii_case(&name));
+    let renamed = previous.filter(|p| !p.eq_ignore_ascii_case(name));
     if let Some(old) = renamed {
         if path.exists() {
             return Err(format!("There's already a profile called '{name}'."));
         }
-        let users = children(&dir, old);
+        let users = children(dir, old);
         if !users.is_empty() {
             return Err(format!("It can't be renamed: other profiles use it ({}).", users.join(", ")));
         }
@@ -256,23 +266,26 @@ pub fn save_profile(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     if let Some(old) = renamed {
         let _ = std::fs::remove_file(dir.join(format!("{old}.json")));
     }
-    Ok(profile::list().into_iter().filter(|p| ps_string(&p["Name"]).eq_ignore_ascii_case(&name)).collect())
+    Ok(())
 }
 
 pub fn remove_profile(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name"])?;
     let name = named(args, "Name", true)?.unwrap_or_default();
-    let dir = paths::user_profile_dir();
+    remove_profile_in(&paths::user_profile_dir(), &name)?;
+    Ok(Vec::new())
+}
+
+fn remove_profile_in(dir: &Path, name: &str) -> Result<(), String> {
     let path = dir.join(format!("{name}.json"));
     if !path.exists() {
         return Err(format!("The profile '{name}' doesn't exist (built-in ones can't be deleted)."));
     }
-    let users = children(&dir, &name);
+    let users = children(dir, name);
     if !users.is_empty() {
         return Err(format!("Other profiles use it: {}.", users.join(", ")));
     }
-    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(Vec::new())
+    std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -305,6 +318,58 @@ mod tests {
         assert_eq!(keys, ["extends", "description", "vm", "streaming", "guest"]);
         let bare = profile_data("max-performance", "", json!({ "fps": null, "mouse": "other", "apps": "steam" }).as_object().unwrap()).unwrap();
         assert_eq!(bare, json!({ "extends": "max-performance", "description": "", "guest": { "apps": ["steam"] } }));
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gpuvm-library-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        PathBuf::from(paths::full(&d.to_string_lossy()))
+    }
+
+    // User profiles, ISO library and apps (GpuVM.Tests.ps1).
+    #[test]
+    fn user_profiles_are_saved_renamed_and_deleted() {
+        let dir = scratch("profiles");
+        let s = json!({ "cpu": 6, "memoryGB": 6, "diskGB": 250, "apps": ["steam"], "displayMode": "windowed" });
+        save_profile_in(&dir, "juegos", "max-performance", "", None, s.as_object().unwrap()).unwrap();
+        let saved = js::read(&dir.join("juegos.json")).unwrap();
+        assert_eq!(saved["vm"]["disk"]["sizeGB"], 250);
+        assert_eq!(saved["guest"]["apps"], json!(["steam"]));
+        let bad = |s: Value| save_profile_in(&dir, "x", "balanced", "", None, s.as_object().unwrap()).unwrap_err();
+        assert_eq!(bad(json!({ "apps": ["nope"] })), "guest.apps: the app 'nope' isn't in the catalog.");
+        assert!(bad(json!({ "memoryGB": 2 })).starts_with("vm.memoryGB must be at least 4"));
+        std::fs::write(dir.join("hijo.json"), r#"{"extends":"juegos"}"#).unwrap();
+        assert_eq!(save_profile_in(&dir, "juegos-2", "balanced", "", Some("juegos"), &Map::new()).unwrap_err(), "It can't be renamed: other profiles use it (hijo).");
+        assert_eq!(remove_profile_in(&dir, "juegos").unwrap_err(), "Other profiles use it: hijo.");
+        std::fs::remove_file(dir.join("hijo.json")).unwrap();
+        save_profile_in(&dir, "juegos-2", "balanced", "", Some("juegos"), json!({ "cpu": 6 }).as_object().unwrap()).unwrap();
+        assert!(!dir.join("juegos.json").exists() && dir.join("juegos-2.json").exists());
+        assert_eq!(save_profile_in(&dir, "juegos-2", "balanced", "", Some("otro"), &Map::new()).unwrap_err(), "There's already a profile called 'juegos-2'.");
+        remove_profile_in(&dir, "juegos-2").unwrap();
+        assert_eq!(remove_profile_in(&dir, "balanced").unwrap_err(), "The profile 'balanced' doesn't exist (built-in ones can't be deleted).");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isos_are_remembered_first_and_forgotten_without_deleting_the_file() {
+        let dir = scratch("isos");
+        let file = dir.join("isos.json");
+        let (a, b) = (dir.join("Win10.iso"), dir.join("Win11.ISO"));
+        std::fs::write(&a, "x").unwrap();
+        std::fs::write(&b, "y").unwrap();
+        assert_eq!(add_iso_to(&file, &dir.join("nope.iso").to_string_lossy()).unwrap_err(), format!("The image {} wasn't found.", dir.join("nope.iso").display()));
+        add_iso_to(&file, &a.to_string_lossy()).unwrap();
+        add_iso_to(&file, &b.to_string_lossy()).unwrap();
+        add_iso_to(&file, &a.to_string_lossy().to_uppercase()).unwrap();
+        let list = read_library(&file).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["path"], json!(a.to_string_lossy()));
+        assert_eq!(list[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["path", "addedAt", "lastUsed", "usedBy"]);
+        remove_iso_from(&file, &a.to_string_lossy()).unwrap();
+        assert_eq!(read_library(&file).unwrap().len(), 1);
+        assert!(a.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

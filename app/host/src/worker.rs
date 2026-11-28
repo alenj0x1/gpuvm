@@ -22,7 +22,11 @@ pub struct Ctx<'a> {
     out: &'a mut dyn Write,
 }
 
-impl Ctx<'_> {
+impl<'a> Ctx<'a> {
+    #[cfg(test)]
+    pub fn for_test(id: &'a Value, out: &'a mut dyn Write) -> Self {
+        Ctx { id, out }
+    }
     pub fn progress(&mut self, message: &str) {
         emit(self.out, &json!({ "id": self.id, "type": "progress", "message": message }));
     }

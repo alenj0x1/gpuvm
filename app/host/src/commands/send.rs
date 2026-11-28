@@ -296,6 +296,10 @@ fn transfer_name_ok(name: &str) -> Result<(), String> {
 // Get-GuestTransferEntries: what the source machine lists, checked as data from a machine that could lie.
 fn guest_entries(from: &str, list_of: &[String]) -> Result<(Vec<Entry>, usize), String> {
     let raw = guest::run(from, SEND_ENTRIES, &[json!(list_of)], 585)?.pop().unwrap_or(Value::Null);
+    checked_entries(&raw)
+}
+
+fn checked_entries(raw: &Value) -> Result<(Vec<Entry>, usize), String> {
     let list = match &raw["entries"] {
         Value::Array(a) => a.clone(),
         Value::Null => Vec::new(),
@@ -724,6 +728,27 @@ mod tests {
         assert_eq!(guest_file(&vm, b).unwrap(), b"");
         assert_eq!(guest_entries(&vm, &[r"C:\GpuVM\t55c-none".to_string()]).err().unwrap(), "Nothing to send was found in that machine.");
         guest::run(&vm, "Remove-Item -Recurse -Force C:\\GpuVM\\t55c-src", &[], 60).unwrap();
+    }
+
+    // Names of a copy (GpuVM.Tests.ps1): two chosen items with one name, and what is under each, stay apart.
+    #[test]
+    fn items_of_another_machine_with_one_name_stay_apart() {
+        let raw = json!({ "skipped": 0, "entries": [
+            { "rel": "x.txt", "full": r"C:\a\x.txt", "size": 1, "dir": false },
+            { "rel": "x.txt", "full": r"C:\b\x.txt", "size": 2, "dir": false },
+            { "rel": "Fotos", "full": r"C:\a\Fotos", "size": 0, "dir": true },
+            { "rel": r"Fotos\1.jpg", "full": r"C:\a\Fotos\1.jpg", "size": 3, "dir": false },
+            { "rel": "Fotos", "full": r"C:\b\Fotos", "size": 0, "dir": true },
+            { "rel": r"Fotos\1.jpg", "full": r"C:\b\Fotos\1.jpg", "size": 4, "dir": false },
+        ] });
+        let (entries, _) = checked_entries(&raw).unwrap();
+        let rels: Vec<_> = entries.iter().map(|e| e.rel.as_str()).collect();
+        assert_eq!(rels.join("|"), r"x.txt|x (2).txt|Fotos|Fotos\1.jpg|Fotos (2)|Fotos (2)\1.jpg");
+        let liar = json!({ "entries": [{ "rel": "a", "full": "x", "size": -1, "dir": false }] });
+        assert_eq!(checked_entries(&liar).err().unwrap(), "The source machine gave a size that isn't valid.");
+        let stray = json!({ "entries": [{ "rel": "a", "full": "x", "size": 1 }, { "rel": r"b\c", "full": "y", "size": 1 }] });
+        assert_eq!(checked_entries(&stray).err().unwrap(), r"The name b\c isn't valid; nothing is copied.");
+        assert_eq!(checked_entries(&json!({ "entries": [] })).err().unwrap(), "Nothing to send was found in that machine.");
     }
 
     #[test]

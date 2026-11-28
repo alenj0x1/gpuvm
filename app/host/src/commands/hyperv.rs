@@ -159,6 +159,34 @@ fn move_one(root: &Path, dir: &Path, name: &str, mut saved: Value, notes: &mut V
     Ok(true)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Moving machines made with Hyper-V (GpuVM.Tests.ps1): what is refused before anything moves.
+    #[test]
+    fn a_disk_outside_the_folder_or_missing_is_refused_before_anything_moves() {
+        let temp = std::env::temp_dir().join(format!("gpuvm-hyperv-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join(r"t55c-old1\Virtual Hard Disks")).unwrap();
+        // Folders as Get-ChildItem gives them: long names, never 8.3.
+        let root = std::path::PathBuf::from(paths::full(&temp.to_string_lossy()));
+        let dir = root.join("t55c-old1");
+        let mut ctx_out = Vec::new();
+        let id = json!(1);
+        let mut ctx = Ctx::for_test(&id, &mut ctx_out);
+        let mut notes = Vec::new();
+        let outside = json!({ "backend": "hyperv-gpup", "vhdPath": r"D:\elsewhere\old1.vhdx" });
+        assert!(move_one(&root, &dir, "t55c-old1", outside, &mut notes, false, &mut ctx).unwrap_err().contains("isn't in its folder"));
+        let inside_path = dir.join(r"Virtual Hard Disks\old1.vhdx");
+        let missing = json!({ "backend": "hyperv-gpup", "vhdPath": inside_path });
+        assert!(move_one(&root, &dir, "t55c-old1", missing.clone(), &mut notes, false, &mut ctx).unwrap_err().ends_with("is missing"));
+        std::fs::write(&inside_path, "disk").unwrap();
+        assert!(!move_one(&root, &dir, "t55c-old1", missing, &mut notes, true, &mut ctx).unwrap());
+        assert!(inside_path.exists() && !dir.join("disk.vhdx").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 pub fn move_machines(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Confirm", "WhatIf"])?;
     let dry = args.get("WhatIf").is_some_and(js::truthy);
