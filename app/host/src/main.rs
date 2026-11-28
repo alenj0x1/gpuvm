@@ -3,12 +3,14 @@
 mod agent;
 mod agent_log;
 mod agent_pipe;
+mod commands;
 mod hcs;
 mod hv;
 mod offer;
 mod server;
 mod win;
 mod wire;
+mod worker;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -276,6 +278,7 @@ fn main() {
         Some("stop") => stop(),
         Some("startup") => startup(std::env::args().nth(2).as_deref()),
         Some("uninstall") => uninstall(),
+        Some("worker") => worker::main(),
         Some("hcs") => hcs::cli::main(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("sweep-agents") => {
             for vm in agent::sweep_registrations() {

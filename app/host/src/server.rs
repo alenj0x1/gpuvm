@@ -196,10 +196,9 @@ fn job() -> HANDLE {
 
 fn spawn_bridge(token: &Handle) -> Result<Bridge, String> {
     let dir = install_dir();
-    let pwsh = dir.join("pwsh").join("pwsh.exe");
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let code = dir.join("gpuvm");
-    let script = code.join("src").join("bridge.ps1");
-    if !pwsh.exists() || !script.exists() {
+    if !code.exists() {
         return Err("Some GpuVM files are missing. Install it again.".into());
     }
     let _guard = SPAWN.lock().unwrap();
@@ -227,13 +226,13 @@ fn spawn_bridge(token: &Handle) -> Result<Bridge, String> {
         si.hStdOutput = out_w.0;
         si.hStdError = nul.0;
         si.lpDesktop = desktop.as_mut_ptr();
-        let mut cmd = wide(&format!("\"{}\" -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"{}\"", pwsh.display(), script.display()));
+        let mut cmd = wide(&format!("\"{}\" worker", exe.display()));
         let mut env = std::ptr::null_mut();
         if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
             return Err(last_error("CreateEnvironmentBlock"));
         }
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let ok = CreateProcessAsUserW(token.0, wide_path(&pwsh).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
+        let ok = CreateProcessAsUserW(token.0, wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env, wide_path(&code).as_ptr(), &si, &mut pi);
         DestroyEnvironmentBlock(env);
         if ok == 0 {
