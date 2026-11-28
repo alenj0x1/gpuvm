@@ -190,6 +190,56 @@ impl Drop for Worker {
     }
 }
 
+// Windows' own values, as the service (SYSTEM, from HKLM) has them: never the user's, which HKCU\Environment can set.
+const SYSTEM_VARS: &[&str] = &["SystemRoot", "windir", "SystemDrive", "ProgramData", "ALLUSERSPROFILE", "ProgramFiles", "ProgramFiles(x86)",
+    "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "PUBLIC", "ComSpec", "PATHEXT", "Path",
+    "PSModulePath", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "DriverData"];
+
+// The user's environment block (their name, profile and folders), with Windows' variables from the service and
+// temporary files in GpuVM's protected folder.
+fn worker_environment(user: Vec<(String, String)>, system: impl Fn(&str) -> Option<String>, temp: &Path) -> Vec<(String, String)> {
+    let replaced = |k: &str| SYSTEM_VARS.iter().chain(["TEMP", "TMP"].iter()).any(|v| v.eq_ignore_ascii_case(k));
+    let mut env: Vec<(String, String)> = user.into_iter().filter(|(k, _)| !replaced(k)).collect();
+    env.extend(SYSTEM_VARS.iter().filter_map(|k| system(k).map(|v| (k.to_string(), v))));
+    for k in ["TEMP", "TMP"] {
+        env.push((k.into(), temp.display().to_string()));
+    }
+    env.sort_by_key(|(k, _)| k.to_uppercase());
+    env
+}
+
+unsafe fn read_block(mut p: *const u16) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    loop {
+        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+        if len == 0 {
+            return out;
+        }
+        let line = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        // "=C:=C:\..." entries keep their leading '='.
+        if let Some(i) = line[1..].find('=').map(|i| i + 1) {
+            out.push((line[..i].to_string(), line[i + 1..].to_string()));
+        }
+        p = p.add(len + 1);
+    }
+}
+
+fn write_block(env: &[(String, String)]) -> Vec<u16> {
+    let mut out: Vec<u16> = env.iter().flat_map(|(k, v)| format!("{k}={v}").encode_utf16().chain(Some(0)).collect::<Vec<_>>()).collect();
+    out.push(0);
+    out
+}
+
+fn user_environment(token: &Handle) -> Result<Vec<(String, String)>, String> {
+    let mut env = std::ptr::null_mut();
+    if unsafe { CreateEnvironmentBlock(&mut env, token.0, 0) } == 0 {
+        return Err(last_error("CreateEnvironmentBlock"));
+    }
+    let pairs = unsafe { read_block(env as *const u16) };
+    unsafe { DestroyEnvironmentBlock(env) };
+    Ok(pairs)
+}
+
 static JOB: OnceLock<Handle> = OnceLock::new();
 // Inheritable handles exist only while one worker is being created, so no worker inherits another's pipes.
 static SPAWN: Mutex<()> = Mutex::new(());
@@ -214,6 +264,8 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         return Err("Some GpuVM files are missing. Install it again.".into());
     }
     secure_data()?;
+    let temp = crate::core::paths::private_temp()?;
+    let mut env = write_block(&worker_environment(user_environment(token)?, |k| std::env::var(k).ok().filter(|v| !v.is_empty()), &temp));
     let _guard = SPAWN.lock().unwrap();
     unsafe {
         let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: 1 };
@@ -240,14 +292,9 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         si.hStdError = nul.0;
         si.lpDesktop = desktop.as_mut_ptr();
         let mut cmd = wide(&format!("\"{}\" worker", exe.display()));
-        let mut env = std::ptr::null_mut();
-        if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
-            return Err(last_error("CreateEnvironmentBlock"));
-        }
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let ok = CreateProcessAsUserW(token.0, wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env, wide_path(&code).as_ptr(), &si, &mut pi);
-        DestroyEnvironmentBlock(env);
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.as_mut_ptr().cast(), wide_path(&code).as_ptr(), &si, &mut pi);
         if ok == 0 {
             return Err(last_error("CreateProcessAsUserW"));
         }
@@ -512,3 +559,60 @@ pub fn serve() {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worker_gets_windows_variables_from_the_service_not_the_user() {
+        let user = vec![("USERNAME".into(), "person".into()), ("SystemRoot".into(), r"Q:\planted".into()), ("PROGRAMDATA".into(), r"Q:\planted".into()),
+            ("windir".into(), r"Q:\planted".into()), ("PSModulePath".into(), r"Q:\mods".into()), ("Path".into(), r"Q:\bin".into()),
+            ("TEMP".into(), r"Q:\temp".into()), ("APPDATA".into(), r"C:\Users\person\AppData\Roaming".into())];
+        let system = |k: &str| match k {
+            "SystemRoot" | "windir" => Some(r"C:\Windows".to_string()),
+            "ProgramData" => Some(r"C:\ProgramData".to_string()),
+            "PSModulePath" => Some(r"C:\Windows\system32\WindowsPowerShell\v1.0\Modules".to_string()),
+            "Path" => Some(r"C:\Windows\system32".to_string()),
+            _ => None,
+        };
+        let env = worker_environment(user, system, Path::new(r"C:\ProgramData\GpuVM\temp"));
+        let get = |k: &str| env.iter().filter(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+        assert_eq!(get("SystemRoot"), [r"C:\Windows"]);
+        assert_eq!(get("windir"), [r"C:\Windows"]);
+        assert_eq!(get("ProgramData"), [r"C:\ProgramData"]);
+        assert_eq!(get("PSModulePath"), [r"C:\Windows\system32\WindowsPowerShell\v1.0\Modules"]);
+        assert_eq!(get("Path"), [r"C:\Windows\system32"]);
+        assert_eq!(get("TEMP"), [r"C:\ProgramData\GpuVM\temp"]);
+        assert_eq!(get("TMP"), [r"C:\ProgramData\GpuVM\temp"]);
+        assert_eq!(get("USERNAME"), ["person"]);
+        assert_eq!(get("APPDATA"), [r"C:\Users\person\AppData\Roaming"]);
+        assert!(!env.iter().any(|(_, v)| v.starts_with("Q:")));
+        let block = write_block(&env);
+        assert_eq!(unsafe { read_block(block.as_ptr()) }, env);
+    }
+
+    // Lab: what CreateEnvironmentBlock gives this user (HKCU\Environment included) and what the worker gets from it.
+    #[test]
+    #[ignore]
+    fn lab_worker_environment_of_this_user() {
+        let process = Handle(unsafe { GetCurrentProcess() });
+        let mut token = std::ptr::null_mut();
+        assert!(unsafe { OpenProcessToken(process.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } != 0);
+        std::mem::forget(process);
+        let token = Handle(token);
+        let user = user_environment(&token).unwrap();
+        let worker = worker_environment(user.clone(), |k| std::env::var(k).ok().filter(|v| !v.is_empty()), Path::new(r"C:\ProgramData\GpuVM\temp"));
+        for k in ["SystemRoot", "windir", "ProgramData", "PSModulePath", "TEMP"] {
+            let find = |e: &[(String, String)]| e.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone()).unwrap_or_default();
+            println!("@@{k}|block={}|worker={}", find(&user), find(&worker));
+        }
+        for (label, env) in [("block", &user), ("worker", &worker)] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "core::paths::tests::probe_old_and_new_lookups", "--nocapture", "--test-threads=1"])
+                .env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).output().unwrap();
+            for line in String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.split_once("@@").map(|(_, v)| v.to_string())) {
+                println!("@@process started with the {label} environment: {line}");
+            }
+        }
+    }
+}

@@ -187,7 +187,7 @@ fn copy_into(name: &str, source: &Path, folder: &str, total: u64, disk_path: &Pa
         no_link_below(&mount.path, &target)?;
     }
     ctx.progress(&format!("Copying to {folder}"));
-    let log = std::env::temp_dir().join(format!("gpuvm-import-{}.log", crate::win::random_hex()));
+    let log = paths::private_temp()?.join(format!("gpuvm-import-{}.log", crate::win::random_hex()));
     use std::os::windows::process::CommandExt;
     let mut robocopy = std::process::Command::new(paths::system_exe("robocopy.exe"))
         .raw_arg(format!("\"{}\" \"{}\" /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /NP /NFL /NDL \"/LOG:{}\"", source.display(), target.display(), log.display()))
