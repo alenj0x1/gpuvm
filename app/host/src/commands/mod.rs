@@ -1,5 +1,6 @@
 // Module commands ported to Rust, by their exact cmdlet name. A command not listed here still runs in bridge.ps1.
 
+mod housekeeping;
 mod info;
 mod lifecycle;
 mod machines;
@@ -32,11 +33,17 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Move-GpuVMHyperVMachine", machines::move_hyperv),
     ("New-GpuVMRestorePoint", points::create),
     ("Remove-GpuVM", lifecycle::remove),
+    ("Remove-GpuVMBase", housekeeping::remove_base),
+    ("Remove-GpuVMDisk", housekeeping::remove_disk),
     ("Remove-GpuVMDisposable", lifecycle::remove_disposables),
     ("Remove-GpuVMRestorePoint", points::remove),
     ("Remove-GpuVMSharedDisk", shared::remove),
+    ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
     ("Restore-GpuVMRestorePoint", points::restore),
+    ("Set-GpuVMDisposable", housekeeping::keep_disposable),
+    ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
+    ("Stop-GpuVMAll", housekeeping::stop_all),
 ];
 
 pub fn find(cmd: &str) -> Option<Native> {

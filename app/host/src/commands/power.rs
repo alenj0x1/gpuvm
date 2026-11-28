@@ -116,7 +116,7 @@ fn guest_update_pending(name: &str) -> bool {
 }
 
 // Windows installs its waiting updates as it shuts down: the machine's state remembers they are on their way.
-fn register_update_before_shutdown(root: &Path, m: &Machine) -> bool {
+pub fn register_update_before_shutdown(root: &Path, m: &Machine) -> bool {
     let Ok(mut saved) = state::load(root, &m.name) else { return false };
     if !js::truthy(&saved["guest"]) || power_state(m) != "Running" || !guest_update_pending(&m.name) {
         return false;

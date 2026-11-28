@@ -114,7 +114,7 @@ fn stale(template: &Value, bundled: &Map<String, Value>) -> bool {
     keys.iter().any(|k| k.starts_with(r"Program Files\Sunshine\")) && !js::truthy(&template["gamepad"])
 }
 
-fn updating(dir: &Path) -> bool {
+pub fn updating(dir: &Path) -> bool {
     let Ok(marker) = js::read(&dir.join("updating.json")) else { return false };
     let Some(started) = marker["startedAt"].as_str().and_then(time::utc_ticks) else { return false };
     if time::now_ticks() - started > 60 * time::MINUTE {
@@ -158,6 +158,10 @@ pub fn read(root: &Path, name: &str) -> Result<Template, String> {
 }
 
 // The machines whose disk sits on one of these layers, with the old Hyper-V folders' disks too.
+pub fn children_of(root: &Path, layers: &[PathBuf]) -> Vec<String> {
+    children(root, layers, &machines::vms(root))
+}
+
 fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> Vec<String> {
     let wanted: Vec<String> = layers.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
     let mut disks: Vec<(PathBuf, String)> = vms.iter().flat_map(|v| v.disk_paths().into_iter().map(|d| (d, v.m.name.clone()))).collect();
