@@ -663,7 +663,9 @@ pub const AGENT_SERVICE: &str = "94aca5ef-a5b6-45a9-8c15-c7724a63f3da";
 const AGENT_EXE: &str = r"Program Files\GpuVM Agent\gpuvm-agent.exe";
 const AGENT_IMAGE: &str = r#""C:\Program Files\GpuVM Agent\gpuvm-agent.exe" service"#;
 /// The agent refuses its secret unless SYSTEM or Administrators own it and nobody else is in its ACL.
-const AGENT_DATA_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
+/// Inherited by what the folder holds: a folder ACL that isn't inherited leaves the files already in it (a template's
+/// winget stamp, the agent's logs) without access for anyone once Windows propagates it.
+const AGENT_DATA_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 /// The RuntimeId HCS gives this machine's compute system: it depends only on the system's id, so a system created
 /// for a moment (never started) tells it.

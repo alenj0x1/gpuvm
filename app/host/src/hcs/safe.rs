@@ -424,6 +424,16 @@ mod tests {
     }
 
     #[test]
+    fn a_file_already_in_the_protected_folder_stays_readable() {
+        let root = std::env::temp_dir().join(format!("gpuvm-safe-inherit-{}", std::process::id()));
+        fs::create_dir_all(root.join(r"ProgramData\GpuVM\Agent")).unwrap();
+        fs::write(root.join(r"ProgramData\GpuVM\Agent\winget"), b"stamp").unwrap();
+        write_file_protected(&root, Path::new(r"ProgramData\GpuVM\Agent\secret"), &[7u8; 32], Some("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")).unwrap();
+        assert_eq!(fs::read(root.join(r"ProgramData\GpuVM\Agent\winget")).unwrap(), b"stamp");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_file_prepared_and_held_open_at_the_target_never_sees_the_secret() {
         use std::io::Read;
         let root = std::env::temp_dir().join(format!("gpuvm-safe-held-{}", std::process::id()));
