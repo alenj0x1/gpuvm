@@ -532,8 +532,8 @@ function Test-Suite($Ctx) {
             }
         } catch { }
         # When its page couldn't be used, the disposable still goes: left on, it takes memory from the next suites.
-        if ($ui -and (Get-VM -Name $ui -ErrorAction SilentlyContinue)) {
-            try { Stop-VM -Name $ui -TurnOff -Force -ErrorAction SilentlyContinue; Remove-GpuVMDisposable -Name $ui -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null } catch { }
+        if ($ui -and (Get-GpuVM -Name $ui -ErrorAction SilentlyContinue)) {
+            try { Invoke-GpuVMPower -Name $ui -Action TurnOff -ErrorAction SilentlyContinue 6>$null | Out-Null; Remove-GpuVMDisposable -Name $ui -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null } catch { }
         }
         if ($St.Created -and -not $St.Kept) {
             try { $null = Invoke-MuTool $S 'destroy' @{ machine = $St.Name; force = $true } 180 } catch { }

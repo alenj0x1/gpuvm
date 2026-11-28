@@ -199,9 +199,14 @@ pub fn isolated_network_id(name: &str) -> GUID {
     GUID::from_u128(v)
 }
 
-/// The host's adapter on it is "vEthernet (GpuVM-<name>)".
+/// The host's adapter on it is "vEthernet (<network name>)", and Windows cuts an adapter's name at 15 characters:
+/// a longer machine name gives its network a short, stable stand-in from the name ("GpuVM-" and 8 hex digits).
 pub fn isolated_network_name(name: &str) -> String {
-    format!("{NETWORK_NAME}-{name}")
+    if NETWORK_NAME.len() + 1 + name.len() <= 15 {
+        return format!("{NETWORK_NAME}-{name}");
+    }
+    let h = crate::wire::sha256(format!("gpuvm-isolated-network/{name}").as_bytes());
+    format!("{NETWORK_NAME}-{:02x}{:02x}{:02x}{:02x}", h[0], h[1], h[2], h[3])
 }
 
 pub fn isolated_network_document(name: &str, subnet: [u8; 3]) -> Value {
@@ -478,6 +483,12 @@ mod tests {
         let d = isolated_network_document("m1", [172, 29, 4]);
         assert_eq!(d["Type"], json!("Internal"));
         assert_eq!(d["Name"], json!("GpuVM-m1"));
+        // Windows cuts adapter names at 15 characters: longer machine names get a short stand-in.
+        assert_eq!(isolated_network_name("agent-bas"), "GpuVM-agent-bas");
+        let long = isolated_network_name("agent-base");
+        assert_eq!(long.len(), 14);
+        assert!(long.starts_with("GpuVM-") && long != isolated_network_name("agent-basf"));
+        assert_eq!(host_adapter("agent-base"), format!("vEthernet ({long})"));
         assert!(d["Ipams"][0]["Subnets"][0]["Routes"].is_null(), "no gateway: nothing is routed");
         assert_eq!(guid_string(&isolated_network_id("m1")), guid_string(&isolated_network_id("m1")));
         assert_ne!(guid_string(&isolated_network_id("m1")), guid_string(&isolated_network_id("m2")));

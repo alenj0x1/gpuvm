@@ -93,8 +93,13 @@ impl MachineSpec {
 
 /// The request that shares a GPU with a running machine: one partitionable GPU by interface path, or Windows' pick.
 pub fn gpu_request(gpu: Option<&str>) -> Value {
+    // Labs (debug builds only) try other amounts per GPU.
+    #[cfg(debug_assertions)]
+    let amount: u32 = std::env::var("GPUVM_LAB_GPU_AMOUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(65535);
+    #[cfg(not(debug_assertions))]
+    let amount: u32 = 65535;
     let settings = match gpu {
-        Some(path) => json!({ "AssignmentMode": "List", "AssignmentRequest": { path: 65535 }, "AllowVendorExtension": true }),
+        Some(path) => json!({ "AssignmentMode": "List", "AssignmentRequest": { path: amount }, "AllowVendorExtension": true }),
         None => json!({ "AssignmentMode": "Default", "AllowVendorExtension": true }),
     };
     json!({ "ResourcePath": "VirtualMachine/ComputeTopology/Gpu", "RequestType": "Update", "Settings": settings })

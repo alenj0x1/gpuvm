@@ -285,16 +285,16 @@ function Test-E2ETrayIcon { foreach ($p in @(Get-Process gpuvm -ErrorAction Sile
 function Clear-E2ELeftovers([string]$Template, [string[]]$Keep = @()) {
     $pattern = "^($([regex]::Escape($Template))-[0-9a-f]{6}|e2e-[0-9a-f]{6}(-r)?)$"
     $removed = [System.Collections.Generic.List[string]]::new()
-    foreach ($vm in @(Get-VM | Where-Object { $_.Name -match $pattern -and $Keep -notcontains $_.Name })) {
+    foreach ($vm in @(Get-GpuVM -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pattern -and $Keep -notcontains $_.Name })) {
         Write-Host "removing leftover $($vm.Name)"
         $removed.Add($vm.Name)
-        if ($vm.State -ne 'Off') { Stop-VM -Name $vm.Name -TurnOff -Force -ErrorAction SilentlyContinue }
+        if ([string]$vm.State -ne 'Off') { Invoke-GpuVMPower -Name $vm.Name -Action TurnOff -ErrorAction SilentlyContinue 6>$null | Out-Null }
         if ($vm.Name -like "$Template-*") { Remove-GpuVMDisposable -Name $vm.Name -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
         else { Remove-GpuVM -Name $vm.Name -DeleteDisk -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
     }
     $root = & (Get-Module GpuVM) { Get-GpuVMDefaultRoot }
     foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pattern -and $Keep -notcontains $_.Name })) {
-        if (Get-VM -Name $dir.Name -ErrorAction SilentlyContinue) { continue }
+        if (Get-GpuVM -Name $dir.Name -ErrorAction SilentlyContinue) { continue }
         Write-Host "removing leftover folder $($dir.FullName)"
         Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -480,7 +480,7 @@ function Start-Tool($Session, [string]$Name, [hashtable]$Arguments = @{}) { Send
 # The shared disposable machine, created by the agent session and open in the viewer for the person.
 function Use-Machine($Ctx) {
     # A disposable machine that was turned off is gone: the next suite makes a new one.
-    if ($Ctx.Machine -and -not (Get-VM -Name $Ctx.Machine -ErrorAction SilentlyContinue)) { $Ctx.Machine = $null }
+    if ($Ctx.Machine -and -not (Get-GpuVM -Name $Ctx.Machine -ErrorAction SilentlyContinue)) { $Ctx.Machine = $null }
     if (-not $Ctx.Machine) {
         $created = Invoke-Tool $Ctx.Mcp 'create_disposable' @{ template = $Ctx.Template; task = 'End-to-end suite' }
         $Ctx.Machine = if ($created -match '^Created disposable machine') { [regex]::Match($created, "$($Ctx.Template)-[0-9a-f]{6}").Value } else { $null }

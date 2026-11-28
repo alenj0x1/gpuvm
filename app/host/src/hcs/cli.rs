@@ -157,6 +157,7 @@ fn run(args: &[String]) -> Result<Value, String> {
             let state = machine::running(m).and_then(|s| s.state().ok().flatten());
             v["running"] = json!(state.is_some());
             v["paused"] = json!(state.as_deref() == Some("Paused"));
+            v["hostAdapter"] = json!(if m.isolated { super::net::host_adapter(&m.name) } else { "vEthernet (GpuVM)".to_string() });
             v
         }).collect::<Vec<_>>() }));
     }

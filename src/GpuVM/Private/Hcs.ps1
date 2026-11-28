@@ -231,8 +231,10 @@ function Get-VMNetworkAdapter {
             $m = @(Get-GpuVMHcsMachines | Where-Object { $_['name'] -eq $target })[0]
             $info = if ($m -and $m['running']) { Get-GpuVMHcsInfo -Name $target } else { $null }
             $ips = if ($info -and $info.Contains('ipv4')) { @($info['ipv4'] | Where-Object { $_ }) } else { @() }
-            # The host's adapter on the machine's network is "vEthernet (<network>)" (net.rs).
-            $switch = if ($m -and $m['isolated']) { "GpuVM-$target" } else { 'GpuVM' }
+            # The host's adapter on the machine's network is "vEthernet (<network>)"; the service names it (net.rs: a
+            # long machine name gives its network a short stand-in).
+            $adapter = if ($m -and $m.Contains('hostAdapter')) { [string]$m['hostAdapter'] } else { '' }
+            $switch = if ($adapter -match '^vEthernet \((.+)\)$') { $Matches[1] } elseif ($m -and $m['isolated']) { "GpuVM-$target" } else { 'GpuVM' }
             $mac = if ($m) { ([string]$m['mac']) -replace '-', '' } else { '' }
             return [pscustomobject]@{ VMName = $target; Name = 'Network Adapter'; SwitchName = $switch; IPAddresses = $ips; MacAddress = $mac }
         }
