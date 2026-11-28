@@ -23,7 +23,7 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 - The installer is in Spanish. The app follows Windows' display language (Spanish when Windows is in Spanish, English otherwise); change it in **Settings → Appearance → Language**.
 
 <Aside type="note" title="Why Program Files">
-The GpuVM service runs with administrator rights, so it only runs its own code from Program Files, which only an administrator can modify. Nothing runs in PowerShell on the PC; an update removes the PowerShell 7 and module folders earlier versions installed. See [Architecture](/docs/architecture/#security).
+The GpuVM service runs with administrator rights, so it only runs its own code from Program Files, which only an administrator can modify. GpuVM doesn't install PowerShell and its commands don't run in it; an update removes the PowerShell 7 and module folders earlier versions installed. The only exception is moving a machine made with Hyper-V: the service then asks Windows' own PowerShell 5.1 for that machine's settings and to remove it from Hyper-V. See [Architecture](/docs/architecture/#security).
 </Aside>
 
 ## Virtual Machine Platform
