@@ -735,7 +735,7 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
     let (mut received, mut received_in, mut sent_payload) = (Vec::new(), String::new(), crate::wire::base64(&payload));
     if kind == "files" {
         let folder = String::from_utf8_lossy(&payload).into_owned();
-        let sent = super::send::send(name, &strings(args.get("Files")), &folder, &crate::wire::hex(&crate::wire::random::<16>()), ctx)?;
+        let sent = super::send::send(name, &strings(args.get("Files")), None, &folder, &crate::wire::hex(&crate::wire::random::<16>()), ctx)?;
         received = list_of(&sent["items"]);
         received_in = ps_string(&sent["path"]);
         sent_payload = String::new();

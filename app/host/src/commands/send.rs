@@ -24,13 +24,16 @@ use super::inside::{self, load_state, load_vm, name_arg, ps_string, strings};
 use super::power::power_state;
 use crate::core::{broker, guest, json as js, paths, round};
 use crate::win::wide;
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 const RECEIVE_OPEN: &str = include_str!("../../../../guest/run/receive-open.ps1");
 const RECEIVE_CLOSE: &str = include_str!("../../../../guest/run/receive-close.ps1");
 const RESOLVER: &str = include_str!("../../../../guest/run/desktop-resolver.ps1");
 const FOLDERS: &str = include_str!("../../../../guest/run/folders.ps1");
 const BIG_FILE: &str = include_str!("../../../../guest/run/big-file.ps1");
+const SEND_ENTRIES: &str = include_str!("../../../../guest/run/send-entries.ps1");
+const MAX_ENTRIES: usize = 200_000;
+const MAX_NAME: usize = 1024;
 const CHUNK: usize = 4 << 20;
 const DIRECT_MIN: u64 = 16 << 20;
 const PIECE: u64 = 8 << 20;
@@ -275,6 +278,72 @@ fn unique(name: &str, taken: &[String]) -> String {
     (2..).map(|i| format!("{base} ({i}){ext}")).find(|c| free(c)).unwrap_or_default()
 }
 
+// Assert-TransferName: a name another machine gave is a plain relative path.
+fn transfer_name_ok(name: &str) -> Result<(), String> {
+    let n = name.encode_utf16().count();
+    if n == 0 || n > MAX_NAME {
+        return Err("A file name isn't valid; nothing is copied.".into());
+    }
+    let bad = |p: &str| {
+        p.is_empty() || p == "." || p == ".." || p.encode_utf16().count() > 255 || p.ends_with([' ', '.']) || p.chars().any(|c| (c as u32) < 0x20 || "<>:\"/|?*".contains(c))
+    };
+    if name.split('\\').any(bad) {
+        return Err(format!("The name {name} isn't valid; nothing is copied."));
+    }
+    Ok(())
+}
+
+// Get-GuestTransferEntries: what the source machine lists, checked as data from a machine that could lie.
+fn guest_entries(from: &str, list_of: &[String]) -> Result<(Vec<Entry>, usize), String> {
+    let raw = guest::run(from, SEND_ENTRIES, &[json!(list_of)], 585)?.pop().unwrap_or(Value::Null);
+    let list = match &raw["entries"] {
+        Value::Array(a) => a.clone(),
+        Value::Null => Vec::new(),
+        one => vec![one.clone()],
+    };
+    if list.len() > MAX_ENTRIES {
+        return Err(format!("There are more than {MAX_ENTRIES} files; choose fewer."));
+    }
+    if list.is_empty() {
+        return Err("Nothing to send was found in that machine.".into());
+    }
+    let mut entries = Vec::new();
+    let mut tops: Vec<String> = Vec::new();
+    let (mut top_from, mut top_to) = (String::new(), String::new());
+    for e in &list {
+        let mut rel = ps_string(&e["rel"]);
+        transfer_name_ok(&rel)?;
+        let size = match &e["size"] {
+            Value::Number(n) if n.is_i64() || n.is_u64() => n.as_i64().filter(|s| *s >= 0),
+            _ => None,
+        }
+        .ok_or("The source machine gave a size that isn't valid.")?;
+        let parts: Vec<&str> = rel.split('\\').collect();
+        if parts.len() == 1 {
+            top_from = rel.clone();
+            top_to = unique(&rel, &tops);
+            tops.push(top_to.clone());
+            rel = top_to.clone();
+        } else if same(parts[0], &top_from) {
+            rel = format!("{top_to}{}", &rel[parts[0].len()..]);
+        } else {
+            return Err(format!("The name {rel} isn't valid; nothing is copied."));
+        }
+        entries.push(Entry { rel, full: ps_string(&e["full"]), size: size as u64, dir: js::truthy(&e["dir"]), root: String::new() });
+    }
+    let skipped = raw["skipped"].as_u64().unwrap_or(0) as usize;
+    Ok((entries, skipped))
+}
+
+// A file of the source machine, read whole through its agent; any other length means it changed.
+fn guest_file(from: &str, e: &Entry) -> Result<Vec<u8>, String> {
+    if e.size == 0 {
+        return Ok(Vec::new());
+    }
+    let (_, blob) = broker::agent_blob(from, "sys.read", json!({ "path": e.full }), None, 120)?;
+    blob.filter(|b| b.len() as u64 == e.size).ok_or_else(|| format!("{} changed while it was sent; try again.", e.rel))
+}
+
 fn host_entries(list_of: &[String]) -> Result<(Vec<Entry>, usize), String> {
     let mut entries = Vec::new();
     let mut tops: Vec<String> = Vec::new();
@@ -447,21 +516,42 @@ pub fn folder_ok(folder: &str) -> bool {
     (1..=60).contains(&n) && folder != "." && folder != ".." && !folder.ends_with(['.', ' ']) && !folder.chars().any(|c| (c as u32) < 0x20 || "\\/:*?\"<>|".contains(c))
 }
 
-// The module's Send-GpuVMFile from this PC: the result it gives.
-pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx) -> Result<Value, String> {
-    let root = paths::default_root()?;
-    let saved = load_state(&root, vm)?;
+// Open-TransferSession: a machine files go to or come from runs and GpuVM has its password.
+fn reachable(root: &std::path::Path, vm: &str) -> Result<(), String> {
+    let saved = load_state(root, vm)?;
     if !js::truthy(&saved["guest"]) {
         return Err(format!("Save the Windows password of '{vm}' to send files to it."));
     }
-    if power_state(&load_vm(&root, vm)?) != "Running" {
+    if power_state(&load_vm(root, vm)?) != "Running" {
         return Err(format!("The VM '{vm}' is off."));
+    }
+    Ok(())
+}
+
+// The module's Send-GpuVMFile, from this PC or from another running machine (`from`, with paths inside it): the
+// result it gives. A machine's files pass through this process's memory only.
+pub fn send(vm: &str, paths_in: &[String], from: Option<&str>, folder: &str, id: &str, ctx: &mut Ctx) -> Result<Value, String> {
+    if from.is_some_and(|f| f.eq_ignore_ascii_case(vm)) {
+        return Err("Choose another machine to send to.".into());
+    }
+    let root = paths::default_root()?;
+    reachable(&root, vm)?;
+    if let Some(f) = from {
+        reachable(&root, f)?;
     }
     let marker = inside::transfer_marker(id);
     let mut receiving: Option<Receiver> = None;
     let outcome = (|| -> Result<Value, String> {
-        ctx.progress("Measuring");
-        let (entries, skipped) = host_entries(paths_in)?;
+        let (entries, skipped) = match from {
+            Some(f) => {
+                ctx.progress(&format!("Measuring in {f}"));
+                guest_entries(f, paths_in)?
+            }
+            None => {
+                ctx.progress("Measuring");
+                host_entries(paths_in)?
+            }
+        };
         let total: u64 = entries.iter().map(|e| e.size).sum();
         let files = entries.iter().filter(|e| !e.dir).count();
         let r = open_receiver(vm, id, folder)?;
@@ -482,6 +572,14 @@ pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx
             }
             if e.size >= DIRECT_MIN {
                 big.push(e);
+                continue;
+            }
+            if let Some(source) = from {
+                let bytes = guest_file(source, e)?;
+                pipe.write(&tar_header(&e.rel, e.size, false), ctx)?;
+                pipe.write(&bytes, ctx)?;
+                let pad = (512 - (e.size % 512)) % 512;
+                pipe.write(&vec![0u8; pad as usize], ctx)?;
                 continue;
             }
             pipe.write(&tar_header(&e.rel, e.size, false), ctx)?;
@@ -506,7 +604,7 @@ pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx
         for e in big {
             let dest = format!(r"{}\{}", staging.trim_end_matches('\\'), e.rel);
             guest::run(vm, BIG_FILE, &[json!(dest), json!(e.size)], 585)?;
-            let mut f = open_file(&e.full, &e.root)?;
+            let mut f = if from.is_none() { Some(open_file(&e.full, &e.root)?) } else { None };
             let mut piece = vec![0u8; PIECE as usize];
             let mut at = 0u64;
             while at < e.size {
@@ -514,15 +612,28 @@ pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx
                     return Err(CANCELLED.into());
                 }
                 let want = PIECE.min(e.size - at) as usize;
-                f.seek(SeekFrom::Start(at)).map_err(|err| format!("{}: {err}", e.full))?;
-                let mut got = 0;
-                while got < want {
-                    let n = f.read(&mut piece[got..want]).map_err(|err| format!("{}: {err}", e.full))?;
-                    if n == 0 {
-                        break;
+                let got = match (&mut f, from) {
+                    (Some(f), _) => {
+                        f.seek(SeekFrom::Start(at)).map_err(|err| format!("{}: {err}", e.full))?;
+                        let mut got = 0;
+                        while got < want {
+                            let n = f.read(&mut piece[got..want]).map_err(|err| format!("{}: {err}", e.full))?;
+                            if n == 0 {
+                                break;
+                            }
+                            got += n;
+                        }
+                        got
                     }
-                    got += n;
-                }
+                    (None, Some(source)) => {
+                        let (_, blob) = broker::agent_blob(source, "sys.read", json!({ "path": e.full, "offset": at, "length": want }), None, 120)?;
+                        let blob = blob.unwrap_or_default();
+                        let n = blob.len().min(want);
+                        piece[..n].copy_from_slice(&blob[..n]);
+                        if blob.len() == want { want } else { usize::MAX }
+                    }
+                    (None, None) => 0,
+                };
                 if got != want {
                     return Err(format!("{} changed while it was sent; try again.", e.rel));
                 }
@@ -544,7 +655,7 @@ pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx
         if skipped > 0 {
             ctx.warning(&format!("{skipped} links (shortcuts to other folders) were skipped."));
         }
-        Ok(json!({ "name": vm, "from": "", "folder": folder, "path": done.dest, "items": done.names, "files": files, "bytes": total }))
+        Ok(json!({ "name": vm, "from": from.unwrap_or_default(), "folder": folder, "path": done.dest, "items": done.names, "files": files, "bytes": total }))
     })();
     if let Some(r) = receiving {
         let _ = close_receiver(vm, id, &r, folder, true);
@@ -555,10 +666,7 @@ pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx
 
 pub fn send_file(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Path", "FromVM", "Folder", "TransferId"])?;
-    // From another machine still runs in the module.
-    if args.get("FromVM").is_some_and(|v| !ps_string(v).is_empty()) {
-        return Err(PASS.into());
-    }
+    let from = args.get("FromVM").map(ps_string).filter(|f| !f.is_empty());
     let folder = args.get("Folder").map(ps_string).unwrap_or_else(|| "Received".into());
     if !folder_ok(&folder) {
         return Err(pattern_error("Folder", &folder, r#"^(?!\.{1,2}$)(?!.*[. ]$)[^\\/:*?"<>|\x00-\x1f]{1,60}$"#));
@@ -575,7 +683,7 @@ pub fn send_file(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if list.is_empty() {
         return Err("Cannot bind argument to parameter 'Path' because it is an empty array.".into());
     }
-    send(name, &list, &folder, &id, ctx).map(|v| vec![v])
+    send(name, &list, from.as_deref(), &folder, &id, ctx).map(|v| vec![v])
 }
 
 #[cfg(test)]
@@ -597,6 +705,34 @@ mod tests {
         let d = tar_header("dir", 0, true);
         assert_eq!(d[1024 + 156], b'5');
         assert_eq!(&d[1024..1028], b"dir/");
+    }
+
+    // Needs the GpuVM service and a running machine with its agent: GPUVM_TEST_VM=<name> cargo test -- --ignored live
+    #[test]
+    #[ignore]
+    fn live_lists_and_reads_files_of_a_machine() {
+        let Ok(vm) = std::env::var("GPUVM_TEST_VM") else { return };
+        let setup = "New-Item -ItemType Directory -Force C:\\GpuVM\\t55c-src\\sub | Out-Null; Set-Content -NoNewline C:\\GpuVM\\t55c-src\\a.txt 'hello'; Set-Content -NoNewline C:\\GpuVM\\t55c-src\\sub\\b.txt ''";
+        guest::run(&vm, setup, &[], 60).unwrap();
+        let (entries, skipped) = guest_entries(&vm, &[r"C:\GpuVM\t55c-src".to_string()]).unwrap();
+        assert_eq!(skipped, 0);
+        let rels: Vec<_> = entries.iter().map(|e| e.rel.as_str()).collect();
+        assert!(rels.contains(&"t55c-src") && rels.contains(&r"t55c-src\a.txt") && rels.contains(&r"t55c-src\sub\b.txt"));
+        let a = entries.iter().find(|e| e.rel.ends_with("a.txt")).unwrap();
+        assert_eq!(guest_file(&vm, a).unwrap(), b"hello");
+        let b = entries.iter().find(|e| e.rel.ends_with("b.txt")).unwrap();
+        assert_eq!(guest_file(&vm, b).unwrap(), b"");
+        assert_eq!(guest_entries(&vm, &[r"C:\GpuVM\t55c-none".to_string()]).err().unwrap(), "Nothing to send was found in that machine.");
+        guest::run(&vm, "Remove-Item -Recurse -Force C:\\GpuVM\\t55c-src", &[], 60).unwrap();
+    }
+
+    #[test]
+    fn names_from_another_machine_are_checked() {
+        assert!(transfer_name_ok(r"docs\a.txt").is_ok());
+        for bad in ["", r"..\x", r"a\\b", "a:b", "a ", "a.", r"\a", "a\u{1}"] {
+            assert!(transfer_name_ok(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(transfer_name_ok(&"a".repeat(1025)).unwrap_err(), "A file name isn't valid; nothing is copied.");
     }
 
     #[test]
