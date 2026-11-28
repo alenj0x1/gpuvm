@@ -166,20 +166,20 @@ fn check_paths_as_client(pipe: HANDLE, request: &Value) -> Result<(), String> {
     Ok(())
 }
 
-struct Bridge {
+struct Worker {
     process: Handle,
     stdin: File,
     stdout: BufReader<File>,
 }
 
-impl Drop for Bridge {
+impl Drop for Worker {
     fn drop(&mut self) {
         unsafe { TerminateProcess(self.process.0, 0) };
     }
 }
 
 static JOB: OnceLock<Handle> = OnceLock::new();
-// Inheritable handles exist only while one bridge is being created, so no bridge inherits another's pipes.
+// Inheritable handles exist only while one worker is being created, so no worker inherits another's pipes.
 static SPAWN: Mutex<()> = Mutex::new(());
 
 fn job() -> HANDLE {
@@ -194,7 +194,7 @@ fn job() -> HANDLE {
     .0
 }
 
-fn spawn_bridge(token: &Handle) -> Result<Bridge, String> {
+fn spawn_worker(token: &Handle) -> Result<Worker, String> {
     let dir = install_dir();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let code = dir.join("gpuvm");
@@ -217,7 +217,7 @@ fn spawn_bridge(token: &Handle) -> Result<Bridge, String> {
         SetHandleInformation(out_r.0, HANDLE_FLAG_INHERIT, 0);
         let nul = Handle(CreateFileW(wide("NUL").as_ptr(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, std::ptr::null_mut()));
 
-        // The user's interactive desktop: the bridge reads the clipboard and starts Moonlight in their session.
+        // The user's interactive desktop: the worker reads the clipboard and starts Moonlight in their session.
         let mut desktop = wide("winsta0\\default");
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -245,7 +245,7 @@ fn spawn_bridge(token: &Handle) -> Result<Bridge, String> {
         let stdout = BufReader::new(File::from_raw_handle(out_r.0));
         std::mem::forget(in_w);
         std::mem::forget(out_r);
-        Ok(Bridge { process: Handle(pi.hProcess), stdin, stdout })
+        Ok(Worker { process: Handle(pi.hProcess), stdin, stdout })
     }
 }
 
@@ -324,7 +324,7 @@ fn handle(pipe: HANDLE) {
     let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(pipe) });
     let mut out: &File = &file;
     let mut reader = BufReader::new(&*file);
-    let mut bridge: Option<Bridge> = None;
+    let mut worker: Option<Worker> = None;
     let mut agent_ctx = crate::agent::Ctx::new(pipe, client.pid, false);
     let mut line = String::new();
     // One request at a time, as the app sends them: the synchronous pipe is never read and written at once.
@@ -394,21 +394,21 @@ fn handle(pipe: HANDLE) {
             fail(&mut out, e);
             continue;
         }
-        if bridge.is_none() {
-            match elevated_user_token(client.session, &client.sid).and_then(|t| spawn_bridge(&t)) {
-                Ok(b) => bridge = Some(b),
+        if worker.is_none() {
+            match elevated_user_token(client.session, &client.sid).and_then(|t| spawn_worker(&t)) {
+                Ok(b) => worker = Some(b),
                 Err(e) => {
-                    log(&format!("bridge: {e}"));
+                    log(&format!("worker: {e}"));
                     fail(&mut out, e);
                     return;
                 }
             }
         }
-        let b = bridge.as_mut().unwrap();
+        let b = worker.as_mut().unwrap();
         let _busy = Busy::for_command(&cmd);
         let forward = json!({ "id": id, "cmd": cmd, "args": request["args"] }).to_string();
         if writeln!(b.stdin, "{forward}").and_then(|_| b.stdin.flush()).is_err() {
-            fail(&mut out, "PowerShell stopped responding.".into());
+            fail(&mut out, "GpuVM stopped responding.".into());
             return;
         }
         // The request still finishes if the app goes away meanwhile: never stop halfway.
@@ -418,7 +418,7 @@ fn handle(pipe: HANDLE) {
             event.clear();
             if b.stdout.read_line(&mut event).unwrap_or(0) == 0 {
                 if !client_gone {
-                    fail(&mut out, "PowerShell stopped responding.".into());
+                    fail(&mut out, "GpuVM stopped responding.".into());
                 }
                 return;
             }

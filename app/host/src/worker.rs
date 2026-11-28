@@ -1,21 +1,13 @@
-// The per-session process the service starts with the user's elevated token. It speaks bridge.ps1's protocol: one
-// JSON request per line ({"id","cmd","args"}), one JSON event per line (progress, warning, result). Commands ported
-// to Rust run here; the rest go to bridge.ps1, started the first time one is needed.
+// The per-session process the service starts with the user's elevated token: one JSON request per line
+// ({"id","cmd","args"}), one JSON event per line (progress, warning, result). Only the commands in the table run.
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
+use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{json, Map, Value};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 pub type Args = Map<String, Value>;
 pub type Native = fn(&Args, &mut Ctx) -> Result<Vec<Value>, String>;
-
-// A ported command returns this when the request needs work only bridge.ps1 does yet: it goes there unchanged.
-pub const PASS: &str = "\u{0}pass";
 
 pub struct Ctx<'a> {
     id: &'a Value,
@@ -23,8 +15,7 @@ pub struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    #[cfg(test)]
-    pub fn for_test(id: &'a Value, out: &'a mut dyn Write) -> Self {
+    pub fn new(id: &'a Value, out: &'a mut dyn Write) -> Self {
         Ctx { id, out }
     }
     pub fn progress(&mut self, message: &str) {
@@ -35,7 +26,6 @@ impl<'a> Ctx<'a> {
     }
 }
 
-// The same refusal bridge.ps1 gives for a parameter the command doesn't have.
 pub fn only(args: &Args, allowed: &[&str]) -> Result<(), String> {
     match args.keys().find(|k| !allowed.contains(&k.as_str())) {
         Some(k) => Err(format!("Argument not allowed: {k}")),
@@ -43,13 +33,8 @@ pub fn only(args: &Args, allowed: &[&str]) -> Result<(), String> {
     }
 }
 
-// The refusal PowerShell's ValidatePattern gives.
 pub fn pattern_error(param: &str, value: &str, pattern: &str) -> String {
     format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not match the \"{pattern}\" pattern. Supply an argument that matches \"{pattern}\" and try the command again.")
-}
-
-pub trait Fallback {
-    fn call(&mut self, line: &str, id: &Value, out: &mut dyn Write) -> Result<(), String>;
 }
 
 fn emit(out: &mut dyn Write, event: &Value) {
@@ -64,8 +49,7 @@ fn result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) 
     emit(out, &event);
 }
 
-pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Option<Native>, fallback: &mut dyn Fallback) {
-    let mut forwarded = std::collections::HashSet::new();
+pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Option<Native>) {
     let empty = Map::new();
     for line in input.lines() {
         let Ok(line) = line else { return };
@@ -87,115 +71,28 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
             _ => None,
         };
         let outcome = match (lookup(cmd), args) {
-            (None, _) => Err(PASS.to_string()),
+            (None, _) => Err(format!("Command not allowed: {cmd}")),
             (Some(_), None) => Err("Invalid request.".into()),
             (Some(native), Some(args)) => catch_unwind(AssertUnwindSafe(|| native(args, &mut Ctx { id: &id, out: &mut *out })))
                 .unwrap_or_else(|_| Err(format!("{cmd} failed unexpectedly."))),
         };
-        match outcome {
-            Err(e) if e == PASS => {
-                if forwarded.insert(cmd.to_string()) {
-                    crate::server::log(&format!("worker: {cmd} runs in PowerShell"));
-                }
-                if let Err(e) = fallback.call(&line, &id, out) {
-                    result(out, &id, Err(e));
-                }
-            }
-            Err(e) => {
-                crate::server::log(&format!("worker: {cmd}: {e}"));
-                result(out, &id, Err(e));
-            }
-            ok => result(out, &id, ok),
+        if let Err(e) = &outcome {
+            crate::server::log(&format!("worker: {cmd}: {e}"));
         }
-    }
-}
-
-struct Bridge {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-    }
-}
-
-#[derive(Default)]
-pub struct PwshBridge(Option<Bridge>);
-
-impl PwshBridge {
-    fn start() -> Result<Bridge, String> {
-        let dir = crate::server::install_dir();
-        let pwsh = dir.join("pwsh").join("pwsh.exe");
-        let code = dir.join("gpuvm");
-        let script = code.join("src").join("bridge.ps1");
-        if !pwsh.exists() || !script.exists() {
-            return Err("Some GpuVM files are missing. Install it again.".into());
-        }
-        let mut child = Command::new(&pwsh)
-            .args(["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script)
-            .current_dir(&code)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Couldn't start PowerShell: {e}"))?;
-        let stdin = child.stdin.take().ok_or("PowerShell has no input.")?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("PowerShell has no output.")?);
-        Ok(Bridge { child, stdin, stdout })
-    }
-}
-
-impl Fallback for PwshBridge {
-    fn call(&mut self, line: &str, id: &Value, out: &mut dyn Write) -> Result<(), String> {
-        if self.0.is_none() {
-            self.0 = Some(Self::start()?);
-        }
-        let b = self.0.as_mut().unwrap();
-        if writeln!(b.stdin, "{line}").and_then(|_| b.stdin.flush()).is_err() {
-            self.0 = None;
-            return Err("PowerShell stopped responding.".into());
-        }
-        let mut event = String::new();
-        loop {
-            event.clear();
-            if b.stdout.read_line(&mut event).unwrap_or(0) == 0 {
-                self.0 = None;
-                return Err("PowerShell stopped responding.".into());
-            }
-            let _ = out.write_all(event.as_bytes()).and_then(|_| out.flush());
-            let parsed = serde_json::from_str::<Value>(&event).unwrap_or(Value::Null);
-            if parsed["type"] == "result" && parsed["id"] == *id {
-                return Ok(());
-            }
-        }
+        result(out, &id, outcome);
     }
 }
 
 pub fn main() -> Result<(), String> {
     let stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();
-    serve(stdin, &mut stdout, crate::commands::find, &mut PwshBridge::default());
+    serve(stdin, &mut stdout, crate::commands::find);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct Echo(Vec<String>);
-    impl Fallback for Echo {
-        fn call(&mut self, line: &str, id: &Value, out: &mut dyn Write) -> Result<(), String> {
-            self.0.push(line.to_string());
-            emit(out, &json!({ "id": id, "type": "progress", "message": "from pwsh" }));
-            emit(out, &json!({ "id": id, "type": "result", "ok": true, "data": ["pwsh"] }));
-            Ok(())
-        }
-    }
 
     fn hello(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         only(args, &["Name"])?;
@@ -209,46 +106,67 @@ mod tests {
         match cmd {
             "Get-Hello" => Some(hello),
             "Get-Boom" => Some(boom),
-            "Get-Pass" => Some(|_, _| Err(PASS.to_string())),
             _ => None,
         }
     }
 
-    fn run(input: &str) -> (Vec<Value>, Vec<String>) {
+    fn run(input: &str) -> Vec<Value> {
         let mut out = Vec::new();
-        let mut fallback = Echo(Vec::new());
-        serve(input.as_bytes(), &mut out, lookup, &mut fallback);
-        let events = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        (events, fallback.0)
+        serve(input.as_bytes(), &mut out, lookup);
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
     #[test]
-    fn native_commands_answer_like_the_bridge() {
-        let (events, forwarded) = run("{\"id\":1,\"cmd\":\"Get-Hello\",\"args\":{\"Name\":\"vm\"}}\n");
-        assert!(forwarded.is_empty());
+    fn commands_answer_with_progress_then_result() {
+        let events = run("{\"id\":1,\"cmd\":\"Get-Hello\",\"args\":{\"Name\":\"vm\"}}\n");
         assert_eq!(events[0], json!({ "id": 1, "type": "progress", "message": "saying hello" }));
         assert_eq!(events[1], json!({ "id": 1, "type": "result", "ok": true, "data": [{ "hello": "vm" }] }));
     }
 
     #[test]
-    fn other_commands_go_to_powershell_unchanged() {
-        let line = "{\"id\":2,\"cmd\":\"New-GpuVM\",\"args\":{\"Name\":\"x\"}}";
-        let (events, forwarded) = run(&format!("{line}\n"));
-        assert_eq!(forwarded, vec![line.to_string()]);
-        assert_eq!(events[1]["data"], json!(["pwsh"]));
+    fn unknown_commands_are_refused() {
+        let events = run("{\"id\":2,\"cmd\":\"Update-GpuVMComponent\",\"args\":{}}\n{\"id\":3,\"cmd\":\"get-hello\"}\n");
+        assert_eq!(events[0], json!({ "id": 2, "type": "result", "ok": false, "error": "Command not allowed: Update-GpuVMComponent" }));
+        assert_eq!(events[1]["error"], "Command not allowed: get-hello");
     }
 
     #[test]
-    fn a_native_command_can_hand_the_request_to_powershell() {
-        let line = "{\"id\":6,\"cmd\":\"Get-Pass\",\"args\":{}}";
-        let (events, forwarded) = run(&format!("{line}\n"));
-        assert_eq!(forwarded, vec![line.to_string()]);
-        assert_eq!(events[1]["data"], json!(["pwsh"]));
+    fn every_command_the_app_and_service_send_is_in_the_table() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                let file = path.file_name().unwrap().to_string_lossy().to_string();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if (file.ends_with(".rs") || file.ends_with(".ts") || file.ends_with(".tsx")) && !file.starts_with("mock") {
+                    out.push(std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        sources(&app.join("src"), &mut files);
+        sources(&app.join("src-tauri").join("src"), &mut files);
+        assert!(files.len() > 20);
+        let mut missing = Vec::new();
+        for src in files.iter().flat_map(|f| f.lines()).filter(|l| !l.contains("assert")) {
+            for (i, _) in src.match_indices("-GpuVM") {
+                let start = src[..i].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |p| p + 1);
+                let end = i + 6 + src[i + 6..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(0);
+                let name = &src[start..end];
+                if src[..start].ends_with('"') && src[end..].starts_with('"') && crate::commands::find(name).is_none() && !crate::agent::is_command(name) {
+                    missing.push(name.to_string());
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "sent but not run anywhere: {missing:?}");
     }
 
     #[test]
     fn bad_requests_and_panics_become_errors() {
-        let (events, _) = run("nope\n{\"id\":3,\"cmd\":\"Get-Hello\",\"args\":{\"Path\":\"x\"}}\n{\"id\":4,\"cmd\":\"Get-Boom\"}\n{\"id\":5}\n");
+        let events = run("nope\n{\"id\":3,\"cmd\":\"Get-Hello\",\"args\":{\"Path\":\"x\"}}\n{\"id\":4,\"cmd\":\"Get-Boom\"}\n{\"id\":5}\n");
         assert_eq!(events[0], json!({ "id": null, "type": "result", "ok": false, "error": "Invalid request." }));
         assert_eq!(events[1]["error"], "Argument not allowed: Path");
         assert_eq!(events[2]["error"], "Get-Boom failed unexpectedly.");

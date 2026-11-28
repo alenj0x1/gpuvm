@@ -100,7 +100,7 @@ pub fn checks(profile_name: &str, over: Option<&Value>) -> Vec<Value> {
     let (caption, build) = windows();
     out.push(check("Windows", "Ok", &format!("{caption} (build {build}); machines run with the Host Compute Service")));
     let admin = is_admin();
-    out.push(check("Administrator", if admin { "Ok" } else { "Warn" }, if admin { "" } else { "Creating and changing VMs needs PowerShell as administrator." }));
+    out.push(check("Administrator", if admin { "Ok" } else { "Warn" }, if admin { "" } else { "Creating and changing VMs needs administrator rights." }));
     let virt = super::hostcheck::virtualization();
     out.push(check("Virtualization", if virt { "Ok" } else { "Fail" }, if virt { "Hypervisor on or VT-x enabled" } else { "Start Intel VT-x / AMD-V in the BIOS." }));
     let memory = sys::memory();

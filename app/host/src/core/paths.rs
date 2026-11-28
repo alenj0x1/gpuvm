@@ -13,7 +13,7 @@ pub fn repo_root() -> PathBuf {
         if installed.join("profiles").exists() {
             return installed;
         }
-        exe_dir.ancestors().find(|d| d.join("src").join("GpuVM").exists()).map(Path::to_path_buf).unwrap_or(installed)
+        exe_dir.ancestors().find(|d| d.join("profiles").join("base.json").exists() && d.join("guest").is_dir()).map(Path::to_path_buf).unwrap_or(installed)
     })
     .clone()
 }

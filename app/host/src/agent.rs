@@ -828,15 +828,11 @@ fn power_cycle(reg: Reg) {
         tests::TEST_CYCLES.lock().unwrap_or_else(|e| e.into_inner()).push(reg.name.clone());
         #[cfg(not(test))]
         {
-            let pwsh = crate::server::install_dir().join("pwsh").join("pwsh.exe");
-            let module = crate::server::install_dir().join("gpuvm").join("src").join("GpuVM").join("GpuVM.psd1");
-            let script = "$ErrorActionPreference='Stop'; Import-Module $env:GPUVM_MODULE; & (Get-Module GpuVM) { param($n) Restart-GpuVMCold -Name $n } $env:GPUVM_VM_NAME";
-            let ok = std::process::Command::new(pwsh)
-                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-                .env("GPUVM_MODULE", module).env("GPUVM_VM_NAME", &reg.name)
-                .stdin(std::process::Stdio::null()).output()
-                .map(|o| o.status.success()).unwrap_or(false);
-            log(&format!("agent: {} turned off and on: {}", reg.name, if ok { "done" } else { "failed" }));
+            let outcome = match crate::commands::restart_cold(&reg.name) {
+                Ok(()) => "done".to_string(),
+                Err(e) => format!("failed: {e}"),
+            };
+            log(&format!("agent: {} turned off and on: {outcome}", reg.name));
         }
         lock(&broker().machines).entry(reg.vm_id.clone()).or_default().display_repair = 2;
     });

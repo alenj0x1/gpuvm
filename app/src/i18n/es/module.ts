@@ -27,14 +27,12 @@ export default {
   "There's more than one partitionable GPU and Windows 10 can't choose which one the VM gets. If the VM gets the integrated one, disable it in Device Manager before turning on the VM (see labs/001).": "Hay más de una GPU particionable y Windows 10 no permite elegir cuál recibe la VM. Si la VM recibe la integrada, desactívala en el Administrador de dispositivos antes de encender la VM (ver labs/001).",
   "Start Intel VT-x / AMD-V in the BIOS.": "Activa Intel VT-x / AMD-V en la BIOS.",
   "Hypervisor on or VT-x enabled": "Hipervisor activo o VT-x habilitado",
-  "Creating and changing VMs needs PowerShell as administrator.": "Crear y modificar VMs requiere PowerShell como administrador.",
-  "Not installed; it's needed to see the VM. Install it with: ./gpuvm.ps1 client-install": "No está instalado; hace falta para ver la VM. Instálalo con: ./gpuvm.ps1 client-install",
+  "Creating and changing VMs needs administrator rights.": "Crear y modificar VMs requiere permisos de administrador.",
   "Virtualization": "Virtualización",
   "Administrator": "Administrador",
   "Free memory": "Memoria libre",
   "Space": "Espacio",
   "Partitionable GPU": "GPU particionable",
-  "This command needs PowerShell 7 opened as administrator.": "Este comando necesita PowerShell 7 abierto como administrador.",
 
   "\"backend\" is missing.": "Falta \"backend\".",
   "The \"vm\" section is missing.": "Falta la sección \"vm\".",
@@ -165,7 +163,6 @@ export default {
   "Unknown copy.": "Copia desconocida.",
   "That copy is no longer there.": "Esa copia ya no está.",
   "It couldn't be copied.": "No se pudo copiar.",
-  "PowerShell stopped responding.": "PowerShell dejó de responder.",
   "The source machine didn't send back every file; try again.": "La máquina de origen no devolvió todos los archivos; vuelve a intentarlo.",
   "The VM didn't answer in time; try again.": "La VM no respondió a tiempo; vuelve a intentarlo.",
   "The password isn't right for the VM's account.": "La contraseña no es correcta para la cuenta de la VM.",
@@ -212,7 +209,6 @@ export default {
 
 
 export const patterns: [RegExp, string][] = [
-  [/^Couldn't start PowerShell 7 \(pwsh\.exe\): (.+)$/, "No se pudo iniciar PowerShell 7 (pwsh.exe): $1"],
   [/^Couldn't start the GpuVM service \(error (\d+)\)\.$/, "No se pudo iniciar el servicio de GpuVM (error $1)."],
   [/^Couldn't stop the GpuVM service \(error (\d+)\)\.$/, "No se pudo detener el servicio de GpuVM (error $1)."],
   [/^Command not allowed: (.+)$/, "Comando no permitido: $1"],

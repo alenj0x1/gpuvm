@@ -99,7 +99,7 @@ const installed: Record<string, string[]> = { win10: ["steam", "discord", "chrom
 
 export async function ps(cmd: string, args: Record<string, unknown>): Promise<unknown[]> {
   await wait(250);
-  if (scenario === "noadmin") throw new Error("This command needs PowerShell 7 opened as administrator.");
+  if (scenario === "noadmin") throw new Error("Creating and changing VMs needs administrator rights.");
   if (scenario === "noservice") throw new Error("The GpuVM service isn't installed.");
   if (scenario === "servicestopped") throw new Error("The GpuVM service is stopped.");
   if (scenario === "loading") return new Promise(() => {});

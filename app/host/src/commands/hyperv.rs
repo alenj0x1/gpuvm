@@ -173,7 +173,7 @@ mod tests {
         let dir = root.join("t55c-old1");
         let mut ctx_out = Vec::new();
         let id = json!(1);
-        let mut ctx = Ctx::for_test(&id, &mut ctx_out);
+        let mut ctx = Ctx::new(&id, &mut ctx_out);
         let mut notes = Vec::new();
         let outside = json!({ "backend": "hyperv-gpup", "vhdPath": r"D:\elsewhere\old1.vhdx" });
         assert!(move_one(&root, &dir, "t55c-old1", outside, &mut notes, false, &mut ctx).unwrap_err().contains("isn't in its folder"));

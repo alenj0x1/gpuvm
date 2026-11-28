@@ -1,4 +1,4 @@
-// Module commands ported to Rust, by their exact cmdlet name. A command not listed here still runs in bridge.ps1.
+// The commands the worker runs, by their exact name. Anything else is refused.
 
 mod agent_setup;
 mod connect;
@@ -98,6 +98,15 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Update-GpuVMSettings", settings::update),
     ("Update-GpuVMTemplate", template_make::update),
 ];
+
+// The display repair the service runs on its own: a power cycle of the machine, outside any request.
+#[cfg_attr(test, allow(dead_code))]
+pub fn restart_cold(name: &str) -> Result<(), String> {
+    let root = crate::core::paths::default_root()?;
+    let id = serde_json::Value::Null;
+    let mut sink = std::io::sink();
+    agent_setup::restart_cold(&root, name, &mut crate::worker::Ctx::new(&id, &mut sink))
+}
 
 pub fn find(cmd: &str) -> Option<Native> {
     COMMANDS.iter().find(|(name, _)| *name == cmd).map(|(_, f)| *f)

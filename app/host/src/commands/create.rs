@@ -398,14 +398,17 @@ fn register_iso(path: &str, vm: &str) -> Result<(), String> {
     write_json(&file, &json!({ "isos": entries }))
 }
 
-fn start_new(root: &Path, name: &str, ctx: &mut Ctx) -> Value {
-    let started = (|| {
+fn start_new(root: &Path, name: &str, disposable: bool, ctx: &mut Ctx) -> Value {
+    let started = (|| -> Result<(), String> {
         let m = machine::load(root, name)?;
         if power_state(&m) == "Off" {
             power::assert_free_memory(gb(m.memory_mb << 20), 0.0)?;
         }
         power::transition(&m, true, ctx, |ctx| power::start_machine(root, name, ctx))?;
-        power::mark_disposable_started(root, name)
+        if disposable {
+            power::mark_disposable_started(root, name)?;
+        }
+        Ok(())
     })();
     match started {
         Ok(()) => json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }),
@@ -601,7 +604,7 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     }
     state::save(root, name, &saved)?;
     ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
-    let started = start.then(|| start_new(root, name, ctx));
+    let started = start.then(|| start_new(root, name, disposable, ctx));
     with_start(root, name, started, ctx)
 }
 
@@ -797,10 +800,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     drop(iso_mount);
     drop(attached_iso);
     ctx.progress(&format!("VM '{name}' is ready. The first time, Windows finishes setting itself up (a few minutes)."));
-    if streaming.is_some() {
-        ctx.progress(&format!("To see it with the GPU: ./gpuvm.ps1 connect -Name {name}"));
-    }
-    let started = start.then(|| start_new(&root, name, ctx));
+    let started = start.then(|| start_new(&root, name, false, ctx));
     if use_.is_some() {
         init_agent_use(&root, name, &agent_user, ctx)?;
     }
