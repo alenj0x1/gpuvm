@@ -71,8 +71,39 @@ struct Pending {
     client_pid: u32,
     sid: String,
     request: String,
+    described: Value,
     created: Instant,
     approved: bool,
+}
+
+// What a confirmation is for, shown by the elevated confirmation before it approves: the action and its target.
+fn describe(request: &Value) -> Value {
+    let args = &request["args"];
+    let text = |k: &str| args[k].as_str().unwrap_or_default().to_string();
+    let (action, name) = match request["cmd"].as_str().unwrap_or_default() {
+        "Remove-GpuVM" if args["DeleteDisk"] == json!(true) => ("delete-machine-and-disk", text("Name")),
+        "Remove-GpuVM" => ("delete-machine", text("Name")),
+        "Remove-GpuVMDisk" => ("delete-disk", text("Name")),
+        "Remove-GpuVMSharedDisk" => ("delete-shared-disk", text("Name")),
+        "Remove-GpuVMTemplate" => ("delete-template", text("Name")),
+        "Remove-GpuVMBase" => ("delete-base", text("Key")),
+        "Remove-GpuVMRestorePoint" => ("delete-restore-point", text("Name")),
+        "Restore-GpuVMRestorePoint" => ("restore-point", text("Name")),
+        "Uninstall-GpuVMAgent" => ("uninstall-agent", text("Name")),
+        "Set-GpuVMUse" => ("use-none", text("Name")),
+        _ => ("unknown", String::new()),
+    };
+    let detail = match &args["Id"] {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    json!({ "action": action, "name": name, "detail": detail })
+}
+
+fn consent_description(nonce: &str, sid: &str) -> Option<Value> {
+    let guard = PENDING.lock().unwrap();
+    guard.as_ref()?.get(nonce).filter(|p| p.sid == sid && p.created.elapsed() < CONSENT_TTL && !p.approved).map(|p| p.described.clone())
 }
 
 static PENDING: Mutex<Option<HashMap<String, Pending>>> = Mutex::new(None);
@@ -87,7 +118,7 @@ fn new_consent(client_pid: u32, sid: &str, request: &Value) -> String {
     let mut guard = PENDING.lock().unwrap();
     let map = guard.get_or_insert_with(HashMap::new);
     map.retain(|_, p| p.created.elapsed() < CONSENT_TTL);
-    map.insert(nonce.clone(), Pending { client_pid, sid: sid.into(), request: request_key(request), created: Instant::now(), approved: false });
+    map.insert(nonce.clone(), Pending { client_pid, sid: sid.into(), request: request_key(request), described: describe(request), created: Instant::now(), approved: false });
     nonce
 }
 
@@ -441,6 +472,14 @@ fn handle(pipe: HANDLE) {
         let id = request["id"].clone();
         let fail = |out: &mut &File, error: String| send(out, &json!({ "id": id, "type": "result", "ok": false, "error": error }));
 
+        if let Some(nonce) = request["consentInfo"].as_str().filter(|_| request["cmd"].is_null()) {
+            let info = (client.elevated && client.role == Role::Consent).then(|| consent_description(nonce, &client.sid)).flatten();
+            send(&mut out, &match info {
+                Some(d) => json!({ "type": "consentInfo", "ok": true, "action": d["action"], "name": d["name"], "detail": d["detail"] }),
+                None => json!({ "type": "consentInfo", "ok": false }),
+            });
+            continue;
+        }
         if let Some(nonce) = request["consent"].as_str().filter(|_| request["cmd"].is_null()) {
             let ok = client.elevated && client.role == Role::Consent && approve_consent(nonce, &client.sid);
             log(&format!("confirmation {}", if ok { "accepted" } else { "rejected" }));
@@ -617,6 +656,27 @@ mod tests {
         }
         for cmd in ["Get-GpuVM", "New-GpuVM", "Remove-GpuVM", "Invoke-GpuVMPower", "Get-GpuVMAgentSettings"] {
             assert!(allowed_for(Role::Console, cmd), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_confirmation_names_what_it_deletes_to_its_owner_only() {
+        let request = json!({ "cmd": "Remove-GpuVM", "args": { "Name": "win11", "DeleteDisk": true } });
+        let nonce = new_consent(1, "S-1-5-21-1", &request);
+        assert_eq!(consent_description(&nonce, "S-1-5-21-1").unwrap(), json!({ "action": "delete-machine-and-disk", "name": "win11", "detail": "" }));
+        assert!(consent_description(&nonce, "S-1-5-21-2").is_none());
+        assert!(consent_description("nope", "S-1-5-21-1").is_none());
+        assert!(approve_consent(&nonce, "S-1-5-21-1"));
+        assert!(consent_description(&nonce, "S-1-5-21-1").is_none(), "shown only before it is approved");
+        assert!(take_consent(&nonce, 1, &request));
+        for (cmd, args, action) in [("Remove-GpuVMTemplate", json!({ "Name": "t" }), "delete-template"), ("Remove-GpuVMBase", json!({ "Key": "k" }), "delete-base"),
+            ("Restore-GpuVMRestorePoint", json!({ "Name": "a", "Id": 3 }), "restore-point"), ("Set-GpuVMUse", json!({ "Name": "a", "Use": "none" }), "use-none")] {
+            let r = json!({ "cmd": cmd, "args": args });
+            assert!(needs_consent(&r), "{cmd}");
+            assert_eq!(describe(&r)["action"], action, "{cmd}");
+        }
+        for cmd in NEEDS_CONSENT {
+            assert_ne!(describe(&json!({ "cmd": cmd, "args": {} }))["action"], "unknown", "{cmd}");
         }
     }
 

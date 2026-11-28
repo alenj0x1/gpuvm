@@ -168,7 +168,7 @@ fn execute(cmd: &str, args: Map<String, Value>, err: &mut impl Write) -> Result<
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exit = crate::backend::run_elevated(&exe, &format!("--consent {code}"), "You canceled the administrator permission; nothing was deleted.")?;
     if exit != 0 {
-        return Err("Couldn't confirm the administrator permission; nothing was deleted.".into());
+        return Err(crate::backend::consent_refused(exit));
     }
     let mut again = request.clone();
     again["consent"] = json!(code);

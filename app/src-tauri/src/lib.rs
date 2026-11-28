@@ -131,7 +131,7 @@ async fn ps_run(webview: tauri::WebviewWindow, state: State<'_, AppState>, cmd: 
     .await
     .map_err(|e| e.to_string())??;
     if exit != 0 {
-        return Err("Couldn't confirm the administrator permission; nothing was deleted.".into());
+        return Err(backend::consent_refused(exit));
     }
     into_data(query(&state, json!({ "id": next_id(&state), "cmd": cmd, "args": args, "consent": code })).await?)
 }
@@ -174,7 +174,7 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
                     again["consent"] = json!(code);
                     conn.call(&again, |event| emit(event.clone()))
                 }
-                Ok(_) => Ok(json!({ "type": "result", "ok": false, "error": "Couldn't confirm the administrator permission; nothing was deleted." })),
+                Ok(exit) => Ok(json!({ "type": "result", "ok": false, "error": backend::consent_refused(exit) })),
                 Err(error) => Ok(json!({ "type": "result", "ok": false, "error": error })),
             };
         }
