@@ -1,0 +1,232 @@
+// Facts about this PC that the module read through CIM: memory, drives, processors, GPUs, monitors and whether
+// Windows' Virtual Machine Platform is on.
+
+use std::ffi::c_void;
+use std::path::Path;
+
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows_sys::Win32::Devices::Display::*;
+use windows_sys::Win32::Devices::Properties::*;
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
+
+use crate::win::wide;
+
+pub struct Memory {
+    pub total: u64,
+    pub free: u64,
+}
+
+pub fn memory() -> Memory {
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    unsafe { GlobalMemoryStatusEx(&mut m) };
+    Memory { total: m.ullTotalPhys, free: m.ullAvailPhys }
+}
+
+pub fn logical_processors() -> u32 {
+    unsafe { GetActiveProcessorCount(0xffff) }
+}
+
+// "C:" from a path on that drive.
+pub fn drive_of(path: &Path) -> String {
+    path.to_string_lossy().chars().take(2).collect::<String>().to_uppercase()
+}
+
+pub fn drive_free(path: &Path) -> u64 {
+    let root = wide(&format!("{}\\", drive_of(path)));
+    let mut free = 0u64;
+    unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    free
+}
+
+pub fn drive_free_gb(path: &Path) -> f64 {
+    super::gb(drive_free(path)).floor()
+}
+
+pub struct Gpu {
+    pub name: String,
+    pub driver_version: String,
+}
+
+fn device_string(set: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<String> {
+    let mut buf = [0u16; 512];
+    let mut kind = 0u32;
+    let ok = unsafe {
+        SetupDiGetDevicePropertyW(set, info, key, &mut kind, buf.as_mut_ptr() as *mut u8, (buf.len() * 2) as u32, std::ptr::null_mut(), 0)
+    };
+    if ok == 0 || kind != DEVPROP_TYPE_STRING {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end]))
+}
+
+// The display adapters present, as Win32_VideoController lists them.
+pub fn gpus() -> Vec<Gpu> {
+    let mut out = Vec::new();
+    unsafe {
+        let set = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT);
+        if set == -1 {
+            return out;
+        }
+        for i in 0.. {
+            let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(set, i, &mut info) == 0 {
+                break;
+            }
+            if let Some(name) = device_string(set, &info, &DEVPKEY_Device_DriverDesc) {
+                let driver_version = device_string(set, &info, &DEVPKEY_Device_DriverVersion).unwrap_or_default();
+                out.push(Gpu { name, driver_version });
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    out
+}
+
+// The first GPU whose name contains `matching` (PowerShell's -like "*match*", any case).
+pub fn host_gpu(matching: &str) -> Option<Gpu> {
+    let m = matching.to_lowercase();
+    gpus().into_iter().find(|g| g.name.to_lowercase().contains(&m))
+}
+
+pub struct Monitor {
+    pub id: String,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub hz: f64,
+}
+
+fn text(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+// The active monitors (a mirrored one counts once), left to right, in physical pixels.
+pub fn monitors() -> Vec<Monitor> {
+    let mut list = Vec::new();
+    unsafe {
+        let (mut n_paths, mut n_modes) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes) != 0 {
+            return list;
+        }
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); n_paths as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); n_modes as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, paths.as_mut_ptr(), &mut n_modes, modes.as_mut_ptr(), std::ptr::null_mut()) != 0 {
+            return list;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for p in &paths[..n_paths as usize] {
+            let m = p.sourceInfo.Anonymous.modeInfoIdx as usize;
+            if m >= n_modes as usize || modes[m].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                continue;
+            }
+            let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+            source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            source.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+            source.header.adapterId = p.sourceInfo.adapterId;
+            source.header.id = p.sourceInfo.id;
+            let gdi = if DisplayConfigGetDeviceInfo(&mut source.header) == 0 { text(&source.viewGdiDeviceName) } else { String::new() };
+            if !seen.insert(format!("{gdi}|{}|{}", p.sourceInfo.adapterId.LowPart, p.sourceInfo.id)) {
+                continue;
+            }
+            let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = std::mem::zeroed();
+            target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            target.header.size = std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
+            target.header.adapterId = p.targetInfo.adapterId;
+            target.header.id = p.targetInfo.id;
+            let named = DisplayConfigGetDeviceInfo(&mut target.header) == 0;
+            let path = if named { text(&target.monitorDevicePath) } else { String::new() };
+            let mode = modes[m].Anonymous.sourceMode;
+            let r = p.targetInfo.refreshRate;
+            list.push(Monitor {
+                id: if path.is_empty() { gdi.clone() } else { path },
+                name: if named { text(&target.monitorFriendlyDeviceName) } else { String::new() },
+                x: mode.position.x,
+                y: mode.position.y,
+                width: mode.width,
+                height: mode.height,
+                hz: if r.Denominator == 0 { 0.0 } else { super::round(r.Numerator as f64 / r.Denominator as f64, 2) },
+            });
+        }
+    }
+    list.sort_by_key(|m| (m.x, m.y));
+    list
+}
+
+#[repr(C, packed)]
+struct DismFeatureInfo {
+    name: *const u16,
+    state: i32,
+}
+
+type DismInitialize = unsafe extern "system" fn(i32, *const u16, *const u16) -> i32;
+type DismOpenSession = unsafe extern "system" fn(*const u16, *const u16, *const u16, *mut u32) -> i32;
+type DismGetFeatureInfo = unsafe extern "system" fn(u32, *const u16, *const u16, i32, *mut *mut DismFeatureInfo) -> i32;
+type DismDelete = unsafe extern "system" fn(*const c_void) -> i32;
+type DismCloseSession = unsafe extern "system" fn(u32) -> i32;
+
+// Windows' "Virtual Machine Platform": Enabled (also while it waits for a restart), Disabled or Unknown.
+pub fn virtual_machine_platform() -> &'static str {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    static STATE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    STATE.get_or_init(|| unsafe {
+        const ONLINE: &str = "DISM_{53BFAE52-B167-4E2F-A258-0A37B57FF845}";
+        let lib = LoadLibraryExW(wide("dismapi.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if lib.is_null() {
+            return "Unknown";
+        }
+        let f = |name: &[u8]| GetProcAddress(lib, name.as_ptr());
+        let (Some(init), Some(open), Some(get), Some(delete), Some(close)) =
+            (f(b"DismInitialize\0"), f(b"DismOpenSession\0"), f(b"DismGetFeatureInfo\0"), f(b"DismDelete\0"), f(b"DismCloseSession\0"))
+        else {
+            return "Unknown";
+        };
+        let (init, open, get, delete, close): (DismInitialize, DismOpenSession, DismGetFeatureInfo, DismDelete, DismCloseSession) =
+            (std::mem::transmute(init), std::mem::transmute(open), std::mem::transmute(get), std::mem::transmute(delete), std::mem::transmute(close));
+        if init(0, std::ptr::null(), std::ptr::null()) != 0 {
+            return "Unknown";
+        }
+        let mut session = 0u32;
+        if open(wide(ONLINE).as_ptr(), std::ptr::null(), std::ptr::null(), &mut session) != 0 {
+            return "Unknown";
+        }
+        let mut info: *mut DismFeatureInfo = std::ptr::null_mut();
+        let state = if get(session, wide("VirtualMachinePlatform").as_ptr(), std::ptr::null(), 0, &mut info) == 0 && !info.is_null() {
+            let s = std::ptr::addr_of!((*info).state).read_unaligned();
+            delete(info as *const c_void);
+            match s {
+                4 | 5 | 7 => "Enabled",
+                0..=3 | 6 => "Disabled",
+                _ => "Unknown",
+            }
+        } else {
+            "Unknown"
+        };
+        close(session);
+        state
+    })
+}
+
+pub fn service_exists(name: &str) -> bool {
+    use windows_sys::Win32::System::Services::*;
+    unsafe {
+        let scm = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        if scm.is_null() {
+            return false;
+        }
+        let svc = OpenServiceW(scm, wide(name).as_ptr(), SERVICE_QUERY_STATUS);
+        let found = !svc.is_null();
+        if found {
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+        found
+    }
+}
