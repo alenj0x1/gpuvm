@@ -322,10 +322,18 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
         a.insert("Name".into(), json!(copy));
         a.insert("Template".into(), json!(n));
         super::create::create(&a, ctx)?;
+        // The copy was made by this run just now: without its mark no later update would take it as its own.
+        let marked = state::load(root, &copy).and_then(|mut s| {
+            s["templateUpdate"] = json!({ "template": n, "run": run });
+            state::save(root, &copy, &s)
+        });
+        if let Err(e) = marked {
+            if let Err(gone) = super::lifecycle::remove_machine(root, &copy, true, ctx) {
+                ctx.warning(&format!("The temporary copy '{copy}' couldn't be deleted: {gone}"));
+            }
+            return Err(e);
+        }
         created = true;
-        let mut s = state::load(root, &copy)?;
-        s["templateUpdate"] = json!({ "template": n, "run": run });
-        state::save(root, &copy, &s)?;
         let m = machine::load(root, &copy)?;
         power::transition(&m, true, ctx, |ctx| power::start_machine(root, &copy, ctx))?;
         let installed = if agent {
