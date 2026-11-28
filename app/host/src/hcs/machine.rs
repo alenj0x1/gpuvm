@@ -391,6 +391,16 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         let _ = system.terminate();
         drop(system);
         wait_gone(&m.system_id());
+        // Ending a start that never ran can take its guest state file with it: made again when missing.
+        if !m.guest_state().exists() {
+            let _ = ops::create_guest_state_file(&m.guest_state());
+        }
+        if !m.runtime_state().exists() {
+            let _ = ops::create_runtime_state_file(&m.runtime_state());
+        }
+        for f in [m.guest_state(), m.runtime_state()] {
+            let _ = ops::grant_access(&m.system_id(), &f);
+        }
         // The ended system's port stays attached a moment: the new start gets a port of its own on the same network.
         let _ = net::delete_endpoint(&endpoint.id);
         let fresh = match (m.isolated, m.ip.as_deref().and_then(|i| i.parse::<std::net::Ipv4Addr>().ok())) {
@@ -421,7 +431,7 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
     }
 }
 
-const START_ATTEMPTS: u32 = 4;
+const START_ATTEMPTS: u32 = 3;
 const STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Processor time the machine has run, in 100 ns units.
@@ -502,9 +512,11 @@ pub fn delete(m: &Machine) -> Result<(), String> {
         let _ = crate::agent::unregister(id);
     }
     revoke_all(m);
+    // The record goes first: a machine is never listed without its disk, even if the rest of its folder has to wait.
+    let _ = fs::remove_file(m.dir.join(RECORD));
     // A machine just turned off still has its files open for a moment (its worker letting go of them).
     let mut removed = fs::remove_dir_all(&m.dir);
-    for _ in 0..40 {
+    for _ in 0..120 {
         if removed.is_ok() || !m.dir.exists() {
             return Ok(());
         }

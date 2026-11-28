@@ -79,8 +79,10 @@ function Stop-VM {
     Invoke-GpuPowerTransition -Name $Name -Do { Stop-HcsMachine -Name $Name -TurnOff:$TurnOff }
 }
 
+# A restart inside Windows leaves the machine and its GPU as they are on this PC: it takes no GPU power turn. Only when
+# the machine has to go off and on again (no answer from Windows, a network change) is that a power change.
 function Restart-VM {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Name, [string]$Type, [switch]$Force, [switch]$Wait, [string]$For, [int]$Timeout)
-    Invoke-GpuPowerTransition -Name $Name -UntilUp -Do { Restart-HcsMachine -Name $Name -Wait:$Wait }
+    Restart-HcsMachine -Name $Name -Wait:$Wait
 }

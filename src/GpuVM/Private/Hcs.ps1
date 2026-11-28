@@ -353,8 +353,10 @@ function Restart-HcsMachine {
         $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.power' -Params @{ action = 'restart' } -TimeoutSec 15
     }
     catch {
-        Stop-HcsMachine -Name $Name -TurnOff:(-not $again)
-        Start-HcsMachine -Name $Name
+        Invoke-GpuPowerTransition -Name $Name -UntilUp -Do {
+            Stop-HcsMachine -Name $Name -TurnOff:(-not $again)
+            Start-HcsMachine -Name $Name
+        }
     }
     if ($Wait) {
         Start-Sleep -Seconds 5
