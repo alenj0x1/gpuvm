@@ -29,13 +29,16 @@ pub fn resolve(saved: &Value, profile_name: Option<&str>, over: Option<&Value>) 
         Some(p) => {
             let mut c = profile::resolve(p, over)?;
             c["vm"]["disk"] = saved["config"]["vm"]["disk"].clone();
-            c["vm"]["root"] = saved["config"]["vm"]["root"].clone();
             if js::truthy(&saved["config"]["streaming"]) && js::truthy(&c["streaming"]) {
                 c["streaming"]["client"] = saved["config"]["streaming"]["client"].clone();
             }
             c
         }
-        None => js::merge(&saved["config"], over.unwrap_or(&json!({}))),
+        None => {
+            let mut c = js::merge(&saved["config"], &profile::clean_override(over.unwrap_or(&json!({}))));
+            c["vm"]["root"] = json!(crate::core::paths::default_root()?.display().to_string());
+            c
+        }
     };
     let problems = profile::problems(&config, sys::logical_processors(), gb(sys::memory().total));
     if !problems.is_empty() {
@@ -179,5 +182,18 @@ mod tests {
         assert_eq!((new["vm"]["cpu"]["count"].clone(), new["vm"]["memoryGB"].clone()), (json!(2), json!(6)));
         let all = gb(sys::memory().total).ceil();
         assert!(resolve(&saved, None, Some(&json!({ "vm": { "memoryGB": all } }))).is_err());
+    }
+
+    // A state file with another folder (an old -Override) and a new override naming one both end at base.json's folder.
+    #[test]
+    fn a_machines_folder_is_always_the_one_base_json_names() {
+        let mut config = profile::resolve("balanced", None).unwrap();
+        config["vm"]["root"] = json!(r"C:\Windows\System32");
+        let saved = json!({ "config": config });
+        let root = crate::core::paths::default_root().unwrap().display().to_string();
+        for over in [None, Some(json!({ "vm": { "root": r"C:\Users" } }))] {
+            assert_eq!(resolve(&saved, None, over.as_ref()).unwrap()["vm"]["root"], json!(root));
+            assert_eq!(resolve(&saved, Some("balanced"), over.as_ref()).unwrap()["vm"]["root"].as_str().map(|r| r.trim_end_matches('\\')), Some(root.as_str()));
+        }
     }
 }

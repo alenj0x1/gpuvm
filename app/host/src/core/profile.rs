@@ -4,11 +4,8 @@ use serde_json::{json, Map, Value};
 
 use super::{json as js, paths};
 
+// A profile is named, never given as a path: only the built-in folder and the protected user folder are read.
 fn find(name: &str, dir: &Path) -> PathBuf {
-    let file = Path::new(name);
-    if file.is_file() {
-        return file.to_path_buf();
-    }
     let built_in = dir.join(format!("{name}.json"));
     if built_in.exists() || dir != paths::profile_dir() {
         return built_in;
@@ -17,6 +14,9 @@ fn find(name: &str, dir: &Path) -> PathBuf {
 }
 
 fn chain(name: &str, dir: &Path, seen: &mut Vec<String>) -> Result<Value, String> {
+    if !paths::valid_name(name) {
+        return Err(format!("'{name}' isn't a profile name (letters, digits, - and _)."));
+    }
     let path = find(name, dir);
     if !path.exists() {
         return Err(format!("The profile '{name}' doesn't exist ({}).", path.display()));
@@ -43,18 +43,29 @@ pub fn resolve(name: &str, over: Option<&Value>) -> Result<Value, String> {
     resolve_in(name, over, &paths::profile_dir())
 }
 
+// What an -Override may change: never where machines live (only base.json says that) nor the ISO, which is a path
+// the service checks as the user only when it comes as -IsoPath.
+pub fn clean_override(over: &Value) -> Value {
+    let mut o = over.clone();
+    if let Some(map) = o.as_object_mut() {
+        map.shift_remove("iso");
+        if let Some(vm) = map.get_mut("vm").and_then(Value::as_object_mut) {
+            vm.shift_remove("root");
+        }
+    }
+    o
+}
+
 pub fn resolve_in(name: &str, over: Option<&Value>, dir: &Path) -> Result<Value, String> {
     let mut seen = Vec::new();
     let mut resolved = chain(name, dir, &mut seen)?;
     if let Some(o) = over {
-        resolved = js::merge(&resolved, o);
+        resolved = js::merge(&resolved, &clean_override(o));
     }
     let backend = backend_name(resolved["backend"].as_str().unwrap_or(""));
     let map = resolved.as_object_mut().ok_or("A profile must be a JSON object.")?;
     map.shift_remove("extends");
-    let file = Path::new(name);
-    let shown = if file.is_file() { file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { name.to_string() };
-    map.insert("name".into(), json!(shown));
+    map.insert("name".into(), json!(name));
     map.insert("chain".into(), json!(seen));
     map.insert("backend".into(), json!(backend));
     Ok(resolved)
@@ -249,6 +260,29 @@ mod tests {
         let d = dir(&[("a", r#"{"extends":"b"}"#), ("b", r#"{"extends":"c"}"#), ("c", r#"{"extends":"a"}"#)]);
         let e = resolve_in("a", None, &d).unwrap_err();
         assert_eq!(e, "Profiles inherit from each other in a circle: a → b → c → a");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_profile_is_a_name_never_a_path() {
+        let d = dir(&[("base", r#"{"vm":{}}"#), ("child", r#"{"extends":"..\\..\\outside"}"#), ("x1", "{}"), ("x2", "{}")]);
+        let outside = d.join("outside.json");
+        std::fs::write(&outside, r#"{"vm":{"root":"C:\\Windows"}}"#).unwrap();
+        for bad in [outside.to_string_lossy().into_owned(), r"..\outside".into(), "base/../outside".into(), "".into()] {
+            assert!(resolve_in(&bad, None, &d).unwrap_err().contains("isn't a profile name"), "{bad}");
+        }
+        assert!(resolve_in("child", None, &d).unwrap_err().contains("isn't a profile name"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_override_never_moves_machines_or_names_an_iso() {
+        let d = dir(&[("base", r#"{"vm":{"root":"C:\\GpuVM","memoryGB":8},"iso":""}"#)]);
+        let over = json!({ "vm": { "root": r"C:\Windows\System32", "memoryGB": 6 }, "iso": r"\\server\share\x.iso" });
+        let r = resolve_in("base", Some(&over), &d).unwrap();
+        assert_eq!(r["vm"]["root"], json!(r"C:\GpuVM"));
+        assert_eq!(r["vm"]["memoryGB"], json!(6));
+        assert_eq!(r["iso"], json!(""));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

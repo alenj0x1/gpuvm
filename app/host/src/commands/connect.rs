@@ -543,9 +543,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("The VM '{name}' was created without streaming."));
     }
     let viewer = viewer_path().ok_or("GpuVM's viewer isn't installed. Install GpuVM again.")?;
-    if let Some(vm_root) = saved["config"]["vm"]["root"].as_str() {
-        acl::init_root(Path::new(vm_root))?;
-    }
+    acl::init_root(&root)?;
 
     let vm = load_vm(&root, name)?;
     match power_state(&vm) {
