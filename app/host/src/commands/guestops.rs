@@ -340,11 +340,18 @@ pub fn sync_sunshine_fork(root: &Path, name: &str, ctx: &mut Ctx) -> Result<&'st
 // New-GuestAdminFolder and Remove-GuestAdminFolder.
 pub fn admin_folder(name: &str, prefix: &str, subfolders: &[&str]) -> Result<String, String> {
     let dir = guest::text(&last(&run(name, ADMIN_FOLDER, &[json!(FOLDERS), json!(prefix), json!(subfolders)])?), 260);
-    let ok = dir.len() > 3 && dir.as_bytes()[0].is_ascii_alphabetic() && &dir[1..3] == ":\\" && !dir[3..].contains(['"', '*', '?', '<', '>', '|']);
-    if !ok {
+    if !admin_folder_ok(&dir) {
         return Err("The machine didn't create a folder for the installer.".into());
     }
     Ok(dir)
+}
+
+// The guest's answer: a full path on a drive, nothing a command line could misread.
+fn admin_folder_ok(dir: &str) -> bool {
+    dir.len() > 3
+        && dir.as_bytes()[0].is_ascii_alphabetic()
+        && dir.get(1..3) == Some(":\\")
+        && dir.get(3..).is_some_and(|rest| !rest.contains(['"', '*', '?', '<', '>', '|']))
 }
 
 pub fn remove_admin_folder(name: &str, dir: &str) {
@@ -541,6 +548,15 @@ mod tests {
         assert_eq!(parse_mode("1920x1080"), None);
         assert_eq!(parse_mode("x1080@60"), None);
         assert_eq!(parse_mode("1920x1080@6a"), None);
+    }
+
+    #[test]
+    fn a_guest_folder_answer_with_any_text_is_checked_without_panicking() {
+        assert!(admin_folder_ok(r"C:\ProgramData\GpuVM\x1"));
+        for bad in ["", "C:\\", "C:/x/y", r#"C:\a"b"#, "Cé\\carpeta", "é:\\x", "ñññ", r"\\srv\share\x"] {
+            assert!(!admin_folder_ok(bad), "{bad}");
+        }
+        assert!(admin_folder_ok(r"D:\Instalación\é"));
     }
 
     #[test]

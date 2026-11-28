@@ -124,9 +124,11 @@ pub fn updating(dir: &Path) -> bool {
 }
 
 fn valid_layer(name: &str) -> bool {
-    let stem_ok = name.len() <= 85 && name.to_lowercase().ends_with(".vhdx") && !name.contains("..");
-    let body = &name[..name.len().saturating_sub(5)];
-    stem_ok && (1..=80).contains(&body.chars().count()) && body.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
+    if name.len() > 85 || name.contains("..") {
+        return false;
+    }
+    let Some(body) = name.len().checked_sub(5).and_then(|end| name.get(..end).filter(|_| name[end..].eq_ignore_ascii_case(".vhdx"))) else { return false };
+    (1..=80).contains(&body.chars().count()) && body.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
 pub struct Template {
@@ -245,6 +247,10 @@ mod tests {
         assert!(!valid_layer("..\\x.vhdx"));
         assert!(!valid_layer("a..b.vhdx"));
         assert!(!valid_layer("x.vhd"));
+        assert!(valid_layer("plantilla-ñ.VHDX"));
+        for odd in ["é", "aé", "xxxé", "añoé", "ññññññ", ".vhdx", ""] {
+            assert!(!valid_layer(odd), "{odd}");
+        }
     }
 
     #[test]
