@@ -412,18 +412,31 @@ pub fn stream_arguments(address: &str, host_id: &str, client: &Map<String, Value
     }
     let mut a = vec!["stream".to_string(), address.to_string(), format!("\"{app}\"")];
     let get = |k: &str| client.get(k).cloned().unwrap_or(Value::Null);
+    // Each value becomes the viewer's own argument: only the shapes it takes, so none can add another option.
     if js::truthy(&get("resolution")) {
-        a.extend(["--resolution".into(), ps_string(&get("resolution"))]);
+        let res = ps_string(&get("resolution"));
+        let valid = res.split_once('x').is_some_and(|(w, h)| [w, h].iter().all(|p| (3..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())));
+        if !valid {
+            return Err(format!("Invalid resolution for the viewer: {res}"));
+        }
+        a.extend(["--resolution".into(), res]);
     }
     if !get("fps").is_null() {
         a.extend(["--fps".into(), guestops::stream_fps(int(&get("fps")), 0.0).to_string()]);
     }
     if js::truthy(&get("bitrateKbps")) {
-        a.extend(["--bitrate".into(), ps_string(&get("bitrateKbps"))]);
+        let bitrate = ps_string(&get("bitrateKbps"));
+        if !bitrate.parse::<u32>().is_ok_and(|k| (500..=500_000).contains(&k)) || !bitrate.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("Invalid bitrate for the viewer: {bitrate}"));
+        }
+        a.extend(["--bitrate".into(), bitrate]);
     }
     let codec = ps_string(&get("codec"));
     if !codec.is_empty() && !codec.eq_ignore_ascii_case("auto") {
-        a.extend(["--video-codec".into(), codec]);
+        let Some(known) = ["H.264", "HEVC", "AV1"].into_iter().find(|c| c.eq_ignore_ascii_case(&codec)) else {
+            return Err(format!("Invalid codec for the viewer: {codec}"));
+        };
+        a.extend(["--video-codec".into(), known.to_string()]);
     }
     for (key, flag) in [("vsync", "vsync"), ("framePacing", "frame-pacing"), ("performanceOverlay", "performance-overlay")] {
         let v = get(key);
@@ -903,6 +916,19 @@ mod tests {
         assert!(!ini_has_paired_host(ini, "BBBB-2"));
         assert!(!ini_has_paired_host(ini, "CCCC-3"));
         assert!(!ini_has_paired_host("[other]\n1\\uuid=AAAA-1\n1\\srvcert=@ByteArray(x)\n", "AAAA-1"));
+    }
+
+    // An -Override or a saved state can carry any text: none of it becomes another viewer option.
+    #[test]
+    fn stream_values_that_could_add_options_are_refused() {
+        for (key, value) in [("resolution", json!("1920x1080 --gpuvm-embed 1")), ("resolution", json!("--fps")), ("bitrateKbps", json!("40000 --x")),
+            ("bitrateKbps", json!(10)), ("bitrateKbps", json!("9999999")), ("codec", json!("HEVC --x")), ("codec", json!("--display-mode"))] {
+            let mut client = json!({ "app": "Desktop" });
+            client[key] = value.clone();
+            assert!(stream_arguments("ip", client.as_object().unwrap()).unwrap_err().starts_with("Invalid"), "{key}: {value}");
+        }
+        let fine = stream_arguments("ip", json!({ "app": "Desktop", "codec": "av1", "bitrateKbps": "20000" }).as_object().unwrap()).unwrap();
+        assert_eq!(&fine[3..7], ["--bitrate", "20000", "--video-codec", "AV1"]);
     }
 
     #[test]
