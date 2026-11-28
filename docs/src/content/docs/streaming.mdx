@@ -31,7 +31,7 @@ Each time you **start and open** a VM, GpuVM reads Sunshine's display list throu
 
 On NVIDIA GPUs, GpuVM also sets `nvenc_twopass` to `disabled`: NVENC encodes each frame in a single pass, about 1 ms less per frame. The mean input latency goes from about 13.4 to 11.4 ms. Machines created earlier get it the next time they are opened.
 
-Work inside the VM that lasts until Windows restarts (display mode, capture, audio) is done once per boot through GpuVM's agent, and Windows readiness is read from the agent. Opening a VM that is already on takes about 14 s the first time after it starts and about 3 s after that; from off, about a minute to the picture, mostly Windows booting and Sunshine starting (it tests its encoders before its API answers). **Open** waits for the viewer's first picture.
+Work inside the VM that lasts until Windows restarts (display mode, capture, audio) is done once per boot through GpuVM's agent, and Windows readiness is read from the agent. Opening a VM that is already on takes about 14 s, and about 3 s when it is opened again; from off, about a minute to the picture, mostly Windows booting and Sunshine starting (it tests its encoders before its API answers). **Open** waits for the viewer's first picture.
 
 ## Capture
 

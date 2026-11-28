@@ -31,7 +31,7 @@ Each lab is a folder `labs/NNN-name/` in the repository, with `notes.md` (proced
 
 ## Current labs
 
-Labs 001–007 are open; the status of the others is in [What the labs found so far](#what-the-labs-found-so-far).
+Labs 001–007 are open; the status of the others is in [What the labs found so far](#what-the-labs-found-so-far), and labs 016 and 038–082 are in [Labs 016 and 038–082](#labs-016-and-038082).
 
 | # | Lab | Hypothesis | Candidate |
 |---|---|---|---|
@@ -84,3 +84,81 @@ Labs 004–012 use `max-performance` for both variants.
 - **026 (adopted):** the helper reads the prompt and answers it; end to end the host lists it 1.1–1.2 s after it opens and an answer takes about 5 s. An answer for a prompt that changed is refused. See [Administrator prompts](/docs/architecture/#administrator-prompts).
 - **027 (adopted):** creating a VM went from 162 s, with the host's CPU tasks 4–10x slower and saves waiting up to 100 ms, to 57–84 s with no effect on the host; the first VM of an ISO takes 346 s, also without effect. A plain copy of the 12.5 GB base filled the SSD's fast cache and stalled saves for 300–800 ms; pacing the copy (260 MB/s) removed it. See [Creating the disk](/docs/architecture/#creating-the-disk).
 - **028 (adopted):** the dynamic disk was as fast as the fixed one (filling at 1214–1311 MB/s, same 4 KB latency); the fixed disk's low figures came right after Hyper-V wrote its zeros. `max-performance` now uses a dynamic disk.
+
+### Labs 016 and 038–082
+
+One line per lab, grouped by subject. A lab marked **script** keeps the measurement script in its folder without recorded results.
+
+#### Disks and templates
+
+- **016 (adopted):** a read-only base disk with a differencing disk per machine makes copies in 7.3 s, 2.73 GB after the first boot; the template itself took 159.4 GB of a 200 GB disk.
+- **017 (adopted):** a data disk attaches in 4–9 s and detaches in 3 s with the machine running, imports 200 MB in 1.3 s, and Steam finds the library on it with no manual step.
+- **045 (adopted):** Hyper-V checkpoints fail on GPU machines, so GpuVM has its own restore points (about 1.2 s to create or go back); a compacted copy went from 19.25 to 11.29 GB, and export and import were verified.
+
+#### Streaming and picture
+
+- **038 (script):** compares 8 and 6 processors, 180 and 120 FPS, and with or without the stream in a game benchmark (frame times, decode queue, host CPU).
+- **041 (partly adopted):** turning NVENC's two-pass off cut the mean latency from 13.4 to 11.4 ms; a lower minimum FPS and a shorter windowed frame queue were rejected.
+- **044 (adopted):** screenshots, recordings and last-30-second clips from the viewer's own MP4 writer decode cleanly, sound is +0.9 to +2.5 ms behind, and the live stream shows no measurable cost.
+- **055 (adopted):** desktop duplication loses access after every frame on a GPU machine and only the session's user can start a WGC capture, so GpuVM's Sunshine got a WGC helper: 5 of 5 opens showed the desktop.
+- **056 (adopted):** the viewer froze 1–2.5 minutes into agent sessions from a deadlock in the WGC helper's D3D11 device; with multithread protection a 9-minute run never froze.
+- **057 (partly adopted):** from a one-hour agent session, the capture helper now restarts in 1.4–2.0 s after a crash; waiting for the copy cut black flashes from 80 to 37.5 per minute without removing them.
+- **063 (adopted):** black bands were frames Windows handed over before finishing them (alpha 0); the helper copies a frame again until it is complete, and flashes fell to 0–2 per run at no measurable cost.
+- **066 (inconclusive):** the unfinished-frame check doesn't explain the weaker 60 FPS smoothness (52.0 vs 53.4 updates/s); an open network panel explains part of it, and 3–23 % stutter is still unexplained.
+
+#### Viewer
+
+- **039 (adopted):** the Moonlight-based viewer is driven over a private pipe (connected in 156 ms), runs at Low integrity and shows the picture full screen without a flash over the app.
+- **040 (adopted):** every side-panel widget size passed (400/400) and, after two layouts that failed, every drag (140/140).
+- **043 (partly adopted):** files dropped on the isolated viewer arrive; up to 8 parallel copies were adopted (1 GB at 32–34 MB/s), and faster ways that weakened the separation were rejected.
+- **046 (adopted):** the prompt dock, files, captures and restore points checked together in the installed build; only new widgets missing from older saved boards failed, and that was fixed.
+
+#### Agents
+
+- **047 (adopted):** a Hyper-V socket carries the host–agent channel with about 92 µs round trips (p50) and 420–530 MB/s from guest to host, and the host knows which machine is talking.
+- **048 (adopted):** desktop duplication fails on GpuVM's virtual display while Windows.Graphics.Capture works: a lossless 1280x720 WebP in about 32 ms.
+- **049 (adopted):** input and UI Automation from a helper in the user's session land (action to screen 22.3 ms p50), and elevated windows are reported instead of failing silently.
+- **050 (adopted):** any guest process can open the socket and the host can't tell them apart, so the guest dials the host and both prove a per-machine secret (HMAC).
+- **051 (adopted):** GpuVM's agent end to end: capture in about 21 ms, action to screen 19.8–23.5 ms p50, and the secure desktop and elevated windows refused.
+- **052 (adopted):** the host's agent broker answered `agent.info` in 1.24 ms p50 and a 1280x800 capture in 14.4 ms in a real machine, and refused all 18 hostile-guest cases.
+- **053 (adopted):** the MCP server's tools answer in milliseconds with coordinates on the right pixel, and keeping templates current took a disposable machine from about 330 s to 54–57 s.
+- **054 (adopted):** the agents' screens, request dock and status notch checked with sample data: 336/336 widget checks and 16/16 notch positions.
+- **058 (adopted):** commands run in the background (`run` and `run_result`) so an agent can take screenshots and act meanwhile; its real-machine table was not filled in.
+- **059 (adopted):** drags along paths let agents draw without scripts, and taking control stops a stroke within 0–1 ms; its timing table was not filled in.
+- **060 (adopted):** agent templates get a pinned, signature-checked winget (238 MB per machine); the run inside a machine was not done in this lab.
+- **061 (adopted):** agent recordings are re-encoded as H.264 at 30 fps while recording: 10–35 times smaller (160 MB per minute down to 4.6–16 MB) for about 0.4 of a core.
+- **062 (adopted):** a screenshot right after an action now shows it (0/10 before, 10/10 after) by emptying the capture pool and waiting 30 ms, 38 ms per screenshot.
+
+#### Security
+
+- **042 (adopted):** answering administrator prompts through Hyper-V data exchange instead of PowerShell Direct went from 2140 to 369 ms median, 20 of 20 right.
+- **064 (inconclusive):** a GPU machine can live in a BitLocker-encrypted VHDX (lock 0.3–0.6 s, unlock 0.5 s), with sequential writes about 25 % and random writes about 15 % slower; not built into GpuVM.
+
+#### The Host Compute Service engine
+
+- **065 (adopted later):** machines run through HCS without the Hyper-V role on Windows 10 Pro, 10 Home and 11 Home, with GPU-PV, Hyper-V sockets and network, and the stream matches Hyper-V at auto and 120 FPS.
+- **067 (adopted):** the Rust engine creates, starts (408–489 ms) and deletes a GPU machine without PowerShell or Hyper-V, with the GPU working in the guest and nothing left behind.
+- **068 (adopted):** GpuVM's agent, installed while the machine is off, replaces PowerShell Direct, data exchange and the heartbeat: it answered 4.1 s after the start.
+- **069 (script):** a whole machine's life on HCS (create, start, commands inside, address, delete) through GpuVM's commands, optionally opening the stream.
+
+#### Network isolation on HCS
+
+- **070 (rejected):** HCN endpoint ACLs are stored but not enforced on client Windows, and the switch's WFP extension breaks DHCP.
+- **071 (partly adopted):** a NAT network translates traffic before any WFP filter sees it, so the local network stays reachable; an internal network with host WFP filters leaves only the stream.
+- **072 (rejected):** host WFP filters on the shared network's interface block only the host's gateway address, not the router or the host's address on the local network.
+- **073 (adopted):** an isolated machine reaches the internet through a relay over its Hyper-V socket, with the host checking each destination: TCP and UDP at line speed (101–107 MB/s), connections 2.6 ms slower.
+- **074 (adopted):** the relay through the product's own code survives restarts: internet 14.2 s after the agent answered on the first boot, refused destinations failing in about 2 s.
+- **075 (inconclusive):** looking for rare stalled HTTPS downloads, 80 of 80 answered; kept as a regression check.
+
+#### Starting machines
+
+- **076 (partly adopted):** a second GPU machine sometimes waited about 120 s because Windows removes and adds back the GPU before the guest boots; machines without a GPU are always fast.
+- **079 (adopted):** asking for the GPU another way doesn't avoid that wait, but ending a start whose processors haven't run after 5 s and starting again gave 0 slow starts in 10.
+- **081 (replaced by 082):** only hard power-offs froze one start in three (clean shutdowns: 0 of 7); a restart watchdog hid it.
+- **082 (adopted):** the frozen start was Windows' Automatic Repair after two unexpected shutdowns; with recovery off in the machine's boot configuration, 15 of 15 hard cycles were good and the median start is 0.8 s.
+
+#### Release checks and moving machines
+
+- **077 (script):** the installed GpuVM only: a machine from a template, a command inside, GPU and isolation checked, the stream with a screenshot, shut down and delete.
+- **078 (script):** opens a machine from the installed app as a person does (sidebar, **Start and open**) and passes when the viewer's picture is in front.
+- **080 (script):** builds a machine as GpuVM 1.1 left it on Hyper-V (disk on a template, restore point), moves it with `Move-GpuVMHyperVMachine` and starts it on HCS.

@@ -31,7 +31,7 @@ Cada laboratorio es una carpeta `labs/NNN-nombre/` del repositorio, con `notes.m
 
 ## Laboratorios actuales
 
-Los laboratorios 001 a 007 están abiertos; el estado de los demás está en [Lo que encontraron los laboratorios hasta ahora](#lo-que-encontraron-los-laboratorios-hasta-ahora).
+Los laboratorios 001 a 007 están abiertos; el estado de los demás está en [Lo que encontraron los laboratorios hasta ahora](#lo-que-encontraron-los-laboratorios-hasta-ahora), y los laboratorios 016 y 038–082 en [Laboratorios 016 y 038–082](#laboratorios-016-y-038082).
 
 | # | Laboratorio | Hipótesis | Candidata |
 |---|---|---|---|
@@ -84,3 +84,81 @@ Los laboratorios 004 a 012 usan `max-performance` en las dos variantes.
 - **026 (adoptado):** el ayudante lee el aviso y lo responde; de punta a punta, el equipo lo lista 1,1 a 1,2 s después de que se abre y una respuesta tarda unos 5 s. Se rechaza una respuesta para un aviso que cambió. Consulta [Avisos de administrador](/docs/es/architecture/#avisos-de-administrador).
 - **027 (adoptado):** crear una VM pasó de 162 s, con las tareas de CPU del equipo 4 a 10 veces más lentas y guardados que esperaban hasta 100 ms, a 57–84 s sin efecto en el equipo; la primera VM de un ISO tarda 346 s, también sin efecto. Una copia normal de la base de 12,5 GB llenaba la caché rápida del SSD y frenaba los guardados 300–800 ms; regular la copia (260 MB/s) lo quitó. Consulta [Creación del disco](/docs/es/architecture/#creación-del-disco).
 - **028 (adoptado):** el disco dinámico fue igual de rápido que el fijo (se llenó a 1214–1311 MB/s, misma latencia de 4 KB); los números bajos del fijo aparecieron justo después de que Hyper-V escribiera sus ceros. `max-performance` ahora usa disco dinámico.
+
+### Laboratorios 016 y 038–082
+
+Una línea por laboratorio, agrupados por tema. Un laboratorio marcado **script** guarda en su carpeta el script de medición, sin resultados registrados.
+
+#### Discos y plantillas
+
+- **016 (adoptado):** un disco base de solo lectura con un disco diferencial por máquina crea copias en 7,3 s, con 2,73 GB después del primer arranque; la plantilla en sí ocupó 159,4 GB de un disco de 200 GB.
+- **017 (adoptado):** un disco de datos se conecta en 4–9 s y se desconecta en 3 s con la máquina encendida, importa 200 MB en 1,3 s, y Steam encuentra la biblioteca sin pasos manuales.
+- **045 (adoptado):** los checkpoints de Hyper-V fallan en máquinas con GPU, así que GpuVM tiene sus propios puntos de restauración (unos 1,2 s para crear o volver); una copia compactada pasó de 19,25 a 11,29 GB, y se verificaron la exportación y la importación.
+
+#### Transmisión e imagen
+
+- **038 (script):** compara 8 y 6 procesadores, 180 y 120 FPS, y con o sin transmisión en el benchmark de un juego (tiempos de cuadro, cola de decodificación, CPU del equipo).
+- **041 (adoptado en parte):** desactivar el two-pass de NVENC bajó la latencia media de 13,4 a 11,4 ms; un FPS mínimo menor y una cola de cuadros más corta en ventana se rechazaron.
+- **044 (adoptado):** las capturas, grabaciones y clips de los últimos 30 s del grabador MP4 del visor se decodifican sin errores, el sonido va +0,9 a +2,5 ms atrás, y la transmisión en vivo no muestra costo medible.
+- **055 (adoptado):** la duplicación de escritorio pierde el acceso después de cada cuadro en una máquina con GPU y solo el usuario de la sesión puede iniciar una captura WGC, así que el Sunshine de GpuVM recibió un ayudante WGC: 5 de 5 aperturas mostraron el escritorio.
+- **056 (adoptado):** el visor se congelaba a los 1–2,5 minutos de las sesiones de agente por un bloqueo en el dispositivo D3D11 del ayudante WGC; con protección multihilo, 9 minutos de prueba sin congelarse.
+- **057 (adoptado en parte):** a partir de una sesión de agente de una hora, el ayudante de captura ahora se reinicia en 1,4–2,0 s tras una caída; esperar la copia bajó los destellos negros de 80 a 37,5 por minuto sin quitarlos.
+- **063 (adoptado):** las bandas negras eran cuadros que Windows entregaba antes de terminarlos (alfa 0); el ayudante copia de nuevo un cuadro hasta que está completo, y los destellos bajaron a 0–2 por corrida sin costo medible.
+- **066 (sin conclusión):** la revisión de cuadros sin terminar no explica la menor fluidez a 60 FPS (52,0 vs 53,4 actualizaciones/s); un panel de red abierto explica una parte, y los tirones de 3–23 % siguen sin explicación.
+
+#### Visor
+
+- **039 (adoptado):** el visor basado en Moonlight se controla por una tubería privada (conectada en 156 ms), corre con integridad baja y muestra la imagen en pantalla completa sin destellos sobre la app.
+- **040 (adoptado):** pasaron todos los tamaños de los widgets del panel lateral (400/400) y, tras dos acomodos que fallaron, todos los arrastres (140/140).
+- **043 (adoptado en parte):** los archivos que se sueltan sobre el visor aislado llegan; se adoptaron hasta 8 copias en paralelo (1 GB a 32–34 MB/s), y se rechazaron formas más rápidas que debilitaban la separación.
+- **046 (adoptado):** el dock de avisos, los archivos, las capturas y los puntos de restauración, revisados juntos en la versión instalada; solo fallaron los widgets nuevos que faltaban en tableros guardados antes, y se corrigió.
+
+#### Agentes
+
+- **047 (adoptado):** un socket de Hyper-V lleva el canal entre el equipo y el agente con idas y vueltas de unos 92 µs (p50) y 420–530 MB/s del invitado al equipo, y el equipo sabe qué máquina le habla.
+- **048 (adoptado):** la duplicación de escritorio falla en la pantalla virtual de GpuVM y Windows.Graphics.Capture funciona: un WebP sin pérdida de 1280x720 en unos 32 ms.
+- **049 (adoptado):** la entrada y UI Automation desde un ayudante en la sesión del usuario llegan (de la acción a la pantalla, 22,3 ms p50), y las ventanas elevadas se informan en vez de fallar en silencio.
+- **050 (adoptado):** cualquier proceso del invitado puede abrir el socket y el equipo no los distingue, así que el invitado llama al equipo y ambos prueban un secreto por máquina (HMAC).
+- **051 (adoptado):** el agente de GpuVM de punta a punta: captura en unos 21 ms, de la acción a la pantalla 19,8–23,5 ms p50, y rechaza el escritorio seguro y las ventanas elevadas.
+- **052 (adoptado):** el intermediario de agentes del equipo respondió `agent.info` en 1,24 ms p50 y una captura de 1280x800 en 14,4 ms en una máquina real, y rechazó los 18 casos de invitado hostil.
+- **053 (adoptado):** las herramientas del servidor MCP responden en milisegundos con las coordenadas en el píxel correcto, y mantener las plantillas al día llevó una máquina desechable de unos 330 s a 54–57 s.
+- **054 (adoptado):** las pantallas de agentes, el dock de solicitudes y la muesca de estado, revisados con datos de ejemplo: 336/336 pruebas de widgets y 16/16 posiciones de la muesca.
+- **058 (adoptado):** los comandos corren en segundo plano (`run` y `run_result`) para que un agente tome capturas y actúe mientras tanto; su tabla en máquina real quedó sin llenar.
+- **059 (adoptado):** los arrastres por trayectorias dejan que los agentes dibujen sin scripts, y tomar el control corta un trazo en 0–1 ms; su tabla de tiempos quedó sin llenar.
+- **060 (adoptado):** las plantillas de agente reciben un winget fijado y con firma comprobada (238 MB por máquina); la prueba dentro de una máquina no se hizo en este laboratorio.
+- **061 (adoptado):** las grabaciones de agentes se recodifican en H.264 a 30 fps mientras se graba: de 10 a 35 veces más chicas (de 160 MB por minuto a 4,6–16 MB) por unos 0,4 núcleos.
+- **062 (adoptado):** una captura justo después de una acción ahora la muestra (0/10 antes, 10/10 después) vaciando el pool de captura y esperando 30 ms, 38 ms por captura.
+
+#### Seguridad
+
+- **042 (adoptado):** responder los avisos de administrador por el intercambio de datos de Hyper-V en vez de PowerShell Direct bajó de 2140 a 369 ms de mediana, 20 de 20 correctas.
+- **064 (sin conclusión):** una máquina con GPU puede vivir en un VHDX cifrado con BitLocker (bloquear 0,3–0,6 s, desbloquear 0,5 s), con la escritura secuencial cerca de 25 % y la aleatoria cerca de 15 % más lentas; no se incorporó a GpuVM.
+
+#### El motor del Host Compute Service
+
+- **065 (adoptado después):** las máquinas corren con HCS sin el rol de Hyper-V en Windows 10 Pro, 10 Home y 11 Home, con GPU-PV, sockets de Hyper-V y red, y la transmisión iguala a Hyper-V en automático y a 120 FPS.
+- **067 (adoptado):** el motor en Rust crea, enciende (408–489 ms) y borra una máquina con GPU sin PowerShell ni Hyper-V, con la GPU funcionando en el invitado y sin dejar restos.
+- **068 (adoptado):** el agente de GpuVM, instalado con la máquina apagada, reemplaza PowerShell Direct, el intercambio de datos y el heartbeat: respondió 4,1 s después del encendido.
+- **069 (script):** la vida entera de una máquina en HCS (crear, encender, comandos adentro, dirección, borrar) con los comandos de GpuVM, abriendo opcionalmente la transmisión.
+
+#### Aislamiento de red en HCS
+
+- **070 (rechazado):** las ACL de los endpoints de HCN se guardan pero no se aplican en Windows cliente, y la extensión WFP del conmutador rompe el DHCP.
+- **071 (adoptado en parte):** una red NAT traduce el tráfico antes de que lo vea cualquier filtro WFP, así que la red local sigue al alcance; una red interna con filtros WFP en el equipo deja pasar solo la transmisión.
+- **072 (rechazado):** los filtros WFP del equipo en la interfaz de la red compartida solo bloquean la dirección de la puerta de enlace del equipo, no el router ni la dirección del equipo en la red local.
+- **073 (adoptado):** una máquina aislada llega a internet por un relé sobre su socket de Hyper-V, con el equipo revisando cada destino: TCP y UDP a la velocidad de la línea (101–107 MB/s), conexiones 2,6 ms más lentas.
+- **074 (adoptado):** el relé con el código del propio producto sobrevive a los reinicios: internet 14,2 s después de que respondió el agente en el primer arranque, y los destinos rechazados fallan en unos 2 s.
+- **075 (sin conclusión):** buscando descargas HTTPS que se colgaban rara vez, 80 de 80 respondieron; queda como prueba de regresión.
+
+#### Encender máquinas
+
+- **076 (adoptado en parte):** una segunda máquina con GPU a veces esperaba unos 120 s porque Windows quita y vuelve a agregar la GPU antes de que arranque el invitado; las máquinas sin GPU siempre son rápidas.
+- **079 (adoptado):** pedir la GPU de otra forma no evita esa espera, pero terminar un arranque cuyos procesadores no corrieron a los 5 s y volver a encender dio 0 arranques lentos de 10.
+- **081 (reemplazado por 082):** solo los apagados forzados congelaban uno de cada tres arranques (apagados limpios: 0 de 7); un vigilante que reiniciaba lo ocultaba.
+- **082 (adoptado):** el arranque congelado era la Reparación automática de Windows tras dos apagados inesperados; con la recuperación desactivada en la configuración de arranque de la máquina, 15 de 15 ciclos forzados salieron bien y el arranque mediano es de 0,8 s.
+
+#### Pruebas de lanzamiento y mover máquinas
+
+- **077 (script):** solo el GpuVM instalado: una máquina desde una plantilla, un comando adentro, la GPU y el aislamiento revisados, la transmisión con una captura, apagar y borrar.
+- **078 (script):** abre una máquina desde la app instalada como lo hace una persona (barra lateral, **Encender y abrir**) y pasa cuando la imagen del visor queda al frente.
+- **080 (script):** arma una máquina como la dejaba GpuVM 1.1 en Hyper-V (disco sobre una plantilla, punto de restauración), la mueve con `Move-GpuVMHyperVMachine` y la enciende en HCS.

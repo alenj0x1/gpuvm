@@ -31,7 +31,7 @@ Cada vez que haces **Encender y abrir**, GpuVM lee la lista de pantallas de Suns
 
 En GPUs NVIDIA, GpuVM además pone `nvenc_twopass` en `disabled`: NVENC codifica cada cuadro en una sola pasada, alrededor de 1 ms menos por cuadro. La latencia media de entrada baja de unos 13,4 a 11,4 ms. Las máquinas creadas antes lo reciben la próxima vez que se abren.
 
-Lo que dura dentro de la VM hasta que Windows se reinicia (modo de pantalla, captura, audio) se hace una vez por arranque a través del agente de GpuVM, y Windows se da por listo según el agente. Abrir una VM ya encendida tarda unos 14 s la primera vez después de encenderla y unos 3 s las siguientes; apagada, cerca de un minuto hasta la imagen, casi todo en que arranquen Windows y Sunshine (que prueba sus codificadores antes de que responda su API). **Abrir** espera la primera imagen del visor.
+Lo que dura dentro de la VM hasta que Windows se reinicia (modo de pantalla, captura, audio) se hace una vez por arranque a través del agente de GpuVM, y Windows se da por listo según el agente. Abrir una VM ya encendida tarda unos 14 s, y unos 3 s al volver a abrirla; apagada, cerca de un minuto hasta la imagen, casi todo en que arranquen Windows y Sunshine (que prueba sus codificadores antes de que responda su API). **Abrir** espera la primera imagen del visor.
 
 ## Captura
 
