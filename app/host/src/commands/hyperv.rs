@@ -95,7 +95,22 @@ fn remove_legacy(id: &str) -> Result<(), String> {
     }
 }
 
-fn move_one(root: &Path, dir: &Path, name: &str, mut saved: Value, notes: &mut Vec<String>, dry: bool, ctx: &mut Ctx) -> Result<bool, String> {
+type Register<'a> = dyn FnMut(&Path, &str, &Value, &mut Ctx) -> Result<Value, String> + 'a;
+
+// GpuVM's machine around the disk, and its agent; the record goes again when the agent can't be installed.
+fn register(root: &Path, name: &str, config: &Value, ctx: &mut Ctx) -> Result<Value, String> {
+    machine_from_disk(root, name, config, machine::DiskSource::InPlace)?;
+    install_agent(root, name, ctx).inspect_err(|_| {
+        let _ = std::fs::remove_file(root.join(name).join("hcs-machine.json"));
+    })
+}
+
+fn move_one(root: &Path, dir: &Path, name: &str, saved: Value, notes: &mut Vec<String>, dry: bool, ctx: &mut Ctx) -> Result<bool, String> {
+    move_one_with(root, dir, name, saved, notes, dry, ctx, &mut register)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn move_one_with(root: &Path, dir: &Path, name: &str, mut saved: Value, notes: &mut Vec<String>, dry: bool, ctx: &mut Ctx, register: &mut Register) -> Result<bool, String> {
     let hv = legacy_machine(name);
     if let Some(h) = hv.as_ref().filter(|h| h.state != "Off") {
         return Err(format!("it is {} in Hyper-V; shut it down there and open GpuVM again", h.state.to_lowercase()));
@@ -119,13 +134,7 @@ fn move_one(root: &Path, dir: &Path, name: &str, mut saved: Value, notes: &mut V
         }
         std::fs::rename(&vhd, &target).map_err(|e| e.to_string())?;
     }
-    let made = (|| {
-        machine_from_disk(root, name, &saved["config"], machine::DiskSource::InPlace)?;
-        install_agent(root, name, ctx).inspect_err(|_| {
-            let _ = std::fs::remove_file(dir.join("hcs-machine.json"));
-        })
-    })();
-    let agent = match made {
+    let agent = match register(root, name, &saved["config"], ctx) {
         Ok(a) => a,
         Err(e) => {
             if moved_disk {
@@ -183,6 +192,20 @@ mod tests {
         std::fs::write(&inside_path, "disk").unwrap();
         assert!(!move_one(&root, &dir, "t55c-old1", missing, &mut notes, true, &mut ctx).unwrap());
         assert!(inside_path.exists() && !dir.join("disk.vhdx").exists());
+
+        // The agent can't be installed: the disk goes back to where Hyper-V had it and the state stays as it was.
+        let before = json!({ "backend": "hyperv-gpup", "vhdPath": inside_path, "config": { "vm": {} } });
+        std::fs::write(dir.join("gpuvm.json"), before.to_string()).unwrap();
+        let mut tried = 0;
+        let mut failing = |_: &Path, n: &str, _: &Value, _: &mut Ctx| -> Result<Value, String> {
+            tried += 1;
+            assert!(dir.join("disk.vhdx").exists(), "registered around disk.vhdx");
+            Err(format!("{n}'s agent didn't install"))
+        };
+        let e = move_one_with(&root, &dir, "t55c-old1", before.clone(), &mut notes, false, &mut ctx, &mut failing).unwrap_err();
+        assert!(e.contains("didn't install") && tried == 1);
+        assert!(inside_path.exists() && !dir.join("disk.vhdx").exists(), "the disk is back");
+        assert_eq!(std::fs::read_to_string(dir.join("gpuvm.json")).unwrap(), before.to_string());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
