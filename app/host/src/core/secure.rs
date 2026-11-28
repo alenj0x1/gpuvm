@@ -41,7 +41,21 @@ pub fn unprotect(hex: &str) -> Result<String, String> {
 // New-RandomPassword: 24 characters from an alphabet without look-alikes.
 pub fn random_password() -> String {
     const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    crate::wire::random::<24>().iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+    password_from(ALPHABET, 24, || crate::wire::random::<32>())
+}
+
+// Every character equally likely: bytes at or above the largest multiple of the alphabet's size are dropped.
+fn password_from(alphabet: &[u8], len: usize, mut random: impl FnMut() -> [u8; 32]) -> String {
+    let limit = 256 - 256 % alphabet.len();
+    let mut out = String::with_capacity(len);
+    while out.len() < len {
+        for b in random() {
+            if (b as usize) < limit && out.len() < len {
+                out.push(alphabet[b as usize % alphabet.len()] as char);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -57,5 +71,17 @@ mod tests {
         let p = random_password();
         assert_eq!(p.len(), 24);
         assert!(!p.contains(['l', 'I', 'O', '0', '1']));
+    }
+
+    // Every byte value fed once: with plain modulo the first 256 % 57 = 28 letters came up 5 times and the rest 4.
+    #[test]
+    fn every_password_character_is_equally_likely() {
+        let alphabet = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let mut next = 0u8;
+        let bytes = || std::array::from_fn::<u8, 32, _>(|_| { let b = next; next = next.wrapping_add(1); b });
+        let text = password_from(alphabet, 57 * 4, bytes);
+        for c in alphabet {
+            assert_eq!(text.bytes().filter(|b| b == c).count(), 4, "{}", *c as char);
+        }
     }
 }
