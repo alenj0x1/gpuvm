@@ -50,6 +50,7 @@ function Get-CoveringSuites([string]$Path) {
         '^app/src-tauri/src/mcp/'                         = '20-agent-tools', '25-agent-more', '35-person-input', '55-settings-library'
         '^app/src-tauri/src/(capture|recording|replay)'   = '35-person-input', '40-person-viewer', '55-settings-library'
         '^app/src-tauri/src/(lib|tray|notices|diag)\.rs$' = '10-app-pages', '50-system', '95-tray-notices'
+        '^app/src-tauri/src/prompt\.rs$'                  = '35-person-input', '95-tray-notices'
         '^app/host/'                                      = '20-agent-tools', '25-agent-more', '50-system', '90-shutdown'
         '^app/src/(Preferences|prefs|PlacementEditor)'    = '10-app-pages', '55-settings-library'
         '^app/src/(StatusNotch|AgentDock|AgentLive|ViewerWidgets)' = '30-agent-overlays', '35-person-input'

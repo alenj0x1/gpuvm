@@ -1,5 +1,6 @@
 # What the person's mouse and keyboard do while an agent holds the machine: hovering, typing, taking control (by
-# input or by the button), handing back, the administrator dock, dropping a file, and the Clipboard and Capture widgets.
+# input or by the button), handing back, an administrator prompt (in the picture, or on GpuVM's card while the picture is
+# hidden), dropping a file, and the Clipboard and Capture widgets.
 if (-not ('PI35' -as [type])) {
     Add-Type @'
 using System; using System.Runtime.InteropServices;
@@ -20,6 +21,7 @@ public static class PI35 {
       if (shift) Key(0x10, false); Key(vk, false); Key(vk, true); if (shift) Key(0x10, true); }
   }
   public static void Place(IntPtr h, int x, int y, int w, int hh) { MoveWindow(h, x, y, w, hh, true); }
+  public static void Press(byte vk) { Key(vk, false); Key(vk, true); }
 }
 '@
 }
@@ -329,7 +331,8 @@ function Test-PiRequestHuman($Ctx, [string]$Vm) {
     Check 'request_human: a real click on Return to agent hands the machine back' ($pressed -and $answer -match 'handed .* back') $answer
 }
 
-function Find-PiAdminDock {
+# GpuVM's own Allow and Deny for an administrator prompt (the card shown while the machine's picture isn't).
+function Find-PiAdminCard {
     $app = Get-App
     if (-not $app) { return $null }
     foreach ($w in Get-AppWindows) {
@@ -338,40 +341,92 @@ function Find-PiAdminDock {
             $root = Get-Element $w.Handle
             $deny = Find-Named $root '^\W*(Deny|Rechazar)\W*$' ([Windows.Automation.ControlType]::Button)
             if (-not $deny -or -not (Find-Named $root '^\W*(Allow|Permitir)\W*$' ([Windows.Automation.ControlType]::Button))) { continue }
-            $box = $null
-            foreach ($e in $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
-                if ($e.Current.ClassName -match '(^|\s)dock(\s|$)') { $box = $e.Current.BoundingRectangle; break }
-            }
-            if (-not $box) { $box = $deny.Current.BoundingRectangle }
-            return [pscustomobject]@{ Root = $root; Deny = $deny; Window = $w.Handle; X = [int]$box.X; Y = [int]$box.Y; W = [int]$box.Width; H = [int]$box.Height }
+            if ((Get-Texts $root) -notmatch 'administrator permission|permiso de administrador') { continue }
+            return [pscustomobject]@{ Root = $root; Deny = $deny; Window = $w.Handle }
         } catch { }
     }
     $null
 }
 
+function Get-PiPromptCount([string]$Vm) { @(Get-GpuVMAdminPrompt -ErrorAction SilentlyContinue | Where-Object { $_.name -eq $Vm }).Count }
+
+function Get-PiPictureSample {
+    $v = Get-PiViewer
+    if (-not $v) { return $null }
+    $bmp = Grab ($v.X + [int]($v.W * 0.25)) ($v.Y + [int]($v.H * 0.25)) ([int]($v.W * 0.5)) ([int]($v.H * 0.5))
+    $b = Bytes $bmp; $bmp.Dispose()
+    , $b
+}
+
+# Share of sampled pixels that differ clearly between two grabs of the same region.
+function Get-PiChanged([byte[]]$A, [byte[]]$B) {
+    if (-not $A -or -not $B -or $A.Length -ne $B.Length) { return 0 }
+    $n = 0; $changed = 0
+    for ($i = 0; $i + 3 -lt $A.Length; $i += 400) {
+        $n++
+        if ([Math]::Abs($A[$i] - $B[$i]) + [Math]::Abs($A[$i + 1] - $B[$i + 1]) + [Math]::Abs($A[$i + 2] - $B[$i + 2]) -gt 60) { $changed++ }
+    }
+    $changed / [Math]::Max(1, $n)
+}
+
+function Close-PiPrompt([string]$Vm) {
+    if (-not (Get-PiPromptCount $Vm)) { return }
+    try { $null = Resolve-GpuVMAdminPrompt -Name $Vm -Answer Deny -PromptId (@(Get-GpuVMAdminPrompt | Where-Object { $_.name -eq $Vm })[0].id) } catch { }
+    $null = Wait-For { -not (Get-PiPromptCount $Vm) } 10
+}
+
 function Test-PiAdminPrompt($Ctx, [string]$Vm) {
     $null = Use-Machine $Ctx
-    $st = @{ Run = '' }
-    Check-NoFlash 'admin dock appearing' { $st.Run = Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = 'Start-Process cmd -Verb RunAs'; background = $true; intent = 'Asking for administrator rights' } } 7000 -PictureChanges -TopShare 0.15
-    $dock = Wait-For { Find-PiAdminDock } 30
-    if (-not $dock) {
-        Shot 'person-input-no-admin-dock'
-        Check 'admin prompt: GpuVM''s dock with Allow and Deny drops over the picture' $false "no dock within 30 s after the UAC prompt was asked for; run: $($st.Run)"
-        return
+    $raise = { Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = 'Start-Process cmd -Verb RunAs'; background = $true; intent = 'Asking for administrator rights' } }
+    try {
+        Start-Sleep -Seconds 2
+        $before = Get-PiPictureSample
+        $run = & $raise
+        $listed = Wait-For { Get-PiPromptCount $Vm } 30
+        Check 'admin prompt: the machine reports the open prompt' ([bool]$listed) "run: $run"
+        if (-not $listed) { Shot 'person-input-no-admin-prompt'; return }
+        $covered = Wait-For { Find-PiAdminCard } 4
+        Check 'admin prompt: GpuVM shows nothing for it while the picture is on screen' (-not $covered) $(if ($covered) { Get-Texts $covered.Root } else { '' })
+        $changed = Wait-For { $c = Get-PiChanged $before (Get-PiPictureSample); if ($c -ge 0.2) { $c } } 10
+        Shot 'person-input-admin-prompt-in-picture'
+        Check 'admin prompt: it shows in the picture' ([bool]$changed) ("{0:P0} of the middle of the picture changed" -f (Get-PiChanged $before (Get-PiPictureSample)))
+
+        # UAC is the person's: the agent's keys don't reach the secure screen.
+        $refused = Invoke-Tool $Ctx.Mcp 'key' @{ machine = $Vm; keys = 'escape' }
+        Check 'admin prompt: the agent''s key is refused while it is open' ($refused -match 'secure screen|only the person') $refused
+        Check 'admin prompt: the agent''s key left it open' ([bool](Get-PiPromptCount $Vm)) ''
+
+        # The person answers in the picture: a click on the dimmed screen beside the prompt, then Escape (No).
+        $clicked = Click-PiPicture 0.08 0.5
+        Start-Sleep -Milliseconds 600
+        if (Get-PiPromptCount $Vm) { $null = Click-PiPicture 0.08 0.5; Start-Sleep -Milliseconds 400 }
+        $front = [E2E]::Foreground()
+        [PI35]::Press(0x1B)
+        $gone = Wait-For { -not (Get-PiPromptCount $Vm) } 10
+        Check 'admin prompt: Escape in the picture answers No' ($clicked -and $gone) "foreground: $front"
+        $count = Wait-For { $c = Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = '@(Get-Process consent -ErrorAction SilentlyContinue).Count' }; if ($c -match '(?m)^\s*0\s*$') { $c } } 15
+        Check 'admin prompt: after No no consent.exe runs in the machine' ([bool]$count) ''
+        $null = Return-PiAgent $Ctx $Vm
+
+        # With the picture hidden (Home), the prompt comes on GpuVM's card.
+        $null = Use-Machine $Ctx
+        if ([E2E]::Foreground() -notlike 'GpuVMViewer/*') { $null = Click-PiPicture 0.35 0.5; Start-Sleep -Milliseconds 400 }
+        [E2E]::Combo([byte][char]'H')
+        $hidden = Wait-For { $v = Get-PiViewer; -not $v -or [E2E]::ProcessNameAt($v.X + [int]($v.W / 2), $v.Y + [int]($v.H / 2)) -ne 'GpuVMViewer' } 8
+        Check 'admin prompt: Ctrl+Alt+Shift+H hides the picture' ([bool]$hidden) ''
+        $run = & $raise
+        $card = Wait-For { $x = Find-PiAdminCard; if ($x -and $x.Deny.Current.IsEnabled) { $x } } 30
+        Check 'admin prompt: with the picture hidden, GpuVM''s card asks with Allow and Deny' ([bool]$card) "run: $run"
+        if (-not $card) { Shot 'person-input-no-admin-card'; return }
+        Shot 'person-input-admin-card'
+        $pressed = Click-InWindow $card.Deny $card.Window
+        $closed = Wait-For { -not (Get-PiPromptCount $Vm) -and -not (Find-PiAdminCard) } 15
+        Check 'admin prompt: a real click on Deny on the card answers it and closes the card' ($pressed -and $closed) ''
     }
-    Check 'admin prompt: GpuVM''s dock with Allow and Deny drops over the picture' $true (Get-Texts $dock.Root)
-    Check-Drawn 'admin dock' $dock
-    $v = Get-PiViewer
-    Check 'admin prompt: the dock is over the picture' ($v -and $dock.X -ge $v.X - 2 -and $dock.X + $dock.W -le $v.X + $v.W + 2 -and $dock.Y -ge $v.Y - 2 -and $dock.Y + $dock.H -le $v.Y + $v.H + 2) "dock $($dock.X),$($dock.Y) $($dock.W)x$($dock.H)"
-    Shot 'person-input-admin-dock'
-    $d = Wait-For { $x = Find-PiAdminDock; if ($x -and $x.Deny.Current.IsEnabled) { $x } } 5
-    $pressed = $d -and (Click-InWindow $d.Deny $d.Window)
-    $gone = Wait-For { -not (Find-PiAdminDock) } 10
-    Check 'admin prompt: a real click on Deny closes the dock' ($pressed -and $gone) ''
-    # Left open, the prompt would hold the machine's secure screen for the rest of the suite.
-    if (-not $gone) { $left = Find-PiAdminDock; if ($left) { $null = Invoke-Element $left.Deny; $null = Wait-For { -not (Find-PiAdminDock) } 10 } }
-    $count = Wait-For { $c = Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = '@(Get-Process consent -ErrorAction SilentlyContinue).Count' }; if ($c -match '(?m)^\s*0\s*$') { $c } } 15
-    Check 'admin prompt: after Deny no consent.exe runs in the machine' ([bool]$count) $(if ($count) { $count } else { Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = 'Get-Process consent -ErrorAction SilentlyContinue | Format-Table -HideTableHeaders Id, SessionId | Out-String' } })
+    finally {
+        # Left open, the prompt would hold the machine's secure screen for the rest of the suite.
+        Close-PiPrompt $Vm
+    }
 }
 
 function Test-PiDrop($Ctx, [string]$Vm, [string]$Tag) {
