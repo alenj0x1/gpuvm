@@ -37,8 +37,8 @@ fn agent_up(name: &str) -> bool {
     broker::agent(name, "sys.info", json!({}), 10).is_ok()
 }
 
-pub fn assert_free_memory(required_gb: f64) -> Result<(), String> {
-    let free = gb(sys::memory().free);
+pub fn assert_free_memory(required_gb: f64, extra_free_gb: f64) -> Result<(), String> {
+    let free = gb(sys::memory().free) + extra_free_gb;
     if free < required_gb + 0.3 {
         let need = ((required_gb + 0.3) * 10.0).ceil() / 10.0;
         let have = (free * 10.0).floor() / 10.0;
@@ -159,7 +159,7 @@ pub fn invoke(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     match action {
         "Start" => {
             if power_state(&m) == "Off" {
-                assert_free_memory(gb(m.memory_mb << 20))?;
+                assert_free_memory(gb(m.memory_mb << 20), 0.0)?;
             }
             let saved = state::load(&root, name).ok();
             if saved.is_some() {

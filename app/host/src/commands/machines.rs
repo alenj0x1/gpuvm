@@ -118,6 +118,12 @@ fn whole_max0(x: f64) -> f64 {
     f64::max(0.0, round(x, 0))
 }
 
+// The budget for a disk that is about to grow: read again, not from the 30 s cache.
+pub fn fresh_budget(root: &Path, disk: &Path, owner: Option<&str>) -> Value {
+    *DISKS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    budget(disk, owner, &vms(root))
+}
+
 fn fitting_gb(free_gb: f64) -> i64 {
     let fit = (free_gb - 0.3).floor();
     if fit < 4.0 { 0 } else { fit as i64 }

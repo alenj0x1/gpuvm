@@ -6,6 +6,7 @@ mod lifecycle;
 mod machines;
 mod points;
 mod power;
+mod settings;
 mod shared;
 mod templates;
 
@@ -41,9 +42,11 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
     ("Restore-GpuVMRestorePoint", points::restore),
+    ("Set-GpuVM", settings::set),
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
     ("Stop-GpuVMAll", housekeeping::stop_all),
+    ("Update-GpuVMSettings", settings::update),
 ];
 
 pub fn find(cmd: &str) -> Option<Native> {

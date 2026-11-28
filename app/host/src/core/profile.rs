@@ -90,6 +90,103 @@ pub fn settings(config: &Value) -> Value {
     })
 }
 
+fn num(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn one_of(v: &Value, allowed: &[&str]) -> bool {
+    let t = text(v);
+    allowed.iter().any(|a| a.eq_ignore_ascii_case(&t))
+}
+
+// What is wrong with a resolved profile, as the module words it (empty when it can be used).
+pub fn problems(config: &Value, host_threads: u32, host_memory_gb: f64) -> Vec<String> {
+    let mut out = Vec::new();
+    let vm = &config["vm"];
+    if !js::truthy(&config["backend"]) {
+        out.push("\"backend\" is missing.".to_string());
+    }
+    if !js::truthy(vm) {
+        out.push("The \"vm\" section is missing.".to_string());
+        return out;
+    }
+    let cpu = num(&vm["cpu"]["count"]);
+    if cpu.is_none_or(|c| c < 2.0) {
+        out.push("vm.cpu.count must be at least 2 (Windows 11 requires it).".into());
+    }
+    if host_threads > 0 && cpu.is_some_and(|c| c >= host_threads as f64) {
+        out.push(format!("vm.cpu.count ({}) must leave at least one thread to the host (it has {host_threads}).", text(&vm["cpu"]["count"])));
+    }
+    let mem = num(&vm["memoryGB"]);
+    if mem.is_none_or(|m| m < 4.0) {
+        out.push("vm.memoryGB must be at least 4 (Windows 11 requires it).".into());
+    }
+    if host_memory_gb > 0.0 && mem.is_some_and(|m| m > host_memory_gb - 4.0) {
+        out.push(format!("vm.memoryGB ({}) leaves less than 4 GB to the host (it has {} GB).", text(&vm["memoryGB"]), super::round(host_memory_gb, 1)));
+    }
+    if !one_of(&vm["disk"]["type"], &["Dynamic", "Fixed", "Differencing"]) {
+        out.push("vm.disk.type must be \"Dynamic\" or \"Fixed\".".into());
+    }
+    if num(&vm["disk"]["sizeGB"]).is_none_or(|s| s < 64.0) {
+        out.push("vm.disk.sizeGB must be at least 64.".into());
+    }
+    let streaming = &config["streaming"];
+    if js::truthy(streaming) {
+        if !one_of(&streaming["provider"], &["sunshine", "none"]) {
+            out.push("streaming.provider must be \"sunshine\" or \"none\".".into());
+        }
+        if js::truthy(&streaming["audio"]) && !one_of(&streaming["audio"], &["usb", "vbcable", "none"]) {
+            out.push("streaming.audio must be \"usb\" or \"none\".".into());
+        }
+        let client = &streaming["client"];
+        if js::truthy(client) {
+            let res = text(&client["resolution"]);
+            let valid_res = res.split_once(['x', 'X']).is_some_and(|(w, h)| [w, h].iter().all(|p| (3..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())));
+            if js::truthy(&client["resolution"]) && !valid_res {
+                out.push("streaming.client.resolution must look like 1920x1080.".into());
+            }
+            if js::truthy(&client["fps"]) && num(&client["fps"]).is_none_or(|f| !(10.0..=480.0).contains(&f)) {
+                out.push("streaming.client.fps goes from 10 to 480.".into());
+            }
+            if js::truthy(&client["codec"]) && !one_of(&client["codec"], &["auto", "H.264", "HEVC", "AV1"]) {
+                out.push("streaming.client.codec must be auto, H.264, HEVC or AV1.".into());
+            }
+            if js::truthy(&client["displayMode"]) && !one_of(&client["displayMode"], &["fullscreen", "windowed", "borderless"]) {
+                out.push("streaming.client.displayMode must be fullscreen, windowed or borderless.".into());
+            }
+        }
+        if js::truthy(&streaming["disableHyperVVideo"]) && !js::truthy(&streaming["virtualDisplay"]) {
+            out.push("streaming.disableHyperVVideo needs virtualDisplay; without a virtual display the VM would have no screen.".into());
+        }
+    }
+    let guest = &config["guest"];
+    if let Some(apps) = guest.get("apps").filter(|a| js::truthy(a)) {
+        let catalog = js::read(&paths::repo_root().join("apps").join("catalog.json")).map(|c| c["apps"].clone()).unwrap_or(Value::Null);
+        let list: Vec<Value> = match apps { Value::Array(a) => a.clone(), other => vec![other.clone()] };
+        for app in list {
+            let id = text(&app);
+            if !catalog.as_object().is_some_and(|c| c.keys().any(|k| k.eq_ignore_ascii_case(&id))) {
+                out.push(format!("guest.apps: the app '{id}' isn't in the catalog."));
+            }
+        }
+    }
+    if guest.get("cleanup").is_some() && !one_of(&guest["cleanup"], &["none", "privacy", "apps", "minimal"]) {
+        out.push("guest.cleanup must be none, privacy, apps or minimal.".into());
+    }
+    if js::truthy(&config["iso"]) && !text(&config["iso"]).to_lowercase().ends_with(".iso") {
+        out.push("iso must be the path to an .iso file.".into());
+    }
+    out
+}
+
 fn json_files(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect())
