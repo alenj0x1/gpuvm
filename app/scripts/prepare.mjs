@@ -1,52 +1,11 @@
-// Bundled PowerShell 7: the Store's PowerShell won't run in processes started by a service (no package identity).
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "..");
-const cache = join(app, ".cache");
-const tools = JSON.parse(readFileSync(join(app, "tools.json"), "utf8"));
+const powershell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 
-function sha256(file) {
-  return new Promise((resolve, reject) => {
-    const hash = createHash("sha256");
-    createReadStream(file).on("data", (d) => hash.update(d)).on("end", () => resolve(hash.digest("hex"))).on("error", reject);
-  });
-}
-
-async function download(url, file, expected) {
-  if (existsSync(file) && (await sha256(file)) === expected) return;
-  console.log(`Descargando ${url}`);
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
-  const partial = `${file}.part`;
-  writeFileSync(partial, Buffer.from(await response.arrayBuffer()));
-  const actual = await sha256(partial);
-  if (actual !== expected) {
-    rmSync(partial);
-    throw new Error(`SHA-256 distinto para ${url}: ${actual}`);
-  }
-  renameSync(partial, file);
-}
-
-mkdirSync(cache, { recursive: true });
-
-const pwsh = tools.pwsh;
-const zip = join(cache, `PowerShell-${pwsh.version}-win-x64.zip`);
-const dest = join(cache, "pwsh");
-const stamp = join(dest, ".version");
-await download(pwsh.url, zip, pwsh.sha256);
-if (!existsSync(stamp) || readFileSync(stamp, "utf8") !== pwsh.version) {
-  rmSync(dest, { recursive: true, force: true });
-  mkdirSync(dest);
-  // Windows' own tar (Git's breaks on "C:" paths).
-  execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), ["-xf", zip, "-C", dest], { stdio: "inherit" });
-  writeFileSync(stamp, pwsh.version);
-}
-
-execFileSync("pwsh", ["-NoProfile", "-File", join(app, "..", "guest", "agent", "build.ps1")], { stdio: "inherit" });
+execFileSync(powershell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "..", "guest", "agent", "build.ps1")], { stdio: "inherit" });
 
 // Always into host/target (tauri.conf.json reads it there), whatever CARGO_TARGET_DIR says.
 execFileSync("cargo", ["build", "--release", "--manifest-path", join(app, "host", "Cargo.toml"), "--target-dir", join(app, "host", "target")], { stdio: "inherit" });

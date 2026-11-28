@@ -34,7 +34,6 @@
       "nsis"
     ],
     "resources": {
-      "../../src/": "gpuvm/src/",
       "../../profiles/": "gpuvm/profiles/",
       "../../guest/": "gpuvm/guest/",
       "../../templates/": "gpuvm/templates/",
@@ -42,7 +41,6 @@
       "../../apps/": "gpuvm/apps/",
       "../../viewer/": "gpuvm/viewer/",
       "../../sunshine/": "gpuvm/sunshine/",
-      "../.cache/pwsh/": "pwsh/",
       "../host/target/release/gpuvm-host.exe": "gpuvm-host.exe"
     },
     "windows": {

@@ -1,12 +1,15 @@
 ; The GpuVM service (gpuvm-host.exe) runs the virtual machines for the app, which runs without administrator.
 
 !macro NSIS_HOOK_PREINSTALL
-  ; Updating: stop the service so its files can be replaced (its PowerShell bridges stop with it).
+  ; Updating: stop the service so its files can be replaced (its workers stop with it).
   IfFileExists "$INSTDIR\gpuvm-host.exe" 0 +2
     nsExec::Exec '"$INSTDIR\gpuvm-host.exe" stop'
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; Left by versions that ran a PowerShell module: nothing runs them any more.
+  RMDir /r "$INSTDIR\pwsh"
+  RMDir /r "$INSTDIR\gpuvm\src"
   nsExec::Exec '"$INSTDIR\gpuvm-host.exe" install'
   Pop $0
   StrCmp $0 "0" +2
