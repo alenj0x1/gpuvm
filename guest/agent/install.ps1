@@ -1,4 +1,4 @@
-# Run over PowerShell Direct as a script block or Invoke-Command -FilePath: guests keep the Restricted execution policy.
+# Run through GpuVM's agent as a script block (guests keep the Restricted execution policy).
 # When rebootNeeded, restart from inside the guest: Restart-VM -Force right after the install loses its registry changes.
 [CmdletBinding()]
 param(
@@ -9,6 +9,10 @@ param(
     [switch]$RemoveUser,
     [switch]$PrepareTemplate,
     [switch]$Full,
+    # The agent's program, service and secret are in place already (GpuVM writes them into the disk before the first
+    # boot) and this runs through that very service: only the agent's user and sign-in are set up, the service is left
+    # running.
+    [switch]$KeepService,
     [string]$ExpectedSha256,
     # Empty: keep what is recorded; '-': remove it.
     [ValidatePattern('^(|-|[0-9]{4}x[0-9]{3,4}@[0-9]{2,3})\z')][string]$StreamMode = ''
@@ -440,7 +444,7 @@ $newVersion = (& $srcExe version 2>$null | Out-String).Trim()
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
 $oldVersion = if (Test-Path $Exe) { (& $Exe version 2>$null | Out-String).Trim() } else { '' }
-if (-not $Full -and $svc -and $user -and $SignInAs -eq 'agent' -and $oldVersion -and $oldVersion -eq $newVersion) {
+if (-not $Full -and -not $KeepService -and $svc -and $user -and $SignInAs -eq 'agent' -and $oldVersion -and $oldVersion -eq $newVersion) {
     Stop-Agent
     Initialize-DataDir
     if ($Secret) { [IO.File]::WriteAllBytes((Join-Path $DataDir 'secret'), $Secret) }
@@ -463,23 +467,29 @@ if (-not $Full -and $svc -and $user -and $SignInAs -eq 'agent' -and $oldVersion 
     return
 }
 
-Initialize-DataDir
-if ($Secret) {
-    [IO.File]::WriteAllBytes((Join-Path $DataDir 'secret'), $Secret)
-    Set-ProtectedAcl $DataDir $false
+if ($KeepService) {
+    if (-not $svc -or -not (Test-Path -LiteralPath $Exe)) { throw "GpuVM's agent isn't installed in this machine." }
+    $version = (& $Exe version 2>$null | Out-String).Trim()
 }
+else {
+    Initialize-DataDir
+    if ($Secret) {
+        [IO.File]::WriteAllBytes((Join-Path $DataDir 'secret'), $Secret)
+        Set-ProtectedAcl $DataDir $false
+    }
 
-if ($svc) { Stop-Agent }
-if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir -Force | Out-Null }
-Copy-Item -LiteralPath $srcExe -Destination $Exe -Force
-Set-ProtectedAcl $AppDir $true
-$version = (& $Exe version 2>$null | Out-String).Trim()
-if (-not $svc) {
-    New-Service -Name $ServiceName -BinaryPathName "`"$Exe`" service" -DisplayName 'GpuVM Agent' `
-        -Description 'Lets GpuVM on the host drive this machine for AI agents (screen, input, UI Automation, commands as the agent user). Approvals stay with the person.' `
-        -StartupType Automatic | Out-Null
+    if ($svc) { Stop-Agent }
+    if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir -Force | Out-Null }
+    Copy-Item -LiteralPath $srcExe -Destination $Exe -Force
+    Set-ProtectedAcl $AppDir $true
+    $version = (& $Exe version 2>$null | Out-String).Trim()
+    if (-not $svc) {
+        New-Service -Name $ServiceName -BinaryPathName "`"$Exe`" service" -DisplayName 'GpuVM Agent' `
+            -Description 'Lets GpuVM on the host drive this machine for AI agents (screen, input, UI Automation, commands as the agent user). Approvals stay with the person.' `
+            -StartupType Automatic | Out-Null
+    }
+    & sc.exe failure $ServiceName reset= 86400 actions= restart/2000/restart/2000/restart/10000 | Out-Null
 }
-& sc.exe failure $ServiceName reset= 86400 actions= restart/2000/restart/2000/restart/10000 | Out-Null
 
 $password = New-Password
 $secure = ConvertTo-SecureString $password -AsPlainText -Force
@@ -582,7 +592,7 @@ if ($SignInAs -eq 'agent') {
     $reboot = Restore-PreviousAutologon
 }
 
-Start-Service -Name $ServiceName
+if (-not $KeepService) { Start-Service -Name $ServiceName }
 $secretState = if (Test-Path (Join-Path $DataDir 'secret')) { 'present' } else { 'missing' }
 if ($secretState -eq 'missing') { $notes.Add("copy the 32-byte secret to $DataDir\secret (Copy-VMFile); the service dials the host once it is there") }
 

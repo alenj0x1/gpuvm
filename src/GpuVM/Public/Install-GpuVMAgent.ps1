@@ -1,14 +1,14 @@
 function Install-GpuVMAgent {
     <#
     .SYNOPSIS
-    Installs (or reinstalls) GpuVM's agent inside a running VM, with a new per-VM secret and a new password for the
-    standard Windows user `agent` it works as. Also the fast path for a copy of a template that already has the agent.
+    Makes a running VM an agent machine: the standard Windows user `agent` it works as gets a new password and the
+    automatic sign-in, for a new machine or a copy of a template.
 
     .DESCRIPTION
-    The secret is kept on this PC with DPAPI, readable by SYSTEM only (the GpuVM service). Over PowerShell Direct,
-    with the machine's saved administrator account, the agent is installed or updated, the secret is written in the
-    guest for SYSTEM and Administrators only, and `agent` gets a new password (kept with DPAPI in gpuvm.json). When
-    the installer asks for it, the machine is shut down and started again (a power cycle, not a restart).
+    The agent's program, its service and its per-VM secret are written into the machine's disk before its first boot
+    (the secret is kept on this PC with DPAPI, readable by SYSTEM only). This runs the installer in the machine through
+    the agent, which keeps running: `agent` gets a new password (kept with DPAPI in gpuvm.json). When the installer asks
+    for it, the machine is shut down and started again (a power cycle, not a restart).
     #>
     [CmdletBinding()]
     param(
@@ -39,8 +39,6 @@ function Install-GpuVMAgent {
     catch { Write-Warning "Couldn't turn the machine's Hyper-V display on: $($_.Exception.Message)" }
     $timing['firstSetup'] = $sw.ElapsedMilliseconds
     $signInAs = if ($User -eq 'own') { 'previous' } else { 'agent' }
-    $secret = [byte[]]::new(32)
-    [Security.Cryptography.RandomNumberGenerator]::Fill($secret)
     $session = New-PSSession -VMName $Name -Credential $credential -ErrorAction Stop
     try {
         $timing['session'] = $sw.ElapsedMilliseconds
@@ -72,8 +70,10 @@ function Install-GpuVMAgent {
             $timing['copy'] = $sw.ElapsedMilliseconds
             Write-Step 'Installing the agent and its user'
             $code = Get-Content -Raw -LiteralPath $package.Install
-            $output = @(Invoke-InAgentSession $session -ArgumentList $code, $setup.Dir, $secret, $signInAs -ScriptBlock {
-                param($code, $dir, $secret, $signInAs) & ([scriptblock]::Create($code)) -Staging $dir -Secret $secret -SignInAs $signInAs
+            # The agent's program, service and secret went into the disk before its first boot, and this runs through that
+            # service: the installer leaves it running and only sets up the agent's user and sign-in.
+            $output = @(Invoke-InAgentSession $session -ArgumentList $code, $setup.Dir, $signInAs -ScriptBlock {
+                param($code, $dir, $signInAs) & ([scriptblock]::Create($code)) -Staging $dir -SignInAs $signInAs -KeepService
             })
             $timing['install'] = $sw.ElapsedMilliseconds
         }
@@ -87,9 +87,6 @@ function Install-GpuVMAgent {
     finally { Close-AgentSession $session }
     $result = $output | Where-Object { $_ -and $_.PSObject.Properties['password'] } | Select-Object -Last 1
     if (-not $result -or -not $result.password) { throw 'The agent''s installer in the machine didn''t return the agent user''s password.' }
-    # The host keeps the new secret only once the guest has it, so a failed install keeps the old one working.
-    Write-AgentSecret -Folder $folder -Secret $secret
-    [Array]::Clear($secret, 0, $secret.Length)
     $version = if ($result.PSObject.Properties['version'] -and $result.version) { [string]$result.version } else { $package.Version }
 
     $state['agent'] = [ordered]@{

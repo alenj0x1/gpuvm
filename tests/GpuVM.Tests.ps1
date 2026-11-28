@@ -1397,9 +1397,9 @@ InModuleScope GpuVM {
                     $script:calls.Add('setup')
                     return [pscustomobject]@{ Dir = 'C:\Windows\Temp\GpuVMAgentSetup-1'; Same = $script:sameBuild; Installed = 'C:\Program Files\GpuVM Agent\gpuvm-agent.exe' }
                 }
-                if ($a.Count -eq 4) {
+                if ($a.Count -eq 3 -and $a[2] -in 'agent', 'previous') {
                     $script:calls.Add('install')
-                    $script:sentSecret = [byte[]]$a[2].Clone()   # over PowerShell Direct it is a copy
+                    $script:installCode = [string]$a[0]
                     return [pscustomobject]@{ ok = $true; password = 'S3cret!'; version = '0.1.0'; rebootNeeded = $true }
                 }
                 if ($a.Count -eq 3) { $script:calls.Add('fast-copy'); return }
@@ -1412,16 +1412,14 @@ InModuleScope GpuVM {
             Mock Write-Step { }
             Mock Install-GuestWinget { $script:calls.Add('winget'); 'current' }
         }
-        It 'sends the exe and a new 32-byte secret, keeps the password encrypted and restarts Windows from inside' {
+        It 'leaves the agent''s service and secret as they are, keeps the password encrypted and restarts Windows from inside' {
             $r = Install-GpuVMAgent -Name vm1
             $r.vmId | Should Be '0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b'
             $r.exeSent | Should Be $true
             ($script:calls -join ',') | Should Be 'video on,setup,copy-to-session C:\Windows\Temp\GpuVMAgentSetup-1\gpuvm-agent.exe,copy-to-session C:\Windows\Temp\GpuVMAgentSetup-1\VERSION,install,cleanup,winget,isolated,restart'
             $r.winget | Should Be 'current'
-            $script:sentSecret.GetType().Name | Should Be 'Byte[]'
-            $script:sentSecret.Length | Should Be 32
-            Assert-MockCalled Write-AgentSecret -Times 1 -Scope It
-            ([Convert]::ToBase64String($script:storedSecret)) | Should Be ([Convert]::ToBase64String($script:sentSecret))
+            # The secret went into the disk before the first boot; the installer runs through the agent and keeps it.
+            Assert-MockCalled Write-AgentSecret -Times 0 -Scope It
             $script:saved['agent']['password'] | Should Not Be 'S3cret!'
             (ConvertTo-SecureString $script:saved['agent']['password'] | ConvertFrom-SecureString -AsPlainText) | Should Be 'S3cret!'
             $script:registration['name'] | Should Be 'vm1'
@@ -1437,9 +1435,9 @@ InModuleScope GpuVM {
             Mock Install-GuestWinget { throw 'no room' }
             $r = Install-GpuVMAgent -Name vm1 3>$null
             $r.winget | Should Be 'failed'
-            Assert-MockCalled Write-AgentSecret -Times 1 -Scope It
+            $script:saved['use'] | Should Be 'agent'
         }
-        It 'a failed install keeps the old secret' {
+        It 'a failed install never touches the agent''s secret and cleans up' {
             Mock Copy-ToAgentSession { throw 'copy failed' }
             Test-Throws { Install-GpuVMAgent -Name vm1 } | Should Be $true
             Assert-MockCalled Write-AgentSecret -Times 0 -Scope It
