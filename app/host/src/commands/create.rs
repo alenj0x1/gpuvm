@@ -22,14 +22,14 @@ fn flag(args: &Args, key: &str) -> bool {
     args.get(key).is_some_and(js::truthy)
 }
 
-struct FileSet {
-    folders: Vec<String>,
-    files: Vec<String>,
+pub(super) struct FileSet {
+    pub(super) folders: Vec<String>,
+    pub(super) files: Vec<String>,
 }
 
 // Read-GpuDriverFileSetCache: what is copied from this PC into the machine, only while it is still under the driver's
 // folders. Without a valid list the module reads it from WMI.
-fn driver_files(pnp: &str, version: &str) -> Option<FileSet> {
+pub(super) fn driver_files(pnp: &str, version: &str) -> Option<FileSet> {
     let entry = js::read(&paths::data_root().join("gpu-driver-files.json")).ok()?;
     if !entry["pnpDeviceId"].as_str().is_some_and(|p| p.eq_ignore_ascii_case(pnp)) || !entry["driverVersion"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(version)) {
         return None;

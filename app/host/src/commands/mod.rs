@@ -9,6 +9,7 @@ mod inside;
 mod library;
 mod lifecycle;
 mod machines;
+mod maintenance;
 mod points;
 mod send;
 mod power;
@@ -65,14 +66,17 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Remove-GpuVMSharedDisk", shared::remove),
     ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
+    ("Repair-GpuVMState", maintenance::repair),
     ("Resolve-GpuVMAdminPrompt", inside::resolve_admin_prompt),
     ("Restart-GpuVMHost", host::restart),
+    ("Restore-GpuVM", maintenance::restore),
     ("Restore-GpuVMRestorePoint", points::restore),
     ("Save-GpuVMProfile", library::save_profile),
     ("Send-GpuVMClipboard", inside::send_clipboard),
     ("Send-GpuVMFile", send::send_file),
     ("Set-GpuVM", settings::set),
     ("Set-GpuVMAgentUser", inside::set_agent_user),
+    ("Set-GpuVMCleanup", maintenance::set_cleanup),
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
     ("Set-GpuVMGuestCredential", inside::set_guest_credential),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
@@ -80,6 +84,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Set-GpuVMUse", inside::set_use),
     ("Stop-GpuVMAll", housekeeping::stop_all),
     ("Stop-GpuVMTransfer", inside::stop_transfer),
+    ("Sync-GpuVMDriver", maintenance::sync_driver),
     ("Test-GpuVMHost", host::test),
     ("Uninstall-GpuVMAgent", inside::uninstall_agent),
     ("Uninstall-GpuVMApp", inside::uninstall_app),
