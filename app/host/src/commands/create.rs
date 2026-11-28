@@ -203,14 +203,18 @@ fn icacls(args: &[&str]) -> bool {
     std::process::Command::new(paths::system_exe("icacls.exe")).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+// Into a freshly applied image from an ISO the user chose: every place written is checked for links first, so
+// nothing the image carries (a junction to this PC's C:\Windows) is written through as administrator.
+fn copy_tree(volume: &Path, from: &Path, to: &Path) -> Result<(), String> {
+    no_link(volume, to)?;
     std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
     for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let target = to.join(entry.file_name());
+        no_link(volume, &target)?;
         // GpuVM's own files (this PC's side): a folder that is a link is copied as the folder it points to, like Copy-Item did.
         if std::fs::metadata(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
+            copy_tree(volume, &entry.path(), &target)?;
         } else {
             std::fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
         }
@@ -218,35 +222,53 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_json(path: &Path, data: &Value) -> Result<(), String> {
+fn write_json(volume: &Path, path: &Path, data: &Value) -> Result<(), String> {
+    no_link(volume, path)?;
     state::write(path, data)
 }
+
+// What GpuVM's guest runner keeps while a command runs (its arguments, Sunshine's web login): SYSTEM and
+// Administrators only, not the Users read access the rest of C:\GpuVM has.
+const RUN_DIR_ACL: [&str; 5] = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/Q"];
 
 // Initialize-NewGuestWindows.
 fn prepare_guest(root: &Path, config: &Value, unattend_xml: &str, streaming: Option<&Streaming>, set: &FileSet, ctx: &mut Ctx) -> Result<(), String> {
     ctx.progress("Preparing the unattended install and the guest scripts");
     let panther = root.join(r"Windows\Panther");
+    no_link(root, &panther.join("unattend.xml"))?;
     std::fs::create_dir_all(&panther).map_err(|e| e.to_string())?;
     std::fs::write(panther.join("unattend.xml"), format!("{unattend_xml}\r\n")).map_err(|e| e.to_string())?;
     let guest = root.join("GpuVM");
+    no_link(root, &guest)?;
     std::fs::create_dir_all(&guest).map_err(|e| e.to_string())?;
+    no_link(root, &guest)?;
     let g = guest.to_string_lossy().into_owned();
     icacls(&[&g, "/setowner", "*S-1-5-32-544", "/Q"]);
     if !icacls(&[&g, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/Q"]) {
         return Err("Couldn't restrict the permissions of the guest's C:\\GpuVM.".into());
     }
-    copy_tree(&paths::repo_root().join("guest"), &guest)?;
-    write_json(&guest.join("guest-config.json"), &config["guest"])?;
+    copy_tree(root, &paths::repo_root().join("guest"), &guest)?;
+    let run_dir = guest.join("hcs-run");
+    no_link(root, &run_dir)?;
+    std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
+    let r = run_dir.to_string_lossy().into_owned();
+    if !icacls(&[&r, RUN_DIR_ACL[0], RUN_DIR_ACL[1], RUN_DIR_ACL[2], RUN_DIR_ACL[3], RUN_DIR_ACL[4]]) {
+        return Err("Couldn't restrict the permissions of the guest's C:\\GpuVM\\hcs-run.".into());
+    }
+    write_json(root, &guest.join("guest-config.json"), &config["guest"])?;
     if let Some(s) = streaming {
         for f in &s.files {
             if !f.sha256.is_empty() && !download::file_sha256(&f.source).unwrap_or_default().eq_ignore_ascii_case(&f.sha256) {
                 return Err(format!("The file {} changed since it was verified; it won't be copied to the VM.", f.source.display()));
             }
             let target = guest.join(&f.destination);
+            let file = target.join(f.source.file_name().unwrap_or_default());
+            no_link(root, &file)?;
             std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-            std::fs::copy(&f.source, target.join(f.source.file_name().unwrap_or_default())).map_err(|e| e.to_string())?;
+            no_link(root, &file)?;
+            std::fs::copy(&f.source, &file).map_err(|e| e.to_string())?;
         }
-        write_json(&guest.join(r"streaming\streaming-config.json"), &s.config_json)?;
+        write_json(root, &guest.join(r"streaming\streaming-config.json"), &s.config_json)?;
     }
     ctx.progress("Copying the GPU driver to the guest");
     let (folders, files) = copy_driver(set, root)?;
@@ -336,7 +358,7 @@ fn base_disk(root: &Path, image_file: &str, image: &dism::Image, language: &str,
     let made = (|| {
         build_base(&building, image_file, image.index, ctx)?;
         set_read_only(&building, true);
-        write_json(&dir.join("base.json"), &json!({ "edition": image.name, "language": language, "imageFile": image_file, "createdAt": now() }))?;
+        state::write(&dir.join("base.json"), &json!({ "edition": image.name, "language": language, "imageFile": image_file, "createdAt": now() }))?;
         if !vhd.exists() {
             std::fs::rename(&building, &vhd).map_err(|e| e.to_string())?;
         }
@@ -403,7 +425,7 @@ fn register_iso(path: &str, vm: &str) -> Result<(), String> {
     }
     entry["usedBy"] = json!(used);
     entries.insert(0, entry);
-    write_json(&file, &json!({ "isos": entries }))
+    state::write(&file, &json!({ "isos": entries }))
 }
 
 fn start_new(root: &Path, name: &str, disposable: bool, ctx: &mut Ctx) -> Value {
@@ -838,6 +860,34 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A Windows image applied from an ISO the user chose can carry junctions that point at this PC once it is mounted.
+    #[test]
+    fn preparing_a_new_windows_never_writes_through_its_links() {
+        let base = std::env::temp_dir().join(format!("gpuvm-prepare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let junction = |link: &Path| assert!(std::process::Command::new(paths::system_exe("cmd.exe")).args(["/c", "mklink", "/J"]).arg(link).arg(&outside).output().unwrap().status.success());
+        let set = FileSet { folders: Vec::new(), files: Vec::new() };
+        let config = json!({ "guest": {} });
+        let id = Value::Null;
+        let mut sink = std::io::sink();
+        for (case, link) in [("panther", r"Windows\Panther"), ("guest", "GpuVM"), ("inside", r"GpuVM\run"), ("runner", r"GpuVM\hcs-run")] {
+            let vol = base.join(case);
+            std::fs::create_dir_all(vol.join(link).parent().unwrap()).unwrap();
+            junction(&vol.join(link));
+            let e = prepare_guest(&vol, &config, "<unattend/>", None, &set, &mut Ctx::new(&id, &mut sink)).unwrap_err();
+            assert!(e.contains("has a link"), "{case}: {e}");
+            assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{case}: nothing written outside");
+        }
+        let vol = base.join("clean");
+        std::fs::create_dir_all(vol.join(r"Windows\System32")).unwrap();
+        prepare_guest(&vol, &config, "<unattend/>", None, &set, &mut Ctx::new(&id, &mut sink)).unwrap();
+        let acl = String::from_utf8_lossy(&std::process::Command::new(paths::system_exe("icacls.exe")).arg(vol.join(r"GpuVM\hcs-run")).output().unwrap().stdout).to_string();
+        assert!(!acl.contains(r"BUILTIN\Users") && !acl.contains(r"BUILTIN\Usuarios") && acl.contains("SYSTEM") && acl.matches("(OI)(CI)(F)").count() == 2, "{acl}");
+        let _ = std::process::Command::new(paths::system_exe("cmd.exe")).args(["/c", "rmdir", "/s", "/q"]).arg(&base).output();
+    }
 
     #[test]
     fn a_copy_keeps_the_templates_memory_and_processors_unless_the_override_names_them() {

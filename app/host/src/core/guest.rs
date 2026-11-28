@@ -77,8 +77,33 @@ fn envelope(name: &str, text: &str) -> Result<Vec<Value>, String> {
     })
 }
 
+static PROTECTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+// The runner's folder holds a command's arguments (Sunshine's web login among them) while it runs: SYSTEM and
+// Administrators only, set once per machine before the first command (machines made before had Users read access).
+fn protect_run_dir(name: &str) -> Result<(), String> {
+    let key = name.to_lowercase();
+    if PROTECTED.lock().map(|p| p.contains(&key)).unwrap_or(false) {
+        return Ok(());
+    }
+    let _ = broker::agent(name, "sys.exec", json!({ "file": "cmd.exe", "args": ["/c", "if", "not", "exist", DIR, "mkdir", DIR], "timeoutMs": 15000 }), 30);
+    let set = broker::agent(name, "sys.exec", json!({
+        "file": "icacls.exe",
+        "args": [DIR, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/Q"],
+        "timeoutMs": 15000,
+    }), 30)?;
+    if set["exitCode"] != json!(0) {
+        return Err(format!("Couldn't protect GpuVM's folder in '{name}'; nothing was sent to it."));
+    }
+    if let Ok(mut p) = PROTECTED.lock() {
+        p.push(key);
+    }
+    Ok(())
+}
+
 /// Runs `script` in machine `name` as SYSTEM with positional `args`, waiting at most `timeout_sec` (1-585); returns its output items.
 pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result<Vec<Value>, String> {
+    protect_run_dir(name)?;
     let timeout = timeout_sec.clamp(1, 585);
     let id = crate::wire::hex(&crate::wire::random::<16>());
     // Script text from a file saved with a byte order mark (include_str! keeps it) arrives without it, as
