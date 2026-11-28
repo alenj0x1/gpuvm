@@ -349,6 +349,13 @@ fn export_core(args: &Args, ctx: &mut Ctx, name: &str, target: &str, file: &mut 
     Ok((manifest, freed, file.metadata().map(|m| m.len()).unwrap_or(0)))
 }
 
+fn exportable(saved: &Value) -> Result<(), String> {
+    if saved["disposable"].is_object() {
+        return Err("A disposable machine can't be exported. Keep it first to do that.".into());
+    }
+    Ok(())
+}
+
 pub fn export(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Path", "ShutdownIfRunning", "Compression", "Confirm", "WhatIf"])?;
     let name = args.get("Name").and_then(Value::as_str).unwrap_or_default();
@@ -364,9 +371,7 @@ pub fn export(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let root = paths::default_root()?;
     machine::load(&root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
     let saved = state::load(&root, name)?;
-    if saved["disposable"].is_object() {
-        return Err("A disposable machine can't be exported. Keep it first to do that.".into());
-    }
+    exportable(&saved)?;
     let mut target = full_path(path);
     if !Path::new(&target).extension().is_some_and(|e| format!(".{}", e.to_string_lossy()).eq_ignore_ascii_case(EXTENSION)) {
         target.push_str(EXTENSION);
@@ -657,6 +662,15 @@ pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn points_export_and_templates_refuse_a_disposable_machine() {
+        let disposable = json!({ "disposable": { "createdAt": "x", "startedAt": null } });
+        assert!(exportable(&disposable).unwrap_err().contains("can't be exported"));
+        assert!(super::super::template_make::templatable(&disposable).unwrap_err().contains("can't be saved as a template"));
+        assert!(exportable(&json!({ "name": "a", "keptAt": "x" })).is_ok());
+        assert!(super::super::template_make::templatable(&json!({ "name": "a" })).is_ok());
+    }
 
     fn manifest(extra: &str) -> String {
         format!(r#"{{"format":1,"kind":"gpuvm-machine","name":"win10","exportedAt":"2026-11-28T10:00:00.1234567-05:00","toolVersion":"1.1.0","edition":"Windows 10 Pro","profile":"balanced","user":"gpuvm","installedApps":["7zip","bad app",3],"pendingApps":"vlc","cleanup":"balanced","driverVersion":"32.0.15.6094","diskSizeBytes":137438953472,"disk":{{"bytes":5,"sha256":"{}"}}{extra}}}"#, "a".repeat(64))

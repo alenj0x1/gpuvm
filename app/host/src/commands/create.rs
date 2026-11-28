@@ -138,11 +138,18 @@ fn audio(s: &Value) -> bool {
 
 // New-StreamingPayload: the components (checked against their hashes), GpuVM's Sunshine and the guest's settings.
 fn streaming_payload(config: &Value, ctx: &mut Ctx) -> Result<Option<Streaming>, String> {
+    let manifest = download::manifest();
+    let bundle = paths::repo_root().join("sunshine");
+    streaming_payload_from(config, &manifest, &bundle, &mut |name, manifest| download::component(name, manifest, &mut |m| ctx.progress(m)))
+}
+
+type Component<'a> = dyn FnMut(&str, &Value) -> Result<PathBuf, String> + 'a;
+
+fn streaming_payload_from(config: &Value, manifest: &Value, bundle: &Path, component: &mut Component) -> Result<Option<Streaming>, String> {
     let s = &config["streaming"];
     if !js::truthy(s) || s["provider"].as_str() == Some("none") {
         return Ok(None);
     }
-    let manifest = download::manifest();
     let sunshine = s["provider"].as_str().is_some_and(|p| p.eq_ignore_ascii_case("sunshine"));
     let mut names = Vec::new();
     if sunshine {
@@ -159,11 +166,10 @@ fn streaming_payload(config: &Value, ctx: &mut Ctx) -> Result<Option<Streaming>,
     }
     let mut files = Vec::new();
     for name in names {
-        let source = download::component(name, &manifest, &mut |m| ctx.progress(m))?;
+        let source = component(name, manifest)?;
         files.push(GuestFile { source, destination: "streaming".into(), sha256: manifest[name]["sha256"].as_str().unwrap_or_default().into() });
     }
     if sunshine {
-        let bundle = paths::repo_root().join("sunshine");
         for key in ["sunshine.exe", r"tools\sunshine_wgc_capture.exe"] {
             let path = bundle.join(key);
             if !path.is_file() {
@@ -412,10 +418,17 @@ fn start_new(root: &Path, name: &str, disposable: bool, ctx: &mut Ctx) -> Value 
         }
         Ok(())
     })();
+    if let Err(message) = &started {
+        ctx.warning(&format!("The VM was created but couldn't turn on: {message}"));
+    }
+    start_outcome(started)
+}
+
+// What a new machine's start answers; the MCP reads neededGB and freeGB to say how much memory is missing.
+fn start_outcome(started: Result<(), String>) -> Value {
     match started {
         Ok(()) => json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }),
         Err(message) => {
-            ctx.warning(&format!("The VM was created but couldn't turn on: {message}"));
             let num = |s: &str| s.replace(',', ".").parse::<f64>().ok();
             let (mut needed, mut free) = (None, None);
             if let Some(rest) = message.split("needs ").nth(1) {
@@ -531,12 +544,7 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
         return Err(format!("An agent session can only copy a template made for agents, and '{template}' isn't one (its source wasn't an agent machine)."));
     }
     if agent_copy {
-        if config["vm"]["network"]["isolation"] == json!(false) {
-            config["vm"]["network"]["isolation"] = json!(true);
-        }
-        if config["streaming"].is_object() {
-            config["streaming"]["disableHyperVVideo"] = json!(false);
-        }
+        agent_copy_config(&mut config);
     }
 
     // The HCS backend's Clone.
@@ -566,6 +574,27 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
             return Err(e);
         }
     };
+    let saved = copy_state(name, template, &config, &dir, meta, agent, disposable, agent_copy, &super::templates::bundled_stamp());
+    state::save(root, name, &saved)?;
+    ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
+    let started = start.then(|| start_new(root, name, disposable, ctx));
+    with_start(root, name, started, ctx)
+}
+
+// An agent machine is isolated whatever its config says, and keeps the Hyper-V display for the agent.
+fn agent_copy_config(config: &mut Value) {
+    if config["vm"]["network"]["isolation"] == json!(false) {
+        config["vm"]["network"]["isolation"] = json!(true);
+    }
+    if config["streaming"].is_object() {
+        config["streaming"]["disableHyperVVideo"] = json!(false);
+    }
+}
+
+// A template copy's state: the template's Windows, apps and streaming; an agent copy is born an agent machine with its
+// agent pending.
+#[allow(clippy::too_many_arguments)]
+fn copy_state(name: &str, template: &str, config: &Value, dir: &Path, meta: &Value, agent: Value, disposable: bool, agent_copy: bool, bundled: &Map<String, Value>) -> Value {
     let mut saved = json!({
         "name": name,
         "backend": "hcs",
@@ -600,14 +629,11 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
         saved["use"] = json!("agent");
         let sign_in = if meta["agentSignInAs"].as_str() == Some("own") { "own" } else { "agent" };
         saved["agent"] = json!({ "pending": true, "signInAs": sign_in });
-        if js::truthy(&meta["updatedAt"]) && js::truthy(&meta["components"]) && !super::templates::stale(meta, &super::templates::bundled_stamp()) {
+        if js::truthy(&meta["updatedAt"]) && js::truthy(&meta["components"]) && !super::templates::stale(meta, bundled) {
             saved["streamingFromTemplate"] = json!(true);
         }
     }
-    state::save(root, name, &saved)?;
-    ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
-    let started = start.then(|| start_new(root, name, disposable, ctx));
-    with_start(root, name, started, ctx)
+    saved
 }
 
 // Add-StartResult on Get-GpuVM's answer: the machine's id, and how starting it went.
@@ -886,6 +912,77 @@ mod copies {
     fn junction(link: &Path, target: &Path) {
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().map(|o| o.status.success()).unwrap_or(false);
         assert!(made, "the test could not create a junction");
+    }
+
+    #[test]
+    fn a_start_without_memory_says_how_much_is_needed_and_free() {
+        let message = power::assert_free_memory(1_000_000.0, 0.0).unwrap_err();
+        let v = start_outcome(Err(message.clone()));
+        assert_eq!(v["started"], json!(false));
+        assert_eq!(v["startError"], json!(message));
+        assert!(v["neededGB"].as_f64().is_some_and(|n| n > 999_999.0), "{v}");
+        assert!(v["freeGB"].as_f64().is_some_and(|f| f > 0.0 && f < 1_000_000.0), "{v}");
+        let other = start_outcome(Err("HCS failed".into()));
+        assert!(other["neededGB"].is_null() && other["freeGB"].is_null());
+        assert_eq!(start_outcome(Ok(())), json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }));
+        let comma = start_outcome(Err("The VM needs 8,3 GB free and there are 3,6 GB. Close programs.".into()));
+        assert_eq!((comma["neededGB"].as_f64(), comma["freeGB"].as_f64()), (Some(8.3), Some(3.6)));
+    }
+
+    #[test]
+    fn a_copy_of_an_agent_template_is_born_an_agent_machine_and_isolated() {
+        let meta = json!({ "use": "agent", "agentSignInAs": "own", "pendingApps": "vlc", "installedApps": ["7zip"], "guest": { "user": "gpuvm" }, "streaming": { "provider": "sunshine" } });
+        let mut config = json!({ "vm": { "network": { "isolation": false } }, "streaming": { "disableHyperVVideo": true } });
+        agent_copy_config(&mut config);
+        assert_eq!((config["vm"]["network"]["isolation"].clone(), config["streaming"]["disableHyperVVideo"].clone()), (json!(true), json!(false)));
+        let s = copy_state("c1", "tpl", &config, Path::new(r"C:\GpuVM\c1"), &meta, json!({ "vmId": "x" }), true, true, &Map::new());
+        assert_eq!(s["use"], json!("agent"));
+        assert_eq!(s["agent"], json!({ "pending": true, "signInAs": "own" }));
+        assert!(super::super::machines::network_isolation(&s));
+        assert_eq!((s["pendingApps"].clone(), s["installedApps"].clone()), (json!(["vlc"]), json!(["7zip"])));
+        assert!(s["disposable"]["createdAt"].is_string() && s["disposable"]["startedAt"].is_null());
+        assert!(s.get("streamingFromTemplate").is_none(), "a template never updated sets Sunshine up again");
+
+        let plain = json!({ "guest": { "user": "gpuvm" } });
+        let other = copy_state("c2", "tpl", &json!({}), Path::new(r"C:\GpuVM\c2"), &plain, Value::Null, false, false, &Map::new());
+        assert!(other.get("use").is_none() && other.get("agent").is_none() && other.get("disposable").is_none(), "other copies are untouched");
+        assert_eq!(other["pendingRename"], json!(true));
+    }
+
+    #[test]
+    fn the_streaming_payload_carries_what_the_profile_asks_for_and_gpuvms_sunshine() {
+        let root = std::env::temp_dir().join(format!("gpuvm-payload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bundle = root.join("sunshine");
+        std::fs::create_dir_all(bundle.join("tools")).unwrap();
+        let manifest = json!({ "sunshine": { "sha256": "A" }, "vdd": { "sha256": "B" }, "usbip": { "sha256": "C" }, "nefcon": { "sha256": "D" } });
+        let asked = std::cell::RefCell::new(Vec::<String>::new());
+        let mut get = |n: &str, _: &Value| -> Result<PathBuf, String> {
+            asked.borrow_mut().push(n.to_string());
+            Ok(root.join(n))
+        };
+        assert!(streaming_payload_from(&json!({ "streaming": { "provider": "none" } }), &manifest, &bundle, &mut get).unwrap().is_none());
+        assert!(streaming_payload_from(&json!({}), &manifest, &bundle, &mut get).unwrap().is_none());
+        let config = json!({ "streaming": { "provider": "sunshine", "virtualDisplay": true, "audio": "usb" }, "gpu": { "match": "RTX" } });
+        let missing = streaming_payload_from(&config, &manifest, &bundle, &mut get).err().unwrap();
+        assert!(missing.contains("missing its Sunshine"), "{missing}");
+        std::fs::write(bundle.join("sunshine.exe"), b"s").unwrap();
+        std::fs::write(bundle.join(r"tools\sunshine_wgc_capture.exe"), b"c").unwrap();
+        asked.borrow_mut().clear();
+        let p = streaming_payload_from(&config, &manifest, &bundle, &mut get).unwrap().unwrap();
+        assert_eq!(*asked.borrow(), vec!["sunshine", "vdd", "usbip", "nefcon"]);
+        let dest: Vec<(&str, &str)> = p.files.iter().map(|f| (f.destination.as_str(), f.sha256.as_str())).collect();
+        assert_eq!(&dest[..4], &[("streaming", "A"), ("streaming", "B"), ("streaming", "C"), ("streaming", "D")]);
+        assert_eq!(dest[4].0, r"streaming\fork");
+        assert_eq!(dest[5].0, r"streaming\fork\tools");
+        assert_eq!((p.config_json["user"].clone(), p.config_json["gpuMatch"].clone(), p.config_json["virtualDisplay"].clone()), (json!("gpuvm"), json!("RTX"), json!(true)));
+        let password = p.config_json["password"].as_str().unwrap();
+        assert!(password.len() >= 16 && p.state["password"].as_str().unwrap() != password, "kept protected in the state");
+        assert_eq!(crate::core::secure::unprotect(p.state["password"].as_str().unwrap()).unwrap(), password);
+        asked.borrow_mut().clear();
+        streaming_payload_from(&json!({ "streaming": { "provider": "parsec" } }), &manifest, &bundle, &mut get).unwrap();
+        assert!(asked.borrow().is_empty(), "nothing GpuVM ships for another provider");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

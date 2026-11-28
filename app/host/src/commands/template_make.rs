@@ -96,6 +96,13 @@ fn make(name: &str, vm_name: &str, saved: &Value, source: &Path, dir: &Path, ctx
     Ok(target)
 }
 
+pub(super) fn templatable(saved: &Value) -> Result<(), String> {
+    if saved["disposable"].is_object() {
+        return Err("A disposable machine can't be saved as a template. Keep it first to do that.".into());
+    }
+    Ok(())
+}
+
 pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "VMName", "ShutdownIfRunning", "Confirm", "WhatIf"])?;
     let name = args.get("Name").and_then(Value::as_str).unwrap_or_default();
@@ -106,9 +113,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let root = paths::default_root()?;
     machine::load(&root, vm_name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{vm_name}\"."))?;
     let saved = state::load(&root, vm_name)?;
-    if saved["disposable"].is_object() {
-        return Err("A disposable machine can't be saved as a template. Keep it first to do that.".into());
-    }
+    templatable(&saved)?;
     let m = machine::load(&root, vm_name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{vm_name}\"."))?;
     let power = power_state(&m);
     let was_running = power == "Running";
