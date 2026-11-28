@@ -345,11 +345,39 @@ impl Drop for Busy {
     }
 }
 
+// What a gpuvm.exe connection is, from how Windows started that process: the app's window (no arguments, or --view),
+// the elevated confirmation (--consent) or anything else, the console included.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Role {
+    App,
+    Consent,
+    Console,
+}
+
+fn role_of(args: &[String]) -> Role {
+    match args.get(1).map(String::as_str) {
+        None | Some("--view") => Role::App,
+        Some("--consent") if args.len() == 3 => Role::Consent,
+        _ => Role::Console,
+    }
+}
+
+// What only the person decides, in the app: answers to agents and to Windows' administrator prompts, and who agents
+// may use. The console (and any other gpuvm.exe that isn't the app's window) is refused them.
+const PERSON_ONLY: &[&str] = &["Resolve-GpuVMAdminPrompt", "Set-GpuVMUse", "Set-GpuVMAgentUser", "Resolve-GpuVMAgentRequest",
+    "Resolve-GpuVMAgentOffer", "Set-GpuVMAgentSettings", "Set-GpuVMAgentClient", "Suspend-GpuVMAgent", "Resume-GpuVMAgent",
+    "Stop-GpuVMAgentClient", "Wait-GpuVMAgentActivity", "Get-GpuVMAgentHistory"];
+
+fn allowed_for(role: Role, cmd: &str) -> bool {
+    role == Role::App || !PERSON_ONLY.contains(&cmd)
+}
+
 struct Client {
     pid: u32,
     sid: String,
     session: u32,
     elevated: bool,
+    role: Role,
 }
 
 fn identify(pipe: HANDLE) -> Result<Client, String> {
@@ -364,7 +392,8 @@ fn identify(pipe: HANDLE) -> Result<Client, String> {
         return Err(format!("program not allowed: {}", image.display()));
     }
     let token = process_token(process.0)?;
-    Ok(Client { pid, sid: token_sid(token.0)?, session: session_of(pid), elevated: token_elevated(token.0)? })
+    let role = role_of(&process_arguments(process.0)?);
+    Ok(Client { pid, sid: token_sid(token.0)?, session: session_of(pid), elevated: token_elevated(token.0)?, role })
 }
 
 fn send(out: &mut &File, value: &Value) -> bool {
@@ -386,6 +415,9 @@ fn handle(pipe: HANDLE) {
     let mut reader = BufReader::new(&*file);
     let mut worker: Option<Worker> = None;
     let mut agent_ctx = crate::agent::Ctx::new(pipe, client.pid, false);
+    if client.role != Role::App {
+        agent_ctx.set_console();
+    }
     let mut line = String::new();
     // One request at a time, as the app sends them: the synchronous pipe is never read and written at once.
     loop {
@@ -410,7 +442,7 @@ fn handle(pipe: HANDLE) {
         let fail = |out: &mut &File, error: String| send(out, &json!({ "id": id, "type": "result", "ok": false, "error": error }));
 
         if let Some(nonce) = request["consent"].as_str().filter(|_| request["cmd"].is_null()) {
-            let ok = client.elevated && approve_consent(nonce, &client.sid);
+            let ok = client.elevated && client.role == Role::Consent && approve_consent(nonce, &client.sid);
             log(&format!("confirmation {}", if ok { "accepted" } else { "rejected" }));
             send(&mut out, &json!({ "type": "consent", "ok": ok }));
             continue;
@@ -428,6 +460,12 @@ fn handle(pipe: HANDLE) {
             fail(&mut out, "Invalid request.".into());
             continue;
         };
+        if !allowed_for(client.role, &cmd) {
+            log(&format!("refused from the console: {cmd}"));
+            send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "code": "person_only",
+                "error": format!("{cmd} is only for the person, in the GpuVM app; the console can't run it.") }));
+            continue;
+        }
         if crate::agent::is_command(&cmd) {
             let _busy = Busy::quick();
             let reply = crate::agent::result_line(&id, crate::agent::command(&cmd, &request["args"], &mut agent_ctx));
@@ -562,6 +600,37 @@ pub fn serve() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_is_the_app_only_when_gpuvm_started_as_its_window() {
+        let exe = r#""C:\Program Files\GpuVM\gpuvm.exe""#;
+        let role = |rest: &str| role_of(&split_arguments(&format!("{exe} {rest}")));
+        assert_eq!(role(""), Role::App);
+        assert_eq!(role("--view win11"), Role::App);
+        assert_eq!(role("--consent 0123abcd"), Role::Consent);
+        for console in ["call Resolve-GpuVMAdminPrompt -Name a -Answer Allow", "call Resolve-GpuVMAgentOffer '{\"Id\":\"x\",\"Accept\":true}'",
+            "list", "--mcp", "--consent", "--consent a b", "help", "--View x"] {
+            assert_eq!(role(console), Role::Console, "{console}");
+        }
+        for cmd in PERSON_ONLY {
+            assert!(allowed_for(Role::App, cmd) && !allowed_for(Role::Console, cmd) && !allowed_for(Role::Consent, cmd), "{cmd}");
+        }
+        for cmd in ["Get-GpuVM", "New-GpuVM", "Remove-GpuVM", "Invoke-GpuVMPower", "Get-GpuVMAgentSettings"] {
+            assert!(allowed_for(Role::Console, cmd), "{cmd}");
+        }
+    }
+
+    // The command line is read from the process as Windows started it, not from anything the client sends.
+    #[test]
+    fn a_clients_arguments_come_from_windows() {
+        let mut child = std::process::Command::new(crate::core::paths::system_exe("PING.EXE")).args(["-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null()).spawn().unwrap();
+        let process = open_process(child.id()).unwrap();
+        let args = process_arguments(process.0).unwrap();
+        let _ = child.kill();
+        assert_eq!(&args[1..], ["-n", "3", "127.0.0.1"]);
+        assert_eq!(role_of(&args), Role::Console);
+    }
 
     #[test]
     fn the_worker_gets_windows_variables_from_the_service_not_the_user() {

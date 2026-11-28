@@ -46,6 +46,44 @@ pub fn process_image(process: HANDLE) -> Result<PathBuf, String> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
 
+// The command line Windows recorded when the process was started, split as the program itself reads it.
+pub fn process_arguments(process: HANDLE) -> Result<Vec<String>, String> {
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
+    let mut len = 0u32;
+    unsafe { NtQueryInformationProcess(process, ProcessCommandLineInformation, std::ptr::null_mut(), 0, &mut len) };
+    if len < 16 || len > 1 << 20 {
+        return Err("The program's command line couldn't be read.".into());
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    if unsafe { NtQueryInformationProcess(process, ProcessCommandLineInformation, buf.as_mut_ptr().cast(), len, &mut len) } < 0 {
+        return Err("The program's command line couldn't be read.".into());
+    }
+    let text = unsafe {
+        let us = &*(buf.as_ptr() as *const windows_sys::Win32::Foundation::UNICODE_STRING);
+        if us.Buffer.is_null() { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(us.Buffer, us.Length as usize / 2)) }
+    };
+    Ok(split_arguments(&text))
+}
+
+pub fn split_arguments(text: &str) -> Vec<String> {
+    use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut n = 0;
+    let argv = unsafe { CommandLineToArgvW(wide(text).as_ptr(), &mut n) };
+    if argv.is_null() {
+        return Vec::new();
+    }
+    let out = (0..n as usize).map(|i| unsafe {
+        let p = *argv.add(i);
+        let len = (0..).take_while(|&j| *p.add(j) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+    }).collect();
+    unsafe { windows_sys::Win32::Foundation::LocalFree(argv.cast()) };
+    out
+}
+
 pub fn process_token(process: HANDLE) -> Result<Handle, String> {
     let mut token = std::ptr::null_mut();
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {

@@ -1006,6 +1006,7 @@ pub struct Ctx {
     pub admin: bool,
     owned: Vec<String>,
     agent_pipe: bool,
+    console: bool,
 }
 
 // Holding each process handle keeps Windows from reusing its pid; ending a session doesn't make the process the person again.
@@ -1052,11 +1053,16 @@ fn is_agent_pid(pid: u32) -> bool {
 
 impl Ctx {
     pub fn new(pipe: HANDLE, pid: u32, admin: bool) -> Self {
-        Ctx { pipe, pid, admin, owned: Vec::new(), agent_pipe: false }
+        Ctx { pipe, pid, admin, owned: Vec::new(), agent_pipe: false, console: false }
     }
 
     pub fn is_agent_pipe(&self) -> bool {
         self.agent_pipe
+    }
+
+    // A gpuvm.exe that isn't the app's window: never the person.
+    pub fn set_console(&mut self) {
+        self.console = true;
     }
 
     fn is_agent_side(&self) -> bool {
@@ -1137,6 +1143,9 @@ fn own_scope(ctx: &Ctx) -> Option<Vec<String>> {
 }
 
 fn person_only(ctx: &Ctx, what: &str) -> Result<(), CmdError> {
+    if ctx.console {
+        return err("person_only", format!("Only the person can {what}, in the GpuVM app; the console can't."));
+    }
     if ctx.is_agent_side() { err("denied", format!("Only the person can {what}.")) } else { Ok(()) }
 }
 
@@ -2639,6 +2648,26 @@ pub(crate) mod tests {
             Ok(_) => "ok".into(),
             Err(e) => e.code,
         }
+    }
+
+    #[test]
+    fn the_console_is_never_the_person() {
+        let mut app = Ctx::new(std::ptr::null_mut(), 310, false);
+        let mut console = Ctx::new(std::ptr::null_mut(), 311, false);
+        console.set_console();
+        let cases = [
+            ("Resolve-GpuVMAgentRequest", json!({ "Id": "none", "Allow": true }), "not_found"),
+            ("Resolve-GpuVMAgentOffer", json!({ "Id": "none", "Accept": true }), "not_found"),
+            ("Set-GpuVMAgentSettings", json!({ "MaxSteps": -1 }), "bad_request"),
+            ("Set-GpuVMAgentClient", json!({ "Name": "x" }), "bad_request"),
+            ("Stop-GpuVMAgentClient", json!({}), "bad_request"),
+            ("Suspend-GpuVMAgent", json!({ "Reason": "nope" }), "bad_request"),
+        ];
+        for (cmd, args, app_code) in cases {
+            assert_eq!(code(command(cmd, &args, &mut app)), app_code, "{cmd} from the app");
+            assert_eq!(code(command(cmd, &args, &mut console)), "person_only", "{cmd} from the console");
+        }
+        assert_eq!(code(command("Get-GpuVMAgentSettings", &json!({}), &mut console)), "ok");
     }
 
     #[test]

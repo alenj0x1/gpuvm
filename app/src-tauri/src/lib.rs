@@ -532,8 +532,19 @@ fn carry_old_app_data() {
     }
 }
 
+// The service treats this window as the person: WebView2 options from whoever started it (a debugging port, another
+// browser folder) would let another program drive the page.
+fn drop_webview_overrides() {
+    let names: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k)
+        .filter(|k| k.to_string_lossy().to_ascii_uppercase().starts_with("WEBVIEW2_")).collect();
+    for k in names {
+        std::env::remove_var(k);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    drop_webview_overrides();
     #[cfg(not(debug_assertions))]
     log_to_file();
     carry_old_app_data();

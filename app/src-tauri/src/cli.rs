@@ -96,7 +96,7 @@ fn usage() -> String {
     for c in COMMANDS {
         text.push_str(&format!("  {:<12} {}\n", c.name, c.help));
     }
-    text.push_str(&format!("  {:<12} {}\n", "call", "Runs any command the app sends: call Get-GpuVMTemplate, call Set-GpuVMAgentSettings '{\"ApprovalTimeoutSec\":60}'"));
+    text.push_str(&format!("  {:<12} {}\n", "call", "Runs a command the app sends: call Get-GpuVMTemplate, call Set-GpuVMStreamingClient '{\"Name\":\"win11\",\"Fps\":60}'. Answers to agents and admin prompts, and agent settings, are only in the app"));
     text.push_str("\nA first value without a parameter is the machine's name (the profile for check).\nValues: true/false for switches, null for none, JSON for -Override and -Credential. Add -Json for the raw answer.\n");
     text
 }
