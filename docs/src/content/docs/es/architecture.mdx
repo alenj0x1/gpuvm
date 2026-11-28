@@ -81,20 +81,20 @@ La app corre sin permisos de administrador. El trabajo con las máquinas lo hace
 
 ## Avisos de administrador
 
-Los avisos de administrador de Windows en la VM se dibujan en el escritorio seguro, que no se puede transmitir. GpuVM los lleva al equipo y de vuelta:
+Los avisos de administrador de Windows en la VM se ven en la imagen de la máquina, donde la persona los responde. Para una máquina cuya imagen no está en pantalla, GpuVM los lleva al equipo y de vuelta:
 
 <Diagram {...adminPrompt('es')} />
 
 1. **Vigilante en el invitado.** `guest/admin-prompt.ps1 -Mode watch` corre en la VM como SYSTEM desde el arranque (tarea programada `GpuVM-AdminPrompt`, que `Connect-GpuVM` instala en `C:\Program Files\GpuVM\AdminPrompt` y actualiza cuando cambia su hash). Cuando se abre un aviso de UAC, se inicia a sí mismo en el escritorio seguro (`-Mode secure`) para leer el programa y el editor con UI Automation, y los escribe, con el id del aviso (el id de proceso de su `consent.exe`) y un código de un solo uso, en el valor del registro `GpuVMAdminPrompt` bajo `HKLM\SOFTWARE\Microsoft\Virtual Machine\Guest`, que solo SYSTEM y los administradores pueden escribir.
 2. **Consulta desde la app.** La parte en Rust llama a `Get-GpuVMAdminPrompt` cada segundo. Le pide ese valor al agente de GpuVM de cada máquina encendida y rearma cada valor a partir de textos cortos y comprobados, porque todo viene del invitado. La consulta vive en Rust y no en la página, así sigue corriendo aunque la imagen de una máquina tape la ventana.
-3. **Dock o tarjeta.** Mientras hay un aviso abierto, se muestran la máquina, el programa y el editor con **Permitir** y **Rechazar**: sobre la imagen de la máquina, como un dock que baja desde arriba (`dock.rs`), una ventana de la app que pertenece a la ventana del visor, así el visor, con integridad baja, no puede hacer clic ni escribir en ella; si la imagen de la máquina no se está mostrando, como una tarjeta aparte, siempre encima. Los avisos ya respondidos se recuerdan para que una actualización tardía no los traiga de vuelta, y al terminar el foco vuelve a la ventana que lo tenía.
+3. **Tarjeta.** Mientras hay un aviso abierto en una máquina cuya imagen no está en pantalla, se muestran la máquina, el programa y el editor con **Permitir** y **Rechazar** en una tarjeta siempre encima (`prompt.rs`); una máquina cuya imagen está en pantalla muestra el aviso en la imagen, así que no se agrega nada encima. Los avisos ya respondidos se recuerdan para que una actualización tardía no los traiga de vuelta, y al terminar el foco vuelve a la ventana que lo tenía.
 4. **Respuesta.** `Resolve-GpuVMAdminPrompt -Name <vm> -Answer Allow|Deny -PromptId <id>` hace que el agente escriba la respuesta, con el código de un solo uso del aviso, bajo `HKLM\SOFTWARE\Microsoft\Virtual Machine\External`, que solo SYSTEM y los administradores pueden escribir. El vigilante presiona Sí o No en el escritorio seguro solo si el aviso abierto sigue siendo `<id>` y el código coincide; si no, falla con «el aviso ya cambió». Con un vigilante más antiguo, el módulo ejecuta `-Mode answer` dentro de la máquina a través del agente.
 
 Solo el equipo puede iniciar el paso 4: el invitado publica datos, pero nada dentro de él puede ordenar una respuesta, así que un programa en la VM no puede aprobar su propio aviso.
 
 ## El visor
 
-La app muestra las máquinas en el visor de GpuVM (`GpuVMViewer.exe`), un fork de Moonlight que vive en el repositorio aparte [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (rama `gpuvm`, GPL-3.0). Solo transmite; la app dibuja lo que rodea la imagen (la pantalla de espera, el panel lateral, los avisos de administrador, la vista en vivo de los agentes). `Connect-GpuVM` deja la máquina lista, empareja el visor y devuelve los argumentos del stream; la parte en Rust (`viewer.rs`, `lowbox.rs`) abre el visor por su cuenta.
+La app muestra las máquinas en el visor de GpuVM (`GpuVMViewer.exe`), un fork de Moonlight que vive en el repositorio aparte [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (rama `gpuvm`, GPL-3.0). Solo transmite; la app dibuja lo que rodea la imagen (la pantalla de espera, el panel lateral, la vista en vivo de los agentes). `Connect-GpuVM` deja la máquina lista, empareja el visor y devuelve los argumentos del stream; la parte en Rust (`viewer.rs`, `lowbox.rs`) abre el visor por su cuenta.
 
 <Diagram {...viewer('es')} />
 

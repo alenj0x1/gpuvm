@@ -81,20 +81,20 @@ The app runs without administrator rights. The work on the machines happens in t
 
 ## Administrator prompts
 
-Windows' administrator prompts in the VM are drawn on the secure desktop, which can't be streamed. GpuVM carries them to the host and back:
+Windows' administrator prompts in the VM show in the machine's picture, where the person answers them. For a machine whose picture isn't on screen, GpuVM carries them to the host and back:
 
 <Diagram {...adminPrompt('en')} />
 
 1. **Guest watcher.** `guest/admin-prompt.ps1 -Mode watch` runs in the VM as SYSTEM from boot (scheduled task `GpuVM-AdminPrompt`, installed by `Connect-GpuVM` under `C:\Program Files\GpuVM\AdminPrompt` and updated when its hash changes). When a UAC prompt opens, it starts itself on the secure desktop (`-Mode secure`) to read the program and publisher with UI Automation, and writes them, with the prompt's id (its `consent.exe` process id) and a one-time code, to the registry value `GpuVMAdminPrompt` under `HKLM\SOFTWARE\Microsoft\Virtual Machine\Guest`, which only SYSTEM and administrators can write.
 2. **App poller.** The Rust side calls `Get-GpuVMAdminPrompt` every second. It asks GpuVM's agent in each running machine for that value and rebuilds each value from short, checked strings, since everything comes from the guest. Polling lives in Rust, not in the page, so it keeps running while a machine's picture covers the window.
-3. **Dock or card.** While a prompt is open, the machine, program and publisher show with **Allow** and **Deny**: over the machine's picture, as a dock that drops from its top (`dock.rs`), a window of the app owned by the viewer's window, so the viewer, at Low integrity, can't click or type into it; for a machine whose picture isn't shown, as a separate always-on-top card. Answered prompts are remembered so a late update doesn't bring them back, and the focus returns afterwards to the window that had it.
+3. **Card.** While a prompt is open in a machine whose picture isn't on screen, the machine, program and publisher show with **Allow** and **Deny** on an always-on-top card (`prompt.rs`); a machine whose picture is on screen shows the prompt in the picture, so nothing is added over it. Answered prompts are remembered so a late update doesn't bring them back, and the focus returns afterwards to the window that had it.
 4. **Resolve.** `Resolve-GpuVMAdminPrompt -Name <vm> -Answer Allow|Deny -PromptId <id>` has the agent write the answer, with the prompt's one-time code, under `HKLM\SOFTWARE\Microsoft\Virtual Machine\External`, which only SYSTEM and administrators can write. The watcher presses Yes or No on the secure desktop only if the open prompt is still `<id>` and the code matches; otherwise it fails with "the prompt changed". With an older watcher, the module runs `-Mode answer` inside the machine through the agent instead.
 
 Only the host can start step 4: the guest publishes data but nothing in the guest can order an answer, so a program in the VM can't approve its own prompt.
 
 ## The viewer
 
-The app shows machines in GpuVM's viewer (`GpuVMViewer.exe`), a fork of Moonlight kept in the separate [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) repository (branch `gpuvm`, GPL-3.0). It only streams; the app draws what goes around the picture (the waiting screen, the side panel, administrator prompts, agents' live view). `Connect-GpuVM` gets the machine ready, pairs the viewer and returns the stream arguments; the Rust side (`viewer.rs`, `lowbox.rs`) starts the viewer itself.
+The app shows machines in GpuVM's viewer (`GpuVMViewer.exe`), a fork of Moonlight kept in the separate [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) repository (branch `gpuvm`, GPL-3.0). It only streams; the app draws what goes around the picture (the waiting screen, the side panel, agents' live view). `Connect-GpuVM` gets the machine ready, pairs the viewer and returns the stream arguments; the Rust side (`viewer.rs`, `lowbox.rs`) starts the viewer itself.
 
 <Diagram {...viewer('en')} />
 

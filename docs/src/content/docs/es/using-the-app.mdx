@@ -142,9 +142,10 @@ De una tecla, un clic, un movimiento del mouse o un botón del mando en este equ
 
 ## Avisos de administrador
 
-Windows dibuja sus avisos de administrador (UAC) en un escritorio aparte y protegido que no se puede transmitir, así que GpuVM los muestra por su cuenta. Mientras se ve la imagen de la máquina, el aviso baja desde arriba de la imagen, que se oscurece como el escritorio seguro de Windows; si la imagen de la máquina no se está mostrando, aparece una tarjeta pequeña encima de todo. Ambos muestran la máquina, el programa que pide permiso y su editor (**Editor desconocido** si no está firmado), y **Permitir** y **Rechazar** lo responden en la máquina.
+Los avisos de administrador de Windows (UAC) de una máquina se ven en su imagen: respóndelos ahí con el mouse o el teclado, como en cualquier PC. Si la imagen de la máquina no se está mostrando, aparece una tarjeta pequeña encima de todo con la máquina, el programa que pide permiso y su editor (**Editor desconocido** si no está firmado); **Permitir** y **Rechazar** lo responden en la máquina.
 
 - Solo este equipo puede responder: un programa dentro de la máquina no puede aprobarse a sí mismo.
+- Los clics y teclas de un agente de IA nunca llegan al aviso: responderlo siempre te toca a ti.
 - Si mientras tanto se abrió otro aviso, no se presiona nada y se muestra el nuevo.
 - Necesita la [contraseña de Windows](#contraseña-de-windows) de la máquina.
 - Al salir de GpuVM con máquinas encendidas, un modo mínimo solo de avisos sigue mostrando sus avisos (**Ajustes → Ventana → Avisos de administrador después de salir**).

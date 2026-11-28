@@ -142,9 +142,10 @@ From a key, click, mouse move or gamepad button on this PC to the change in the 
 
 ## Administrator prompts
 
-Windows draws its administrator prompts (UAC) on a separate, protected desktop that can't be streamed, so GpuVM shows them itself. While the machine's picture is shown, the prompt drops from the top of the picture, which darkens as on Windows' own secure desktop; for a machine whose picture isn't shown, a small card appears over everything. Both show the machine, the program asking and its publisher (**Unknown publisher** when it isn't signed), and **Allow** and **Deny** answer it in the machine.
+Windows' administrator prompts (UAC) in a machine show in its picture: answer them there with the mouse or keyboard, as on any PC. For a machine whose picture isn't shown, a small card appears over everything with the machine, the program asking and its publisher (**Unknown publisher** when it isn't signed); **Allow** and **Deny** answer it in the machine.
 
 - Only this PC can answer: a program inside the machine can't approve itself.
+- An AI agent's clicks and keys never reach the prompt: answering it is always yours.
 - If a different prompt opened in the meantime, nothing is pressed and the new one shows.
 - It needs the machine's [Windows password](#windows-password).
 - After quitting GpuVM with machines left on, a tiny notices-only mode keeps showing their prompts (**Settings → Window → Administrator prompts after quitting**).

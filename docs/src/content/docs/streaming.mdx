@@ -39,16 +39,16 @@ Work inside the VM that lasts until Windows restarts (display mode, capture, aud
 
 Every machine runs **GpuVM's own Sunshine** ([gpuvm-sunshine](https://github.com/alenj0x1/gpuvm-sunshine): upstream Sunshine at the version GpuVM pins, plus a Windows.Graphics.Capture helper adapted from Vibeshine), always as a Windows service (SYSTEM), whatever the machine is used for. It goes over the official install when a machine is created, and machines made before it get it the next time they are opened. Only administrators read its settings and keys.
 
-It captures the virtual display with Windows.Graphics.Capture: a small helper (`tools\sunshine_wgc_capture.exe`) captures in the signed-in user's session with that user's own rights and hands the frames to the service through a shared GPU texture; it holds nothing secret. The picture shows a few seconds after connecting, programs in exclusive fullscreen show at any resolution, and a frame Windows hasn't finished drawing is taken again once it has, so no black bands reach the picture. Windows' administrator prompts are drawn on the secure desktop, which can't be captured; GpuVM [shows and answers them](#administrator-prompts).
+It captures the virtual display with Windows.Graphics.Capture: a small helper (`tools\sunshine_wgc_capture.exe`) captures in the signed-in user's session with that user's own rights and hands the frames to the service through a shared GPU texture; it holds nothing secret. The picture shows a few seconds after connecting, programs in exclusive fullscreen show at any resolution, and a frame Windows hasn't finished drawing is taken again once it has, so no black bands reach the picture. Windows' administrator prompts (the secure desktop) show in the picture too, and you answer them there; see [Administrator prompts](#administrator-prompts).
 
 Machines from before GpuVM's Sunshine ran it in the user's session from a logon task; the first open removes that task.
 
 ## Administrator prompts
 
-Windows' administrator prompts (UAC) are drawn on the secure desktop, which can't be streamed. GpuVM brings them to the host instead:
+Windows' administrator prompts (UAC) show in the machine's picture, where you answer them with the mouse or keyboard as on any PC. For a machine whose picture isn't on screen, GpuVM brings them to the host:
 
 1. **Watcher in the VM.** On the first open, GpuVM installs `guest/admin-prompt.ps1` in `C:\Program Files\GpuVM\AdminPrompt` (only administrators can change it) as the `GpuVM-AdminPrompt` task, which runs as SYSTEM from boot. When a prompt opens, it reads the program and publisher and publishes them in a registry value inside the VM that only SYSTEM and administrators can write; when it closes, it publishes that too. GpuVM's agent reads it for the host.
-2. **On the host.** The app asks for that data every second (`Get-GpuVMAdminPrompt`, through GpuVM's agent). While the machine's picture is shown, the prompt drops from the top of the picture as a window of the app, which the viewer can't click or type into; otherwise an always-on-top card shows it. Both have the program, the publisher, **Allow** and **Deny**.
+2. **On the host.** The app asks for that data every second (`Get-GpuVMAdminPrompt`, through GpuVM's agent). While the machine's picture is on screen nothing is added, since the prompt is in the picture; otherwise an always-on-top card shows the program, the publisher, **Allow** and **Deny**.
 3. **Answer.** `Resolve-GpuVMAdminPrompt` has GpuVM's agent hand the answer to the watcher with the prompt's one-time code; a helper running as SYSTEM on the secure desktop presses Yes or No with UI Automation, only if the prompt open is still the one shown. 
 
 Only the host can order an answer: nothing in the VM can approve a prompt for itself, and a prompt that changed in the meantime is never answered.
@@ -68,7 +68,7 @@ Don't use Remote Desktop while streaming: it takes the console session away. Gpu
 
 ## GpuVM viewer
 
-The app shows each machine in GpuVM's own viewer, built on [Moonlight](https://github.com/moonlight-stream/moonlight-qt). The fork lives in a separate repository, [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (branch `gpuvm`), under GPL-3.0, and the installer bundles it. It only streams: what goes around the picture (the waiting screen, the side panel, administrator prompts, agents' live view) is drawn by the app.
+The app shows each machine in GpuVM's own viewer, built on [Moonlight](https://github.com/moonlight-stream/moonlight-qt). The fork lives in a separate repository, [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (branch `gpuvm`), under GPL-3.0, and the installer bundles it. It only streams: what goes around the picture (the waiting screen, the side panel, agents' live view) is drawn by the app.
 
 - **Opening.** While the machine connects, its cube moves to the center with the steps. Then the picture fills the window under the title bar.
 - **Full screen.** A machine set to full screen goes full screen when its picture is ready. Full screen can also be toggled from the side panel.

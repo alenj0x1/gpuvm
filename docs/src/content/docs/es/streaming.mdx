@@ -39,16 +39,16 @@ Lo que dura dentro de la VM hasta que Windows se reinicia (modo de pantalla, cap
 
 Todas las máquinas usan el **Sunshine propio de GpuVM** ([gpuvm-sunshine](https://github.com/alenj0x1/gpuvm-sunshine): Sunshine oficial en la versión que fija GpuVM, más un ayudante de Windows.Graphics.Capture adaptado de Vibeshine), siempre como servicio de Windows (SYSTEM), sea cual sea el uso de la máquina. Se instala encima del oficial al crear la máquina, y las máquinas creadas antes lo reciben la próxima vez que se abren. Solo los administradores leen su configuración y sus claves.
 
-Captura la pantalla virtual con Windows.Graphics.Capture: un ayudante pequeño (`tools\sunshine_wgc_capture.exe`) captura en la sesión del usuario con los permisos de ese usuario y le pasa los cuadros al servicio por una textura compartida de la GPU; no guarda nada secreto. La imagen aparece unos segundos después de conectar, los programas en pantalla completa exclusiva se ven a cualquier resolución, y un cuadro que Windows todavía no terminó de dibujar se vuelve a tomar cuando lo termina, así no llegan franjas negras a la imagen. Los avisos de administrador de Windows se dibujan en el escritorio seguro, que no se puede capturar; GpuVM [los muestra y responde](#avisos-de-administrador).
+Captura la pantalla virtual con Windows.Graphics.Capture: un ayudante pequeño (`tools\sunshine_wgc_capture.exe`) captura en la sesión del usuario con los permisos de ese usuario y le pasa los cuadros al servicio por una textura compartida de la GPU; no guarda nada secreto. La imagen aparece unos segundos después de conectar, los programas en pantalla completa exclusiva se ven a cualquier resolución, y un cuadro que Windows todavía no terminó de dibujar se vuelve a tomar cuando lo termina, así no llegan franjas negras a la imagen. Los avisos de administrador de Windows (el escritorio seguro) también se ven en la imagen y se responden ahí; mira [Avisos de administrador](#avisos-de-administrador).
 
 Las máquinas anteriores al Sunshine de GpuVM lo corrían en la sesión del usuario con una tarea al iniciar sesión; la primera apertura quita esa tarea.
 
 ## Avisos de administrador
 
-Los avisos de administrador de Windows (UAC) se dibujan en el escritorio seguro, que no se puede transmitir. GpuVM los trae al equipo:
+Los avisos de administrador de Windows (UAC) se ven en la imagen de la máquina, donde los respondes con el mouse o el teclado como en cualquier PC. Para una máquina cuya imagen no está en pantalla, GpuVM los trae al equipo:
 
 1. **Vigilante en la VM.** La primera vez que se abre, GpuVM instala `guest/admin-prompt.ps1` en `C:\Program Files\GpuVM\AdminPrompt` (solo los administradores pueden cambiarlo) como la tarea `GpuVM-AdminPrompt`, que corre como SYSTEM desde el arranque. Cuando se abre un aviso, lee el programa y el editor y los publica en un valor del registro dentro de la VM que solo SYSTEM y los administradores pueden escribir; cuando se cierra, también lo publica. El agente de GpuVM lo lee para el equipo.
-2. **En el equipo.** La app pide esos datos cada segundo (`Get-GpuVMAdminPrompt`, a través del agente de GpuVM). Mientras se ve la imagen de la máquina, el aviso baja desde arriba de la imagen como una ventana de la app, en la que el visor no puede hacer clic ni escribir; si no, lo muestra una tarjeta encima de todo. Ambos tienen el programa, el editor, **Permitir** y **Rechazar**.
+2. **En el equipo.** La app pide esos datos cada segundo (`Get-GpuVMAdminPrompt`, a través del agente de GpuVM). Mientras la imagen de la máquina está en pantalla no se agrega nada, porque el aviso está en la imagen; si no, una tarjeta encima de todo muestra el programa, el editor, **Permitir** y **Rechazar**.
 3. **Respuesta.** `Resolve-GpuVMAdminPrompt` hace que el agente de GpuVM le entregue la respuesta al vigilante con el código de un solo uso del aviso; un ayudante que corre como SYSTEM en el escritorio seguro presiona Sí o No con UI Automation, solo si el aviso abierto sigue siendo el que se mostró.
 
 Solo el equipo puede ordenar una respuesta: nada dentro de la VM puede aprobar un aviso por sí mismo, y un aviso que cambió mientras tanto nunca se responde.
@@ -68,7 +68,7 @@ No uses Escritorio remoto mientras transmites: se lleva la sesión de la consola
 
 ## Visor de GpuVM
 
-La app muestra cada máquina en el visor propio de GpuVM, basado en [Moonlight](https://github.com/moonlight-stream/moonlight-qt). El fork vive en un repositorio aparte, [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (rama `gpuvm`), con licencia GPL-3.0, y el instalador lo incluye. Solo transmite: lo que rodea la imagen (la pantalla de espera, el panel lateral, los avisos de administrador, la vista en vivo de los agentes) lo dibuja la app.
+La app muestra cada máquina en el visor propio de GpuVM, basado en [Moonlight](https://github.com/moonlight-stream/moonlight-qt). El fork vive en un repositorio aparte, [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (rama `gpuvm`), con licencia GPL-3.0, y el instalador lo incluye. Solo transmite: lo que rodea la imagen (la pantalla de espera, el panel lateral, la vista en vivo de los agentes) lo dibuja la app.
 
 - **Al abrir.** Mientras la máquina se conecta, su cubo pasa al centro con los pasos. Después la imagen llena la ventana bajo la barra de título.
 - **Pantalla completa.** Una máquina configurada en pantalla completa pasa a pantalla completa cuando su imagen está lista. También se activa y desactiva desde el panel lateral.
