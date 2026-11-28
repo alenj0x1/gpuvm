@@ -1,5 +1,5 @@
 // The values the viewer opens a machine with (resolution, FPS, V-Sync, mouse, monitor...), changed without turning it
-// off. Getting the machine ready and pairing the viewer (Connect-GpuVM) still run in the module.
+// off. Getting the machine ready and pairing the viewer is Connect-GpuVM (connect.rs).
 
 use serde_json::{json, Value};
 

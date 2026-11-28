@@ -1203,7 +1203,7 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
         }
         "Register-GpuVMAgentPipe" => {
             if ctx.admin {
-                return err("denied", "The module's pipe isn't an agent's.");
+                return err("denied", "The service's own pipe isn't an agent's.");
             }
             ctx.agent_pipe = true;
             mark_agent_pid(ctx.pid);
@@ -1485,7 +1485,7 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
         }
         "Set-GpuVMAgentSecret" => {
             if !ctx.admin {
-                return err("denied", "Only the GpuVM module stores agent secrets.");
+                return err("denied", "Only the GpuVM service stores agent secrets.");
             }
             let vm = need(s("VmId"), "VmId")?;
             let vm_id = hv::parse_guid(vm).map(hv::fmt_guid).ok_or_else(|| CmdError { code: "bad_request".into(), message: "VmId isn't a VM id.".into() })?;
@@ -1497,7 +1497,7 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
         }
         "Remove-GpuVMAgentRegistration" => {
             if !ctx.admin {
-                return err("denied", "Only the GpuVM module removes agent registrations.");
+                return err("denied", "Only the GpuVM service removes agent registrations.");
             }
             let vm = need(s("VmId"), "VmId")?;
             // Only a folder named by a VM id: never settings.json or a path the caller made up.

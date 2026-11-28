@@ -15,7 +15,7 @@ fn connect() -> Result<BufReader<File>, String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err("The GpuVM service isn't running (or this PowerShell isn't elevated): start GpuVM and try again.".into())
+    Err("The GpuVM service isn't running: start GpuVM and try again.".into())
 }
 
 pub fn call(cmd: &str, args: Value) -> Result<Vec<Value>, String> {

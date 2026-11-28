@@ -1,5 +1,5 @@
 // One GPU machine changes power at a time: overlapping transitions on one GPU hung a guest into a 0x9F blue screen.
-// The mutex is the one the module takes too, so Rust and PowerShell callers wait for each other.
+// The mutex is global, so the service's workers wait for each other.
 
 use std::io::Write;
 use std::time::{Duration, Instant};

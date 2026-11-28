@@ -1,7 +1,7 @@
 [package]
 name = "gpuvm-host"
 version = "0.4.1"
-description = "GpuVM's elevated half: the Windows service that runs the GpuVM module for the app"
+description = "GpuVM's elevated half: the Windows service that runs GpuVM's machines for the app and the console"
 license = "MIT"
 edition = "2021"
 publish = false
