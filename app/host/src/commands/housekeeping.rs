@@ -110,6 +110,13 @@ pub fn bases(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+// Whether anything has the file open: an open that shares nothing fails while any other handle exists (the base is
+// read-only, so asking for write access would always fail and prove nothing).
+fn in_use(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).is_err_and(|e| e.raw_os_error() == Some(32))
+}
+
 pub fn remove_base(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Key", "Confirm", "WhatIf"])?;
     let key = args.get("Key").and_then(Value::as_str).unwrap_or_default();
@@ -121,7 +128,7 @@ pub fn remove_base(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if !vhd.exists() {
         return Err("That prepared Windows no longer exists.".into());
     }
-    if std::fs::OpenOptions::new().read(true).write(true).open(&vhd).is_err_and(|e| e.raw_os_error() == Some(32)) {
+    if in_use(&vhd) {
         return Err("It's being used to create a machine; wait for it to finish.".into());
     }
     if whatif(args) {
@@ -194,4 +201,27 @@ pub fn network_isolation(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, Strin
     state::save(&root, n, &saved)?;
     power::sync_isolation(&root, n, Some(&saved), ctx)?;
     Ok(vec![json!({ "name": n, "networkIsolation": enabled })])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_only_base_held_open_counts_as_in_use() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-base-use-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vhd = dir.join("base.vhdx");
+        std::fs::write(&vhd, b"base").unwrap();
+        let mut p = std::fs::metadata(&vhd).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&vhd, p).unwrap();
+        assert!(!in_use(&vhd));
+        let reader = std::fs::File::open(&vhd).unwrap();
+        assert!(in_use(&vhd), "a copy reading the base");
+        drop(reader);
+        assert!(!in_use(&vhd));
+        clear_read_only(&vhd);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
