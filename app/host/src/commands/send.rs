@@ -1,0 +1,618 @@
+// Files of this PC sent into a running machine, to Desktop\Received of the user signed in there, as one tar archive
+// through the agent (big files go straight to their place). This PC's files are listed and opened with the person's
+// rights (this process's token with Administrators deny-only and no privileges), never through a link, and each one
+// is checked to still be under the folder that was chosen.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::fs::MetadataExt;
+use std::os::windows::io::FromRawHandle;
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+use windows_sys::Win32::Security::{CreateRestrictedToken, ImpersonateLoggedOnUser, RevertToSelf, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetFullPathNameW, GetLongPathNameW, BY_HANDLE_FILE_INFORMATION,
+};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use super::inside::{self, load_state, load_vm, name_arg, ps_string, strings};
+use super::power::power_state;
+use crate::core::{broker, guest, json as js, paths, round};
+use crate::win::wide;
+use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+
+const RECEIVE_OPEN: &str = include_str!("../../../../guest/run/receive-open.ps1");
+const RECEIVE_CLOSE: &str = include_str!("../../../../guest/run/receive-close.ps1");
+const RESOLVER: &str = include_str!("../../../../guest/run/desktop-resolver.ps1");
+const FOLDERS: &str = include_str!("../../../../guest/run/folders.ps1");
+const BIG_FILE: &str = include_str!("../../../../guest/run/big-file.ps1");
+const CHUNK: usize = 4 << 20;
+const DIRECT_MIN: u64 = 16 << 20;
+const PIECE: u64 = 8 << 20;
+const CANCELLED: &str = "Copy cancelled.";
+const READ: u32 = 0x8000_0000;
+const LIST_DIRECTORY: u32 = 0x1;
+const SHARE_ALL: u32 = 0x7;
+const OPEN_EXISTING: u32 = 3;
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const ATTR_DIRECTORY: u32 = 0x10;
+const ATTR_REPARSE: u32 = 0x400;
+
+// The person's token: Administrators deny-only and every privilege off, made once.
+fn token() -> Result<HANDLE, String> {
+    static TOKEN: OnceLock<usize> = OnceLock::new();
+    if let Some(t) = TOKEN.get() {
+        return Ok(*t as HANDLE);
+    }
+    unsafe {
+        let mut own: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), 0x000F_01FF, &mut own) == 0 {
+            return Err("Couldn't read the process's token.".into());
+        }
+        let mut admins = std::ptr::null_mut();
+        if ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut admins) == 0 {
+            windows_sys::Win32::Foundation::CloseHandle(own);
+            return Err("The Administrators SID isn't valid.".into());
+        }
+        let deny = [SID_AND_ATTRIBUTES { Sid: admins, Attributes: 0 }];
+        let mut restricted: HANDLE = std::ptr::null_mut();
+        let ok = CreateRestrictedToken(own, 1, 1, deny.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted);
+        let error = GetLastError();
+        LocalFree(admins.cast());
+        windows_sys::Win32::Foundation::CloseHandle(own);
+        if ok == 0 {
+            return Err(format!("Couldn't create the user's token ({error})."));
+        }
+        Ok(*TOKEN.get_or_init(|| restricted as usize) as HANDLE)
+    }
+}
+
+fn as_person<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let t = token()?;
+    if unsafe { ImpersonateLoggedOnUser(t) } == 0 {
+        return Err("Couldn't act as your user; nothing is sent.".into());
+    }
+    let out = f();
+    unsafe { RevertToSelf() };
+    out
+}
+
+// Opened where the caller already acts as the person: no link at the name is followed.
+fn open_raw(path: &str, directory: bool) -> Result<File, String> {
+    let h = unsafe {
+        CreateFileW(wide(path).as_ptr(), if directory { LIST_DIRECTORY } else { READ }, SHARE_ALL, std::ptr::null(), OPEN_EXISTING,
+            OPEN_REPARSE_POINT | if directory { BACKUP_SEMANTICS } else { 0 }, std::ptr::null_mut())
+    };
+    if h == INVALID_HANDLE_VALUE || h.is_null() {
+        let error = unsafe { GetLastError() };
+        if error == 5 {
+            return Err(format!("Your user can't access {path}; nothing is sent."));
+        }
+        return Err(format!("{path} couldn't be opened (error {error}); nothing is sent."));
+    }
+    Ok(unsafe { File::from_raw_handle(h as _) })
+}
+
+fn open(path: &str, directory: bool) -> Result<File, String> {
+    as_person(|| open_raw(path, directory))
+}
+
+fn attributes(f: &File, path: &str) -> Result<u32, String> {
+    use std::os::windows::io::AsRawHandle;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as HANDLE, &mut info) } == 0 {
+        return Err(format!("{path} couldn't be read; nothing is sent."));
+    }
+    if info.dwFileAttributes & ATTR_REPARSE != 0 {
+        return Err(format!("{path} is a link; choose the real location."));
+    }
+    Ok(info.dwFileAttributes)
+}
+
+fn final_path(f: &File) -> Result<String, String> {
+    use std::os::windows::io::AsRawHandle;
+    let mut buf = vec![0u16; 32768];
+    let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle() as HANDLE, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    if n == 0 || n >= buf.len() {
+        return Err("Couldn't tell where a file is; nothing is sent.".into());
+    }
+    let p = String::from_utf16_lossy(&buf[..n]);
+    Ok(if let Some(rest) = p.strip_prefix(r"\\?\UNC\") { format!(r"\\{rest}") } else { p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p) })
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn under(path: &str, root: &str) -> bool {
+    same(path, root) || path.to_lowercase().starts_with(&(root.trim_end_matches('\\').to_lowercase() + "\\"))
+}
+
+fn long_path(path: &str) -> String {
+    let mut buf = vec![0u16; 32768];
+    let n = unsafe { GetLongPathNameW(wide(path).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { path.to_string() }
+}
+
+pub fn full_path(path: &str) -> String {
+    let mut buf = vec![0u16; 32768];
+    let n = unsafe { GetFullPathNameW(wide(path).as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+    if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { path.to_string() }
+}
+
+// The real place of a chosen file or folder, opened as the person: itself, not a link or reached through one.
+fn root_of(path: &str, directory: bool) -> Result<String, String> {
+    let f = open(path, directory)?;
+    if (attributes(&f, path)? & ATTR_DIRECTORY != 0) != directory {
+        return Err(format!("{path} changed while it was being prepared; try again."));
+    }
+    let real = final_path(&f)?;
+    if !same(real.trim_end_matches('\\'), long_path(path).trim_end_matches('\\')) {
+        return Err(format!("{path} goes through a link to another folder; choose the real location."));
+    }
+    Ok(real)
+}
+
+fn open_file(path: &str, root: &str) -> Result<File, String> {
+    let f = open(path, false)?;
+    if attributes(&f, path)? & ATTR_DIRECTORY != 0 {
+        return Err(format!("{path} changed while it was sent; try again."));
+    }
+    if !under(&final_path(&f)?, root) {
+        return Err(format!("{path} now leads outside the chosen folder; nothing is sent."));
+    }
+    Ok(f)
+}
+
+struct Entry {
+    rel: String,
+    full: String,
+    size: u64,
+    dir: bool,
+    root: String,
+}
+
+// Everything under a checked folder, listed as the person: links are skipped (counted), a folder that can't be
+// listed stops the copy, and every folder must still be under the root.
+fn list(top: &str, top_rel: &str, root: &str, out: &mut Vec<Entry>) -> Result<usize, String> {
+    as_person(|| {
+        let mut links = 0;
+        let mut pending = vec![(top.to_string(), top_rel.to_string())];
+        while let Some((dir, rel)) = pending.pop() {
+            let f = open_raw(&dir, true)?;
+            attributes(&f, &dir)?;
+            if !under(&final_path(&f)?, root) {
+                return Err(format!("{dir} now leads outside the chosen folder; nothing is sent."));
+            }
+            drop(f);
+            let children: Vec<_> = std::fs::read_dir(&dir).and_then(|r| r.collect::<Result<Vec<_>, _>>()).map_err(|_| format!("{dir} couldn't be read; nothing is sent."))?;
+            for child in children {
+                let meta = child.metadata().map_err(|_| format!("{dir} couldn't be read; nothing is sent."))?;
+                if meta.file_attributes() & ATTR_REPARSE != 0 {
+                    links += 1;
+                    continue;
+                }
+                let name = child.file_name().to_string_lossy().into_owned();
+                let child_rel = format!(r"{rel}\{name}");
+                let full = format!(r"{}\{name}", dir.trim_end_matches('\\'));
+                if meta.is_dir() {
+                    out.push(Entry { rel: child_rel.clone(), full: full.clone(), size: 0, dir: true, root: root.to_string() });
+                    pending.push((full, child_rel));
+                } else {
+                    out.push(Entry { rel: child_rel, full, size: meta.len(), dir: false, root: root.to_string() });
+                }
+            }
+        }
+        Ok(links)
+    })
+}
+
+fn starts(text: &str, prefix: &str) -> bool {
+    text.to_lowercase().starts_with(&prefix.to_lowercase())
+}
+
+fn importable(source: &str) -> Result<(), String> {
+    if source.encode_utf16().count() <= 3 {
+        return Err("A whole drive can't be imported; choose a folder.".into());
+    }
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let inside = [paths::default_root().ok().map(|p| p.display().to_string()), Some(paths::data_root().display().to_string()), env("SystemRoot")];
+    let profiles = env("USERPROFILE").and_then(|p| PathBuf::from(p).parent().map(|d| d.display().to_string()));
+    let not_above = inside.iter().cloned().chain([env("ProgramFiles"), env("ProgramFiles(x86)"), env("ProgramData"), profiles]);
+    for (i, p) in not_above.enumerate() {
+        let Some(p) = p else { continue };
+        let p = full_path(&p).trim_end_matches('\\').to_string();
+        let above = starts(&format!(r"{p}\"), &format!(r"{source}\"));
+        let within = i < 3 && starts(&format!(r"{source}\"), &format!(r"{p}\"));
+        if above || within {
+            return Err(format!("{source} can't be imported: it contains or is inside {p}."));
+        }
+    }
+    Ok(())
+}
+
+fn sendable(path: &str) -> Result<(String, std::fs::Metadata), String> {
+    let b = path.as_bytes();
+    let drive = b.len() >= 4 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+    if !drive || path.split('\\').skip(1).any(|p| p == "." || p == "..") {
+        return Err(format!("{path} isn't a file or folder on a disk of this PC."));
+    }
+    let full = full_path(path).trim_end_matches('\\').to_string();
+    let meta = std::fs::symlink_metadata(&full).map_err(|_| format!("{full} doesn't exist."))?;
+    if meta.file_attributes() & ATTR_REPARSE != 0 {
+        return Err(format!("{full} is a link; choose the real location."));
+    }
+    if meta.is_dir() {
+        importable(&full)?;
+        return Ok((full, meta));
+    }
+    let protected = [paths::default_root().ok().map(|p| p.display().to_string()), Some(paths::data_root().display().to_string()), std::env::var("SystemRoot").ok()];
+    for p in protected.into_iter().flatten().filter(|p| !p.is_empty()) {
+        let p = full_path(&p).trim_end_matches('\\').to_string();
+        if starts(&format!(r"{full}\"), &format!(r"{p}\")) {
+            return Err(format!("{full} can't be sent: it's inside {p}."));
+        }
+    }
+    Ok((full, meta))
+}
+
+// Get-UniqueName: "name (2).ext" while the name is taken (ignoring case, as a hashtable's keys do).
+fn unique(name: &str, taken: &[String]) -> String {
+    let free = |n: &str| !taken.iter().any(|t| same(t, n));
+    if free(name) {
+        return name.to_string();
+    }
+    let (base, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    (2..).map(|i| format!("{base} ({i}){ext}")).find(|c| free(c)).unwrap_or_default()
+}
+
+fn host_entries(list_of: &[String]) -> Result<(Vec<Entry>, usize), String> {
+    let mut entries = Vec::new();
+    let mut tops: Vec<String> = Vec::new();
+    let mut skipped = 0;
+    for p in list_of {
+        let (full, meta) = sendable(p)?;
+        let leaf = full.rsplit('\\').next().unwrap_or_default().to_string();
+        let top = unique(&leaf, &tops);
+        tops.push(top.clone());
+        let root = root_of(&full, meta.is_dir())?;
+        if !meta.is_dir() {
+            entries.push(Entry { rel: top, full, size: meta.len(), dir: false, root });
+            continue;
+        }
+        entries.push(Entry { rel: top.clone(), full: full.clone(), size: 0, dir: true, root: root.clone() });
+        skipped += list(&full, &top, &root, &mut entries)?;
+    }
+    Ok((entries, skipped))
+}
+
+// [Convert]::ToString(n, 8).PadLeft(width, '0').
+fn octal(n: u64, width: usize) -> String {
+    format!("{n:0width$o}")
+}
+
+fn ustar(buf: &mut [u8], at: usize, name: &str, size: u64, kind: u8, modified: u64) {
+    let mut put = |off: usize, text: &[u8]| buf[at + off..at + off + text.len()].copy_from_slice(text);
+    put(0, name.as_bytes());
+    put(100, octal(if kind == b'5' { 493 } else { 420 }, 7).as_bytes());
+    put(108, b"0000000");
+    put(116, b"0000000");
+    put(124, octal(size, 11).as_bytes());
+    put(136, octal(modified, 11).as_bytes());
+    buf[at + 156] = kind;
+    buf[at + 257..at + 263].copy_from_slice(b"ustar\0");
+    buf[at + 263..at + 265].copy_from_slice(b"00");
+    buf[at + 148..at + 156].fill(b' ');
+    let sum: u64 = buf[at..at + 512].iter().map(|&b| b as u64).sum();
+    let check = octal(sum, 6) + "\0 ";
+    buf[at + 148..at + 148 + check.len()].copy_from_slice(check.as_bytes());
+}
+
+// A pax record with the full UTF-8 name, then the ustar header (ASCII name, its last 99 characters).
+fn tar_header(name: &str, size: u64, directory: bool) -> Vec<u8> {
+    let modified = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let tar_name = name.replace('\\', "/") + if directory { "/" } else { "" };
+    let record = format!("path={tar_name}\n");
+    let body = record.len();
+    let mut length = body + 1;
+    while length.to_string().len() + 1 + body != length {
+        length = length.to_string().len() + 1 + body;
+    }
+    let pax = format!("{length} {record}").into_bytes();
+    let pax_blocks = pax.len().div_ceil(512);
+    let mut out = vec![0u8; 512 + pax_blocks * 512 + 512];
+    ustar(&mut out, 0, "PaxHeader", pax.len() as u64, b'x', modified);
+    out[512..512 + pax.len()].copy_from_slice(&pax);
+    let ascii: Vec<char> = tar_name.encode_utf16().map(|u| if (0x20..=0x7e).contains(&u) { u as u8 as char } else { '_' }).collect();
+    let ascii: String = if ascii.len() > 99 { ascii[ascii.len() - 99..].iter().collect() } else { ascii.iter().collect() };
+    ustar(&mut out, 512 + pax_blocks * 512, &ascii, if directory { 0 } else { size }, if directory { b'5' } else { b'0' }, modified);
+    out
+}
+
+struct Pipe<'a> {
+    vm: &'a str,
+    archive: String,
+    offset: u64,
+    buffer: Vec<u8>,
+    sent: u64,
+    total: u64,
+    marker: PathBuf,
+    next: Option<Instant>,
+}
+
+impl Pipe<'_> {
+    fn progress(&mut self, ctx: &mut Ctx) {
+        if self.next.is_some_and(|n| Instant::now() < n) {
+            return;
+        }
+        self.next = Some(Instant::now() + Duration::from_millis(500));
+        let percent = (100 * self.sent / self.total).min(99);
+        let sent = self.sent.min(self.total);
+        let (unit, label) = if self.total >= 1 << 30 { ((1u64 << 30) as f64, "GB") } else { ((1u64 << 20) as f64, "MB") };
+        ctx.progress(&format!("Sending {percent} % · {} of {} {label}", round(sent as f64 / unit, 1), round(self.total as f64 / unit, 1)));
+    }
+
+    fn flush(&mut self, ctx: &mut Ctx) -> Result<(), String> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        if self.marker.exists() {
+            return Err(CANCELLED.into());
+        }
+        broker::agent_blob(self.vm, "sys.write", json!({ "path": self.archive, "offset": self.offset }), Some(&self.buffer), 120)?;
+        self.offset += self.buffer.len() as u64;
+        self.sent += self.buffer.len() as u64;
+        self.buffer.clear();
+        self.progress(ctx);
+        Ok(())
+    }
+
+    fn write(&mut self, mut bytes: &[u8], ctx: &mut Ctx) -> Result<(), String> {
+        while !bytes.is_empty() {
+            let n = bytes.len().min(CHUNK - self.buffer.len());
+            self.buffer.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+            if self.buffer.len() == CHUNK {
+                self.flush(ctx)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Receiver {
+    dest: String,
+    staging: String,
+    archive: String,
+    free: i64,
+    profile: String,
+    desktop: String,
+    sid: String,
+}
+
+fn open_receiver(vm: &str, id: &str, folder: &str) -> Result<Receiver, String> {
+    let a = guest::run(vm, RECEIVE_OPEN, &[json!(id), json!(folder), json!(RESOLVER), json!(FOLDERS)], 585)?.pop().unwrap_or(Value::Null);
+    if js::truthy(&a["error"]) {
+        return Err(guest::text(&a["error"], 400));
+    }
+    Ok(Receiver {
+        dest: guest::text(&a["dest"], 400),
+        staging: guest::text(&a["staging"], 460),
+        archive: guest::text(&a["archive"], 480),
+        free: a["free"].as_i64().or_else(|| a["free"].as_f64().map(|f| f as i64)).unwrap_or(0),
+        profile: guest::text(&a["profile"], 400),
+        desktop: guest::text(&a["desktop"], 400),
+        sid: guest::text(&a["sid"], 200),
+    })
+}
+
+struct Done {
+    ok: bool,
+    names: Vec<String>,
+    error: String,
+    dest: String,
+    bytes: i64,
+    files: i64,
+}
+
+fn close_receiver(vm: &str, id: &str, r: &Receiver, folder: &str, cancel: bool) -> Result<Done, String> {
+    let info = json!({ "dest": r.dest, "staging": r.staging, "archive": r.archive, "profile": r.profile, "desktop": r.desktop, "folder": folder, "sid": r.sid });
+    let a = guest::run(vm, RECEIVE_CLOSE, &[json!(id), json!(cancel), json!(FOLDERS), info], 585)?.pop().unwrap_or(Value::Null);
+    let names = match &a["names"] {
+        Value::Array(n) => n.iter().map(|x| guest::text(x, 260)).collect(),
+        Value::Null => Vec::new(),
+        one => vec![guest::text(one, 260)],
+    };
+    Ok(Done {
+        ok: js::truthy(&a["ok"]),
+        names,
+        error: guest::text(&a["error"], 300),
+        dest: guest::text(&a["dest"], 400),
+        bytes: a["bytes"].as_i64().unwrap_or(-1),
+        files: a["files"].as_i64().unwrap_or(-1),
+    })
+}
+
+pub fn folder_ok(folder: &str) -> bool {
+    let n = folder.encode_utf16().count();
+    (1..=60).contains(&n) && folder != "." && folder != ".." && !folder.ends_with(['.', ' ']) && !folder.chars().any(|c| (c as u32) < 0x20 || "\\/:*?\"<>|".contains(c))
+}
+
+// The module's Send-GpuVMFile from this PC: the result it gives.
+pub fn send(vm: &str, paths_in: &[String], folder: &str, id: &str, ctx: &mut Ctx) -> Result<Value, String> {
+    let root = paths::default_root()?;
+    let saved = load_state(&root, vm)?;
+    if !js::truthy(&saved["guest"]) {
+        return Err(format!("Save the Windows password of '{vm}' to send files to it."));
+    }
+    if power_state(&load_vm(&root, vm)?) != "Running" {
+        return Err(format!("The VM '{vm}' is off."));
+    }
+    let marker = inside::transfer_marker(id);
+    let mut receiving: Option<Receiver> = None;
+    let outcome = (|| -> Result<Value, String> {
+        ctx.progress("Measuring");
+        let (entries, skipped) = host_entries(paths_in)?;
+        let total: u64 = entries.iter().map(|e| e.size).sum();
+        let files = entries.iter().filter(|e| !e.dir).count();
+        let r = open_receiver(vm, id, folder)?;
+        let free = r.free;
+        let staging = r.staging.clone();
+        let archive = r.archive.clone();
+        receiving = Some(r);
+        if total as i64 + (512 << 20) > free {
+            return Err(format!("It doesn't fit: it's {} MB and {vm} has {} MB free.", total.div_ceil(1 << 20), free.max(0) >> 20));
+        }
+        let mut pipe = Pipe { vm, archive, offset: 0, buffer: Vec::with_capacity(CHUNK), sent: 0, total: total.max(1), marker: marker.clone(), next: None };
+        let mut big = Vec::new();
+        let mut buf = vec![0u8; CHUNK];
+        for e in &entries {
+            if e.dir {
+                pipe.write(&tar_header(&e.rel, 0, true), ctx)?;
+                continue;
+            }
+            if e.size >= DIRECT_MIN {
+                big.push(e);
+                continue;
+            }
+            pipe.write(&tar_header(&e.rel, e.size, false), ctx)?;
+            let mut f = open_file(&e.full, &e.root)?;
+            let mut left = e.size;
+            while left > 0 {
+                let n = f.read(&mut buf[..left.min(CHUNK as u64) as usize]).map_err(|err| format!("{}: {err}", e.full))?;
+                if n == 0 {
+                    break;
+                }
+                pipe.write(&buf[..n], ctx)?;
+                left -= n as u64;
+            }
+            if left != 0 {
+                return Err(format!("{} changed while it was sent; try again.", e.rel));
+            }
+            let pad = (512 - (e.size % 512)) % 512;
+            pipe.write(&vec![0u8; pad as usize], ctx)?;
+        }
+        pipe.write(&[0u8; 1024], ctx)?;
+        pipe.flush(ctx)?;
+        for e in big {
+            let dest = format!(r"{}\{}", staging.trim_end_matches('\\'), e.rel);
+            guest::run(vm, BIG_FILE, &[json!(dest), json!(e.size)], 585)?;
+            let mut f = open_file(&e.full, &e.root)?;
+            let mut piece = vec![0u8; PIECE as usize];
+            let mut at = 0u64;
+            while at < e.size {
+                if marker.exists() {
+                    return Err(CANCELLED.into());
+                }
+                let want = PIECE.min(e.size - at) as usize;
+                f.seek(SeekFrom::Start(at)).map_err(|err| format!("{}: {err}", e.full))?;
+                let mut got = 0;
+                while got < want {
+                    let n = f.read(&mut piece[got..want]).map_err(|err| format!("{}: {err}", e.full))?;
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                }
+                if got != want {
+                    return Err(format!("{} changed while it was sent; try again.", e.rel));
+                }
+                broker::agent_blob(vm, "sys.write", json!({ "path": dest, "offset": at }), Some(&piece[..want]), 120)?;
+                pipe.sent += want as u64;
+                pipe.progress(ctx);
+                at += want as u64;
+            }
+        }
+        let r = receiving.take().ok_or("Nothing is receiving in the machine.")?;
+        let done = close_receiver(vm, id, &r, folder, false)?;
+        if !done.ok {
+            return Err(format!("The machine couldn't save the files. {}", done.error));
+        }
+        if done.files != files as i64 || done.bytes != total as i64 {
+            return Err(format!("The copy didn't arrive whole in {vm} ({} of {files} files, {} of {total} bytes in {}).", done.files, done.bytes, done.dest));
+        }
+        ctx.progress(&format!("Ready on {vm}'s desktop, in {folder}"));
+        if skipped > 0 {
+            ctx.warning(&format!("{skipped} links (shortcuts to other folders) were skipped."));
+        }
+        Ok(json!({ "name": vm, "from": "", "folder": folder, "path": done.dest, "items": done.names, "files": files, "bytes": total }))
+    })();
+    if let Some(r) = receiving {
+        let _ = close_receiver(vm, id, &r, folder, true);
+    }
+    let _ = std::fs::remove_file(&marker);
+    outcome
+}
+
+pub fn send_file(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Path", "FromVM", "Folder", "TransferId"])?;
+    // From another machine still runs in the module.
+    if args.get("FromVM").is_some_and(|v| !ps_string(v).is_empty()) {
+        return Err(PASS.into());
+    }
+    let folder = args.get("Folder").map(ps_string).unwrap_or_else(|| "Received".into());
+    if !folder_ok(&folder) {
+        return Err(pattern_error("Folder", &folder, r#"^(?!\.{1,2}$)(?!.*[. ]$)[^\\/:*?"<>|\x00-\x1f]{1,60}$"#));
+    }
+    let id = match args.get("TransferId") {
+        Some(v) => ps_string(v),
+        None => crate::wire::hex(&crate::wire::random::<16>()),
+    };
+    if !inside::transfer_id_ok(&id) {
+        return Err(pattern_error("TransferId", &id, "^[a-f0-9]{8,32}$"));
+    }
+    let name = name_arg(args, "Name")?;
+    let list = strings(args.get("Path"));
+    if list.is_empty() {
+        return Err("Cannot bind argument to parameter 'Path' because it is an empty array.".into());
+    }
+    send(name, &list, &folder, &id, ctx).map(|v| vec![v])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tar_headers_are_ustar_with_a_pax_name() {
+        let h = tar_header(r"Fotos\año.png", 1234, false);
+        assert_eq!(h.len(), 1536);
+        assert_eq!(&h[257..263], b"ustar\0");
+        assert_eq!(h[156], b'x');
+        assert_eq!(&h[512..535], "23 path=Fotos/año.png\n".as_bytes());
+        assert_eq!(&h[1024..1024 + 13], b"Fotos/a_o.png");
+        assert_eq!(&h[1024 + 124..1024 + 135], b"00000002322");
+        assert_eq!(&h[1024 + 100..1024 + 107], b"0000644");
+        let sum: u64 = h[1024..1536].iter().enumerate().map(|(i, &b)| if (148..156).contains(&i) { 32 } else { b as u64 }).sum();
+        assert_eq!(&h[1024 + 148..1024 + 156], (octal(sum, 6) + "\0 ").as_bytes());
+        let d = tar_header("dir", 0, true);
+        assert_eq!(d[1024 + 156], b'5');
+        assert_eq!(&d[1024..1028], b"dir/");
+    }
+
+    #[test]
+    fn names_and_folders_follow_the_module() {
+        assert_eq!(unique("a.txt", &["A.TXT".into()]), "a (2).txt");
+        assert_eq!(unique("dir", &["dir".into(), "dir (2)".into()]), "dir (3)");
+        assert!(folder_ok("Received") && folder_ok("Mis cosas"));
+        assert!(!folder_ok("..") && !folder_ok("a.") && !folder_ok("a/b") && !folder_ok(&"x".repeat(61)));
+        assert!(under(r"C:\A\b", r"c:\a") && !under(r"C:\AB", r"C:\A"));
+    }
+
+    #[test]
+    fn this_pc_paths_are_checked() {
+        assert!(sendable(r"relative\x").unwrap_err().contains("isn't a file or folder"));
+        assert!(sendable(r"C:\a\..\b").unwrap_err().contains("isn't a file or folder"));
+        assert!(sendable(r"C:\no-such-gpuvm-file").unwrap_err().contains("doesn't exist"));
+        assert!(sendable(r"C:\").is_err());
+    }
+}

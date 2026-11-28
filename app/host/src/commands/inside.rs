@@ -658,12 +658,19 @@ pub fn explorer_selection(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String
 
 pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Text", "Image", "Files", "Folder"])?;
-    // Files go through Send-GpuVMFile, and text not given is read from this PC's clipboard: both still in the module.
-    if args.contains_key("Files") || args.contains_key("Folder") || args.contains_key("Text") == args.contains_key("Image") {
+    // Text not given is read from this PC's clipboard, and parameters of two sets don't bind: both stay in the module.
+    let sets = ["Text", "Image", "Files"].iter().filter(|k| args.contains_key(**k)).count();
+    if sets != 1 || (args.contains_key("Folder") && !args.contains_key("Files")) {
         return Err(PASS.into());
     }
     let name = name_arg(args, "Name")?;
-    let (kind, payload, characters) = if let Some(text) = args.get("Text") {
+    let (kind, payload, characters) = if args.contains_key("Files") {
+        let folder = args.get("Folder").map(ps_string).unwrap_or_else(|| "Received".into());
+        if !super::send::folder_ok(&folder) {
+            return Err(crate::worker::pattern_error("Folder", &folder, r#"^(?!\.{1,2}$)(?!.*[. ]$)[^\\/:*?"<>|\x00-\x1f]{1,60}$"#));
+        }
+        ("files", folder.into_bytes(), None)
+    } else if let Some(text) = args.get("Text") {
         let text = ps_string(text);
         let length = text.encode_utf16().count();
         if length == 0 {
@@ -692,7 +699,15 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
     if power_state(&load_vm(&root, name)?) != "Running" {
         return Err(format!("The VM '{name}' is off."));
     }
-    let out = guest::run(name, CLIPBOARD, &[json!(kind), json!(crate::wire::base64(&payload)), json!(""), json!([]), json!(FOLDERS)], GUEST_TIMEOUT)?;
+    let (mut received, mut received_in, mut sent_payload) = (Vec::new(), String::new(), crate::wire::base64(&payload));
+    if kind == "files" {
+        let folder = String::from_utf8_lossy(&payload).into_owned();
+        let sent = super::send::send(name, &strings(args.get("Files")), &folder, &crate::wire::hex(&crate::wire::random::<16>()), ctx)?;
+        received = list_of(&sent["items"]);
+        received_in = ps_string(&sent["path"]);
+        sent_payload = String::new();
+    }
+    let out = guest::run(name, CLIPBOARD, &[json!(kind), json!(sent_payload), json!(received_in), json!(received), json!(FOLDERS)], GUEST_TIMEOUT)?;
     match ps_string(out.first().unwrap_or(&Value::Null)).to_lowercase().as_str() {
         "ok" => ctx.progress("Ready in the VM: paste it with Ctrl+V"),
         "nosession" => return Err("No one is signed in on the VM's screen.".into()),
@@ -701,6 +716,9 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
     let mut result = json!({ "name": name, "kind": kind });
     if let Some(n) = characters {
         result["characters"] = json!(n);
+    }
+    if kind == "files" {
+        result["items"] = json!(received);
     }
     Ok(vec![result])
 }

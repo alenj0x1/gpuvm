@@ -6,6 +6,7 @@ mod inside;
 mod lifecycle;
 mod machines;
 mod points;
+mod send;
 mod power;
 mod settings;
 mod shared;
@@ -49,6 +50,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Resolve-GpuVMAdminPrompt", inside::resolve_admin_prompt),
     ("Restore-GpuVMRestorePoint", points::restore),
     ("Send-GpuVMClipboard", inside::send_clipboard),
+    ("Send-GpuVMFile", send::send_file),
     ("Set-GpuVM", settings::set),
     ("Set-GpuVMAgentUser", inside::set_agent_user),
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
