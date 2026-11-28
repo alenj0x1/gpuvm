@@ -323,3 +323,40 @@ pub fn disconnect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     machine::detach_disk(&mut m, &disk.path)?;
     Ok(vec![json!({ "name": disk.name, "vm": null })])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_fit_ntfs() {
+        assert_eq!(label("juegos"), "juegos");
+        assert_eq!(label(&"a".repeat(40)).len(), 32);
+    }
+
+    #[test]
+    fn refuses_to_import_gpuvm_windows_or_anything_that_contains_them() {
+        let root = Path::new(r"C:\GpuVM");
+        let users = std::env::var("USERPROFILE").map(|u| Path::new(&u).parent().unwrap().to_string_lossy().into_owned()).unwrap();
+        for bad in [r"C:\".to_string(), r"C:\GpuVM\win10".into(), std::env::var("SystemRoot").unwrap(), users] {
+            assert!(importable(bad.trim_end_matches('\\'), root).is_err(), "{bad}");
+        }
+        assert!(importable(r"D:\Juegos\SteamLibrary", root).is_ok());
+        assert!(importable(&format!(r"{}\Steam", std::env::var("ProgramFiles(x86)").unwrap()), root).is_ok());
+    }
+
+    #[test]
+    fn stops_an_import_at_any_link_below_the_target_however_deep() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-shared-links-{}", std::process::id()));
+        let deep = dir.join(r"shared\SteamLibrary\steamapps\common\Foo");
+        std::fs::create_dir_all(&deep).unwrap();
+        let root = dir.join("shared");
+        assert!(no_link_below(&root, &root.join("SteamLibrary")).is_ok());
+        let outside = dir.join("host-startup");
+        std::fs::create_dir_all(&outside).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(deep.join("bin")).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made);
+        assert!(no_link_below(&root, &root.join("SteamLibrary")).unwrap_err().starts_with("The disk has a link at"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

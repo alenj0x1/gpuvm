@@ -202,37 +202,99 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                 continue;
             }
         };
-        if component_keys(&t.meta, &bundled).is_empty() {
-            if name.is_some() {
-                return Err(format!("'{n}' has neither streaming nor an agent: there's nothing of GpuVM's in it to update."));
-            }
-            continue;
+        match decide(&n, &t.meta, &t.dir, &bundled, name.is_some(), force) {
+            Step::Skip => {}
+            Step::Fail(e) => return Err(e),
+            Step::Say(text) => said.push((false, text)),
+            Step::Warn(text) => said.push((true, text)),
+            // This one gets a new layer: the whole request runs in the module, which says all of the above itself.
+            Step::Layer => return Err(PASS.into()),
         }
-        if !force && !stale(&t.meta, &bundled) {
-            if name.is_some() {
-                let agent = if t.meta["use"].as_str() == Some("agent") { " and agent" } else { "" };
-                said.push((false, format!("The template '{n}' already has this GpuVM's Sunshine{agent}.")));
-            }
-            continue;
-        }
-        if name.is_none() && !force {
-            if let Some((at, message)) = failure(&t.dir) {
-                let lower = message.to_lowercase();
-                let window = if ["allocate", "insufficient system resources", "memory"].iter().any(|w| lower.contains(w)) { 60 } else { 24 * 60 };
-                if at > time::now_ticks() - window * time::MINUTE {
-                    continue;
-                }
-            }
-        }
-        if templates::updating(&t.dir) {
-            said.push((true, format!("The template '{n}' is already being updated.")));
-            continue;
-        }
-        // This one gets a new layer: the whole request runs in the module, which says all of the above itself.
-        return Err(PASS.into());
     }
     for (warning, text) in said {
         if warning { ctx.warning(&text) } else { ctx.progress(&text) }
     }
     Ok(Vec::new())
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    Skip,
+    Fail(String),
+    Say(String),
+    Warn(String),
+    Layer,
+}
+
+// What Update-GpuVMTemplate does with one template.
+fn decide(n: &str, meta: &Value, dir: &Path, bundled: &Map<String, Value>, named: bool, force: bool) -> Step {
+    if component_keys(meta, bundled).is_empty() {
+        return if named { Step::Fail(format!("'{n}' has neither streaming nor an agent: there's nothing of GpuVM's in it to update.")) } else { Step::Skip };
+    }
+    if !force && !stale(meta, bundled) {
+        if !named {
+            return Step::Skip;
+        }
+        let agent = if meta["use"].as_str() == Some("agent") { " and agent" } else { "" };
+        return Step::Say(format!("The template '{n}' already has this GpuVM's Sunshine{agent}."));
+    }
+    if !named && !force {
+        if let Some((at, message)) = failure(dir) {
+            let lower = message.to_lowercase();
+            let window = if ["allocate", "insufficient system resources", "memory"].iter().any(|w| lower.contains(w)) { 60 } else { 24 * 60 };
+            if at > time::now_ticks() - window * time::MINUTE {
+                return Step::Skip;
+            }
+        }
+    }
+    if templates::updating(dir) {
+        return Step::Warn(format!("The template '{n}' is already being updated."));
+    }
+    Step::Layer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundled() -> Map<String, Value> {
+        let mut b = Map::new();
+        b.insert(r"Program Files\Sunshine\sunshine.exe".into(), json!("v"));
+        b
+    }
+
+    fn failed(dir: &Path, hours_ago: i64, message: &str) {
+        let at = time::local_iso(std::time::SystemTime::now() - std::time::Duration::from_secs((hours_ago * 3600) as u64));
+        state::write(&dir.join("update-failed.json"), &json!({ "at": at, "message": message })).unwrap();
+    }
+
+    #[test]
+    fn stale_leaves_current_templates_and_ones_without_streaming_alone() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-tpl-decide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let k = r"Program Files\Sunshine\sunshine.exe";
+        let current = json!({ "streaming": { "provider": "sunshine" }, "gamepad": "vigembus", "components": { k: "v" } });
+        assert_eq!(decide("tpl", &current, &dir, &bundled(), false, false), Step::Skip);
+        assert_eq!(decide("tpl", &current, &dir, &bundled(), true, false), Step::Say("The template 'tpl' already has this GpuVM's Sunshine.".into()));
+        let old = json!({ "streaming": { "provider": "sunshine" }, "components": { k: "old" } });
+        assert_eq!(decide("tpl", &old, &dir, &bundled(), false, false), Step::Layer);
+        assert_eq!(decide("tpl", &json!({ "use": null }), &dir, &bundled(), false, false), Step::Skip);
+        assert!(matches!(decide("tpl", &json!({ "use": null }), &dir, &bundled(), true, false), Step::Fail(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_update_waits_a_day_unless_the_template_is_named() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-tpl-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let t = json!({ "streaming": { "provider": "sunshine" } });
+        failed(&dir, 2, "x");
+        assert_eq!(decide("tpl", &t, &dir, &bundled(), false, false), Step::Skip);
+        assert_eq!(decide("tpl", &t, &dir, &bundled(), true, false), Step::Layer);
+        failed(&dir, 48, "x");
+        assert_eq!(decide("tpl", &t, &dir, &bundled(), false, false), Step::Layer);
+        failed(&dir, 2, "Insufficient system resources");
+        assert_eq!(decide("tpl", &t, &dir, &bundled(), false, false), Step::Layer, "a lack of memory is tried again after an hour");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -647,6 +647,16 @@ mod tests {
     }
 
     #[test]
+    fn unattend_follows_the_module() {
+        let xml = unattend("WIN11", "gpuvm", "P&ss<word>", "es-ES", true).unwrap();
+        assert!(xml.contains("P&amp;ss&lt;word&gt;"));
+        assert!(xml.contains("<Group>Administradores</Group>"));
+        assert!(xml.contains("<Enabled>true</Enabled>") && xml.contains(r"C:\GpuVM\setup.ps1"));
+        assert!(!unattend("WIN11", "gpuvm", "x", "en-US", false).unwrap().contains("<AutoLogon>"));
+        assert_eq!(computer_name("Café gaming rig 2026"), "CAFE-GAMING-RIG");
+    }
+
+    #[test]
     fn unattend_escapes_and_fills_every_placeholder() {
         let xml = unattend("PC", "gpuvm", "a<b&\"c", "es-MX", true).unwrap();
         assert!(xml.contains("<Value>a&lt;b&amp;&quot;c</Value>"));

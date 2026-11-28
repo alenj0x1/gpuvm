@@ -309,6 +309,26 @@ pub(super) fn remove_agent_secret(volume: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// New-TransferManifest: what the file says about the machine, never a password or a pairing.
+fn new_manifest(s: &Value, size: u64) -> Value {
+    json!({
+        "format": FORMAT,
+        "kind": "gpuvm-machine",
+        "name": s["name"],
+        "exportedAt": now(),
+        "toolVersion": TOOL_VERSION,
+        "edition": s["edition"],
+        "profile": s["profile"],
+        "user": if js::truthy(&s["guest"]) { s["guest"]["user"].clone() } else { Value::Null },
+        "installedApps": s["installedApps"].as_array().cloned().unwrap_or_default(),
+        "pendingApps": s["pendingApps"].as_array().cloned().unwrap_or_default(),
+        "cleanup": if js::truthy(&s["config"]) && js::truthy(&s["config"]["guest"]) { s["config"]["guest"]["cleanup"].clone() } else { Value::Null },
+        "driverVersion": if js::truthy(&s["gpu"]) { s["gpu"]["driverVersion"].clone() } else { Value::Null },
+        "diskSizeBytes": size,
+        "disk": null,
+    })
+}
+
 pub(super) fn chain_bytes(path: &Path, depth: usize) -> u64 {
     let mut total = 0;
     let mut cur = Some(path.to_path_buf());
@@ -342,23 +362,7 @@ fn export_core(args: &Args, ctx: &mut Ctx, name: &str, target: &str, file: &mut 
     let length = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
     let freed = before.saturating_sub(length);
     let (size, _) = disk::size_of(&temp)?;
-    let s = saved;
-    let mut manifest = json!({
-        "format": FORMAT,
-        "kind": "gpuvm-machine",
-        "name": s["name"],
-        "exportedAt": now(),
-        "toolVersion": TOOL_VERSION,
-        "edition": s["edition"],
-        "profile": s["profile"],
-        "user": if js::truthy(&s["guest"]) { s["guest"]["user"].clone() } else { Value::Null },
-        "installedApps": s["installedApps"].as_array().cloned().unwrap_or_default(),
-        "pendingApps": s["pendingApps"].as_array().cloned().unwrap_or_default(),
-        "cleanup": if js::truthy(&s["config"]) && js::truthy(&s["config"]["guest"]) { s["config"]["guest"]["cleanup"].clone() } else { Value::Null },
-        "driverVersion": if js::truthy(&s["gpu"]) { s["gpu"]["driverVersion"].clone() } else { Value::Null },
-        "diskSizeBytes": size,
-        "disk": null,
-    });
+    let mut manifest = new_manifest(saved, size);
     let method = if args.get("Compression").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("Fastest")) { zip::Method::Deflate } else { zip::Method::Store };
     let mut w = zip::Writer::new(&mut *file);
     let mut source = File::open(&temp).map_err(|e| format!("{}: {e}", temp.display()))?;
@@ -669,6 +673,35 @@ mod tests {
         assert_eq!(read_manifest(&manifest("").replace("\"format\":1", "\"format\":2")).err().unwrap(), "The machine was exported with a newer GpuVM. Update GpuVM to import it.");
         assert_eq!(read_manifest(&manifest("").replace("\"bytes\":5", "\"bytes\":0")).err().unwrap(), "The file is incomplete: its disk or its fingerprint is missing.");
         assert_eq!(read_manifest(&manifest(&format!(",\"pad\":\"{}\"", "x".repeat(70000)))).err().unwrap(), NOT_A_MACHINE);
+    }
+
+    #[test]
+    fn drops_values_that_are_not_what_they_claim() {
+        let bad = manifest("").replace("\"name\":\"win10\"", "\"name\":\"..\\\\..\\\\Windows\"").replace("\"user\":\"gpuvm\"", "\"user\":\"a b;c\"")
+            .replace("[\"7zip\",\"bad app\",3]", "[\"ok\",\"../x\",{\"a\":1}]");
+        let m = read_manifest(&bad).unwrap();
+        assert!(m.name.is_none() && m.user.is_none());
+        assert_eq!(m.installed_apps, ["ok"]);
+    }
+
+    #[test]
+    fn a_new_manifest_carries_no_secrets() {
+        let state = json!({ "name": "w", "edition": "e", "profile": "balanced", "guest": { "user": "gpuvm", "password": "BLOB" },
+            "streaming": { "password": "BLOB2", "pairedClient": "x" }, "config": { "guest": { "cleanup": "none" } }, "gpu": { "driverVersion": "1.2" } });
+        let text = new_manifest(&state, 10).to_string();
+        assert!(!text.contains("BLOB") && !text.contains("pairedClient") && !text.contains("password"));
+        let keys: Vec<String> = new_manifest(&state, 10).as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["format", "kind", "name", "exportedAt", "toolVersion", "edition", "profile", "user", "installedApps", "pendingApps", "cleanup", "driverVersion", "diskSizeBytes", "disk"]);
+    }
+
+    #[test]
+    fn exports_accept_a_plain_folder_of_the_user() {
+        let root = Path::new(r"C:\GpuVM");
+        for var in ["ProgramFiles", "ProgramData"] {
+            assert!(export_path(&format!(r"{}\x.gpuvm", std::env::var(var).unwrap()), root).is_err(), "{var}");
+        }
+        let p = std::env::temp_dir().join("x.gpuvm").to_string_lossy().into_owned();
+        assert_eq!(export_path(&p, root).unwrap(), p);
     }
 
     #[test]
