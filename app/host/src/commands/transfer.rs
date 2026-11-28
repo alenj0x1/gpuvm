@@ -45,37 +45,6 @@ fn fits(v: &Value, min: usize, max: usize, ok: impl Fn(char) -> bool) -> Option<
     ((min..=max).contains(&n) && body.chars().all(ok)).then(|| s.to_string())
 }
 
-// A text Json.NET reads as a date: yyyy-MM-ddTHH:mm[:ss[.fffffff]] with an optional Z or ±hh:mm.
-pub(super) fn json_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    let d = |r: std::ops::Range<usize>| b.get(r).is_some_and(|x| x.iter().all(u8::is_ascii_digit));
-    if b.len() < 16 || !(d(0..4) && b[4] == b'-' && d(5..7) && b[7] == b'-' && d(8..10) && b[10] == b'T' && d(11..13) && b[13] == b':' && d(14..16)) {
-        return false;
-    }
-    let mut i = 16;
-    if b.get(i) == Some(&b':') {
-        if !d(i + 1..i + 3) {
-            return false;
-        }
-        i += 3;
-        if b.get(i) == Some(&b'.') {
-            let start = i + 1;
-            i = start;
-            while b.get(i).is_some_and(u8::is_ascii_digit) {
-                i += 1;
-            }
-            if i == start {
-                return false;
-            }
-        }
-    }
-    match &b[i..] {
-        [] | [b'Z'] => true,
-        [s, h1, h2, b':', m1, m2] => (*s == b'+' || *s == b'-') && [h1, h2, m1, m2].iter().all(|x| x.is_ascii_digit()),
-        _ => false,
-    }
-}
-
 fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
@@ -133,8 +102,7 @@ fn read_manifest(text: &str) -> Result<Manifest, String> {
     Ok(Manifest {
         format,
         name: fits(&m["name"], 1, 40, |c| word(c) || c == '-'),
-        // PowerShell's ConvertFrom-Json turns an ISO time into a DateTime, which the module's string check then drops.
-        exported_at: fits(&m["exportedAt"], 10, 40, |c| c.is_ascii_digit() || "-T:.+Z".contains(c)).filter(|s| !json_date(s)),
+        exported_at: fits(&m["exportedAt"], 10, 40, |c| c.is_ascii_digit() || "-T:.+Z".contains(c)),
         tool_version: fits(&m["toolVersion"], 1, 20, |c| word(c) || c == '.' || c == '-'),
         edition: fits(&m["edition"], 1, 60, |c| word(c) || " .()-".contains(c)),
         profile: fits(&m["profile"], 1, 40, |c| word(c) || c == '-'),
@@ -659,8 +627,11 @@ mod tests {
         assert_eq!(m.installed_apps, ["7zip"]);
         assert_eq!(m.pending_apps, ["vlc"]);
         assert_eq!(m.disk_bytes, 5);
-        assert!(m.exported_at.is_none(), "an ISO time is a DateTime to the module, so it is dropped");
-        assert!(json_date("2026-11-28T10:00:00Z") && json_date("2026-11-28T10:00") && !json_date("2026-11-28") && !json_date("2026-11-28T10:00:00+0500"));
+        assert_eq!(m.exported_at.as_deref(), Some("2026-11-28T10:00:00.1234567-05:00"));
+        let utc = read_manifest(&manifest("").replace("2026-11-28T10:00:00.1234567-05:00", "2026-11-28T15:00:00Z")).unwrap();
+        assert_eq!(utc.exported_at.as_deref(), Some("2026-11-28T15:00:00Z"));
+        let odd = read_manifest(&manifest("").replace("2026-11-28T10:00:00.1234567-05:00", "28/11/2026")).unwrap();
+        assert!(odd.exported_at.is_none());
         let bad = manifest("").replace("\"user\":\"gpuvm\"", "\"user\":\"a\\\\b\"").replace("\"edition\":\"Windows 10 Pro\"", "\"edition\":\"<script>\"");
         let m = read_manifest(&bad).unwrap();
         assert!(m.user.is_none() && m.edition.is_none());
