@@ -5,6 +5,7 @@ mod hostcheck;
 mod housekeeping;
 mod info;
 mod inside;
+mod library;
 mod lifecycle;
 mod machines;
 mod points;
@@ -20,6 +21,7 @@ mod transfer;
 use crate::worker::Native;
 
 const COMMANDS: &[(&str, Native)] = &[
+    ("Add-GpuVMIso", library::add_iso),
     ("Connect-GpuVMSharedDisk", shared::connect),
     ("Disconnect-GpuVMSharedDisk", shared::disconnect),
     ("Export-GpuVM", transfer::export),
@@ -55,12 +57,15 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Remove-GpuVMBase", housekeeping::remove_base),
     ("Remove-GpuVMDisk", housekeeping::remove_disk),
     ("Remove-GpuVMDisposable", lifecycle::remove_disposables),
+    ("Remove-GpuVMIso", library::remove_iso),
+    ("Remove-GpuVMProfile", library::remove_profile),
     ("Remove-GpuVMRestorePoint", points::remove),
     ("Remove-GpuVMSharedDisk", shared::remove),
     ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
     ("Resolve-GpuVMAdminPrompt", inside::resolve_admin_prompt),
     ("Restore-GpuVMRestorePoint", points::restore),
+    ("Save-GpuVMProfile", library::save_profile),
     ("Send-GpuVMClipboard", inside::send_clipboard),
     ("Send-GpuVMFile", send::send_file),
     ("Set-GpuVM", settings::set),
