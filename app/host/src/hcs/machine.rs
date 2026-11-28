@@ -699,6 +699,21 @@ fn read_wintun(agent_exe: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Takes the agent's secret and machine id out of a stopped machine's disk (a copy about to become a template layer:
+/// each copy made from it gets its own when its agent is installed).
+pub fn clear_agent(m: &Machine) -> Result<(), String> {
+    if ops::System::open(&m.system_id()).is_ok() {
+        return Err(format!("{} is running; its agent's secret is removed with it off", m.name));
+    }
+    let attached = disk::attach(&m.disk(), false)?;
+    let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+    let vol = Path::new(&volume);
+    for f in [r"ProgramData\GpuVM\Agent\secret", r"ProgramData\GpuVM\Agent\vmid"] {
+        super::safe::delete_file(vol, Path::new(f))?;
+    }
+    Ok(())
+}
+
 pub fn install_agent(m: &mut Machine, agent_exe: &Path) -> Result<String, String> {
     if running(m).is_some() {
         return Err(format!("{} is running; the agent is installed with it off", m.name));

@@ -1,10 +1,9 @@
 function Uninstall-GpuVMAgent {
     <#
     .SYNOPSIS
-    Removes GpuVM's agent: inside the machine when it is running (guest\agent\install.ps1 -Uninstall -RemoveUser:
-    service, files, the `agent` user, and the person's automatic sign-in comes back), and always on this PC (its
-    secret and registration), so no agent can connect for that machine any more. The machine stops being an agent
-    machine.
+    The machine stops being an agent machine: inside it (when it is running) the `agent` user goes and the person's
+    automatic sign-in comes back (guest\agent\install.ps1 -Uninstall -RemoveUser -KeepService). GpuVM's agent service
+    stays: it is how GpuVM reaches the machine, and AI agents can only use agent machines.
 
     .DESCRIPTION
     While `agent` is signed in its profile can't be deleted: Windows restarts (the person's own sign-in is back), and
@@ -38,10 +37,9 @@ function Uninstall-GpuVMAgent {
         }
     }
     else {
-        Write-Warning "'$Name' is off: the agent stays inside it, but it can't connect to GpuVM any more. It is removed the next time the machine is opened."
+        Write-Warning "'$Name' is off: the agent's user is removed the next time the machine is opened."
         $pending = $true
     }
-    Remove-GpuVMAgentRegistration -VMId $vm.Id.Guid
     $state = Get-GpuVMState -Name $Name
     if ($state.Contains('agent')) { $state.Remove('agent') }
     if ($state.Contains('use')) { $state.Remove('use') }

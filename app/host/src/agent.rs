@@ -1143,8 +1143,20 @@ fn need<'a>(v: Option<&'a str>, what: &str) -> Result<&'a str, CmdError> {
     v.ok_or_else(|| CmdError { code: "bad_request".into(), message: format!("{what} is required.") })
 }
 
+/// Whether a machine is for AI agents (its GpuVM state says `use: agent`). Every machine has GpuVM's agent (it is how
+/// GpuVM reaches its Windows), but AI agents only see and use agent machines.
+fn agent_use(reg: &Reg) -> bool {
+    #[cfg(test)]
+    if !reg.folder.join("gpuvm.json").exists() {
+        return true;
+    }
+    std::fs::read_to_string(reg.folder.join("gpuvm.json")).ok()
+        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
+        .is_some_and(|v| v["use"].as_str() == Some("agent"))
+}
+
 fn find_reg(name: &str) -> Result<Reg, CmdError> {
-    reg_by_name(name).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent on '{name}'.") })
+    reg_by_name(name).filter(agent_use).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent machine called '{name}'.") })
 }
 
 fn targets(name: Option<&str>, connection: Option<&str>) -> Result<Vec<Reg>, CmdError> {
@@ -2037,11 +2049,11 @@ fn get_agents(name: Option<&str>) -> Value {
     let running = running_vms();
     let mut list = Vec::new();
     let selected: Vec<Reg> = match name {
-        Some(n) => match reg_by_name(n) {
+        Some(n) => match reg_by_name(n).filter(agent_use) {
             Some(r) => vec![r],
             None => return json!([{ "name": n, "state": "no-agent" }]),
         },
-        None => regs,
+        None => regs.into_iter().filter(agent_use).collect(),
     };
     let clients = lock(&broker().clients);
     for reg in selected {
@@ -2366,6 +2378,11 @@ fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     };
     let reg = reg_by_name(name).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent on '{name}'.") })?;
     let client = s("Connection");
+    // An AI agent's call (its pipe, its side, or a connection) only reaches agent machines; GpuVM's own module reaches
+    // every machine through its agent.
+    if (ctx.is_agent_pipe() || ctx.is_agent_side() || client.is_some()) && !agent_use(&reg) {
+        return err("not_found", format!("No agent machine called '{name}'."));
+    }
     match client {
         Some(id) => admit(id, &reg.vm_id, &reg.name, ctx)?,
         None if ctx.is_agent_side() => return err("not_taken", "Connection is required."),
@@ -2943,6 +2960,20 @@ pub(crate) mod tests {
         assert!(!note_screen(&info, &changed, &json!({ "w": "1280", "h": 800 })));
         assert_eq!(lock(&info)["screen"]["w"], 1280);
         assert_eq!(changed.load(Ordering::SeqCst), before);
+    }
+
+    #[test]
+    fn ai_agents_only_get_agent_machines() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-agentuse-{}", std::process::id()));
+        let (mine, theirs) = (dir.join("agentvm"), dir.join("work-pc"));
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(mine.join("gpuvm.json"), r#"{"name":"agentvm","use":"agent"}"#).unwrap();
+        std::fs::write(theirs.join("gpuvm.json"), r#"{"name":"work-pc"}"#).unwrap();
+        let reg = |name: &str, folder: &std::path::Path| Reg { vm_id: "0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b".into(), name: name.into(), folder: folder.into() };
+        assert!(agent_use(&reg("agentvm", &mine)));
+        assert!(!agent_use(&reg("work-pc", &theirs)), "a person's machine has GpuVM's agent but isn't for AI agents");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

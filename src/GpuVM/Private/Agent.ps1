@@ -373,7 +373,7 @@ function Invoke-GuestAgentRemoval {
     # Script text with named arguments: switches never bind by position and guests are Restricted.
     $code = Get-Content -Raw -LiteralPath (Get-RepoPath 'guest\agent\install.ps1')
     Invoke-Command -VMName $Name -Credential $Credential -ErrorAction Stop -ArgumentList $code -ScriptBlock {
-        param($code) & ([scriptblock]::Create($code)) -Uninstall -RemoveUser
+        param($code) & ([scriptblock]::Create($code)) -Uninstall -RemoveUser -KeepService
     } | Select-Object -Last 1
 }
 

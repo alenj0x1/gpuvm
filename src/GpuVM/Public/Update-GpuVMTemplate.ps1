@@ -146,6 +146,8 @@ function Add-TemplateLayer {
         if (-not (Stop-GuestCleanly -Name $copy)) {
             throw "Windows in the temporary copy '$copy' didn't shut down cleanly; the template stays as it was."
         }
+        # The agent ran this cleanup, so its secret and machine id go with the copy off, by the service's own writer.
+        $null = Invoke-GpuVMHcs @('clear-agent', (Get-GpuVMHcsRoot), $copy)
         $timing = [ordered]@{ install = $installed['ms']['total']; ready = $sw.ElapsedMilliseconds }
 
         $disk = (Get-VMHardDiskDrive -VMName $copy | Select-Object -First 1).Path
@@ -210,11 +212,11 @@ function Clear-GuestIdentityForLayer {
     $job = Invoke-Command -VMName $Name -Credential $Credential -AsJob -ArgumentList (, $Keys) -ScriptBlock {
         param($keys)
         $ErrorActionPreference = 'Stop'
-        foreach ($service in 'GpuVMAgent', 'SunshineService') {
-            $svc = Get-Service -Name $service -ErrorAction SilentlyContinue
-            if (-not $svc -or $svc.Status -eq 'Stopped') { continue }
-            & sc.exe stop $service | Out-Null
-            try { $svc.WaitForStatus('Stopped', '00:00:20') } catch { Stop-Process -Name (@{ GpuVMAgent = 'gpuvm-agent'; SunshineService = 'sunshine' })[$service] -Force -ErrorAction SilentlyContinue }
+        # Not the agent: this runs through it (its secret is removed once the copy is off).
+        $svc = Get-Service -Name 'SunshineService' -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -ne 'Stopped') {
+            & sc.exe stop SunshineService | Out-Null
+            try { $svc.WaitForStatus('Stopped', '00:00:20') } catch { Stop-Process -Name 'sunshine' -Force -ErrorAction SilentlyContinue }
         }
         $config = Join-Path $env:ProgramFiles 'Sunshine\config'
         $statePath = Join-Path $config 'sunshine_state.json'
@@ -229,8 +231,6 @@ function Clear-GuestIdentityForLayer {
         }
         $agent = Join-Path $env:ProgramData 'GpuVM\Agent'
         if (Test-Path -LiteralPath $agent) {
-            Remove-Item -LiteralPath (Join-Path $agent 'secret') -Force -ErrorAction SilentlyContinue
-            if (Test-Path -LiteralPath (Join-Path $agent 'secret')) { throw "The copy's agent secret couldn't be removed." }
             Get-ChildItem -LiteralPath $agent -Force | Where-Object { $_.Name -like '*.log' -or $_.Name -eq 'staging' } |
                 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         }

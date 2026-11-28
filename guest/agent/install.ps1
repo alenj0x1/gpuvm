@@ -383,13 +383,16 @@ function Stop-Agent {
 }
 
 if ($Uninstall) {
-    $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-    if ($svc) {
-        Stop-Agent
-        & sc.exe delete $ServiceName | Out-Null
+    # With -KeepService only the agent's user and sign-in go: the service is how GpuVM reaches this machine.
+    if (-not $KeepService) {
+        $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        if ($svc) {
+            Stop-Agent
+            & sc.exe delete $ServiceName | Out-Null
+        }
+        if (Test-Path $AppDir) { Remove-Item -LiteralPath $AppDir -Recurse -Force }
+        if (Test-Path $DataDir) { Remove-Item -LiteralPath $DataDir -Recurse -Force }
     }
-    if (Test-Path $AppDir) { Remove-Item -LiteralPath $AppDir -Recurse -Force }
-    if (Test-Path $DataDir) { Remove-Item -LiteralPath $DataDir -Recurse -Force }
     $restored = Restore-PreviousAutologon
     foreach ($p in $MachinePolicies) { Restore-Value $p.Path $p.Name }
     $reboot = $false
