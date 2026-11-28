@@ -4,6 +4,7 @@ mod create;
 mod hostcheck;
 mod host;
 mod housekeeping;
+mod hyperv;
 mod info;
 mod inside;
 mod library;
@@ -51,7 +52,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Import-GpuVMSharedDisk", shared::import),
     ("Install-GpuVMApp", inside::install_app),
     ("Invoke-GpuVMPower", power::invoke),
-    ("Move-GpuVMHyperVMachine", machines::move_hyperv),
+    ("Move-GpuVMHyperVMachine", hyperv::move_machines),
     ("New-GpuVM", create::create),
     ("New-GpuVMRestorePoint", points::create),
     ("New-GpuVMSharedDisk", shared::create),

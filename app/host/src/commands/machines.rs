@@ -455,7 +455,7 @@ pub fn disposable_done(state: &Value, power: &str) -> bool {
     d["createdAt"].as_str().and_then(time::utc_ticks).is_some_and(|created| now - created >= DISPOSABLE_GRACE_MINUTES * time::MINUTE)
 }
 
-fn plain_dir(path: &Path) -> bool {
+pub(super) fn plain_dir(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
 }
@@ -478,27 +478,6 @@ pub fn orphan_disposables(root: &Path, vms: &[Vm]) -> Vec<PathBuf> {
         .collect();
     dirs.sort_by_key(|d| d.file_name().map(|n| n.to_string_lossy().to_uppercase()));
     dirs
-}
-
-// Only the check runs here: when a machine made with Hyper-V is left, the module moves it.
-pub fn move_hyperv(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "Confirm", "WhatIf"])?;
-    let root = paths::default_root()?;
-    let wanted = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty());
-    let Ok(entries) = std::fs::read_dir(&root) else { return Ok(Vec::new()) };
-    for dir in entries.flatten().map(|e| e.path()) {
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if !paths::valid_name(&name) || wanted.is_some_and(|w| !w.eq_ignore_ascii_case(&name)) || !plain_dir(&dir) {
-            continue;
-        }
-        if dir.join("hcs-machine.json").exists() || !dir.join("gpuvm.json").exists() {
-            continue;
-        }
-        if js::read(&dir.join("gpuvm.json")).is_ok_and(|s| s["backend"].as_str() == Some("hyperv-gpup")) {
-            return Err(crate::worker::PASS.into());
-        }
-    }
-    Ok(Vec::new())
 }
 
 pub fn shared_disks(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
