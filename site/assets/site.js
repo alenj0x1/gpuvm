@@ -212,8 +212,8 @@
     if (!box || !release) return;
     const lang = state.lang;
     const sections = release[lang] ?? release.en;
-    const tags = { added: ["Nuevo", "New"], changed: ["Cambió", "Changed"], security: ["Seguridad", "Security"], fixed: ["Arreglo", "Fixed"] };
-    const items = Object.entries(sections).filter(([k]) => k !== "fixed").flatMap(([kind, list]) => list.map((text) => {
+    const tags = { added: ["Nuevo", "New"], changed: ["Cambió", "Changed"], faster: ["Más rápido", "Faster"], security: ["Seguridad", "Security"], fixed: ["Arreglo", "Fixed"] };
+    const items = Object.entries(sections).filter(([k]) => k !== "fixed" && k !== "removed").flatMap(([kind, list]) => list.map((text) => {
       const s = summarize(text);
       return { kind, ...s, thumb: s.title ? thumbFor(s.title) : null };
     })).filter((i) => i.body);
@@ -225,7 +225,7 @@
     const card = ({ kind, title, body, thumb }, isWide, right) => {
       const tag = tags[kind]?.[lang === "es" ? 0 : 1] ?? kind;
       const img = isWide ? `<div class="news-thumb" data-thumb="${thumb}"><img src="images/${thumb}-${lang}-${state.mode}.webp" alt="" loading="lazy" width="1600" height="1000"></div>` : "";
-      return `<article class="news${isWide ? " wide" : ""}${right ? " right" : ""}">${img}<div class="news-body">${kind === "added" ? "" : `<span class="news-tag">${tag}</span>`}${title ? `<b>${inline(title)}</b>` : ""}<p class="news-text">${inline(body)}</p></div></article>`;
+      return `<article class="news${isWide ? " wide" : ""}${right ? " right" : ""}">${img}<div class="news-body">${kind === "added" || kind === "highlights" ? "" : `<span class="news-tag">${tag}</span>`}${title ? `<b>${inline(title)}</b>` : ""}<p class="news-text">${inline(body)}</p></div></article>`;
     };
     let html = "";
     if (wide.length) {

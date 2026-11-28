@@ -4,8 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SECTIONS = {
-  en: { Added: "added", Changed: "changed", Fixed: "fixed", Security: "security" },
-  es: { "Añadido": "added", "Agregado": "added", "Cambiado": "changed", "Corregido": "fixed", "Seguridad": "security" },
+  en: { Highlights: "highlights", Added: "added", Changed: "changed", Faster: "faster", Fixed: "fixed", Security: "security", Removed: "removed" },
+  es: {
+    "Destacado": "highlights", "Añadido": "added", "Agregado": "added", "Cambiado": "changed", "Más rápido": "faster",
+    "Corregido": "fixed", "Seguridad": "security", "Eliminado": "removed",
+  },
 };
 
 export function parseChangelog(text, lang) {

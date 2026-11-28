@@ -65,3 +65,31 @@ test("pairs both languages by version", () => {
   assert.equal(data[0].es.added[0], "**Plantillas.**");
   assert.deepEqual(data[1].es.fixed, ["Primer arreglo."]);
 });
+
+test("maps the release headings Highlights, Faster and Removed", () => {
+  const en = `## [0.3.0] - 2026-11-30
+
+### Highlights
+- Big.
+
+### Faster
+- Quick.
+
+### Removed
+- Gone.
+`;
+  const es = `## [0.3.0] - 2026-11-30
+
+### Destacado
+- Grande.
+
+### Más rápido
+- Rápido.
+
+### Eliminado
+- Ya no.
+`;
+  const [r] = buildChangelogData(en, es);
+  assert.deepEqual(Object.keys(r.en), ["highlights", "faster", "removed"]);
+  assert.deepEqual(r.es.faster, ["Rápido."]);
+});
