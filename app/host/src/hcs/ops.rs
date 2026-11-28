@@ -148,6 +148,13 @@ impl System {
         Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
     }
 
+    /// Properties asked for by a query document (`{"PropertyTypes": [...]}`), such as the machine's statistics.
+    pub fn query(&self, query: &Value) -> Result<Value> {
+        let q = wide(&query.to_string());
+        let text = Operation::run("properties", |op| unsafe { HcsGetComputeSystemProperties(self.0, op, q.as_ptr()) }, 10_000)?;
+        Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
     /// Some("Running" / "Paused" / ...), None once the system no longer exists, or the error when HCS didn't answer.
     pub fn state(&self) -> Result<Option<String>> {
         match self.properties() {

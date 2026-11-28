@@ -232,6 +232,12 @@ fn run(args: &[String]) -> Result<Value, String> {
             machine::power_off(&mut m)?;
             Ok(json!({ "off": true }))
         }
+        "props" => {
+            let m = machine::load(&root, name)?;
+            let sys = ops::System::open(&m.system_id()).map_err(|_| format!("{} is off", m.name))?;
+            let query: Value = serde_json::from_str(arg(args, 3).unwrap_or(r#"{"PropertyTypes":["Statistics"]}"#)).map_err(|e| format!("query: {e}"))?;
+            sys.query(&query).map_err(|e| e.to_string())
+        }
         "pause" | "resume" => {
             let m = machine::load(&root, name)?;
             machine::pause(&m, action == "pause")?;

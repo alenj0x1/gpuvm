@@ -336,7 +336,7 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         let _ = net::delete_isolated_network(&m.name);
         net::ensure_network().and_then(|_| net::create_endpoint(&m.mac)).map(|e| (e, None))
     };
-    let endpoint = match made {
+    let mut endpoint = match made {
         Ok((e, ip)) => {
             m.ip = ip;
             e
@@ -348,33 +348,94 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
     };
     m.endpoint = Some(endpoint.id.clone());
     m.save()?;
-    let started = (|| {
-        let system = ops::System::create(&m.system_id(), &m.spec(Some(&endpoint)).document()).map_err(|e| e.to_string())?;
-        if let Err(e) = system.start() {
-            let _ = system.terminate();
-            return Err(e.to_string());
+    let with_gpu = m.gpu.as_deref() != Some(super::cli::NO_GPU);
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let started = (|| {
+            let system = ops::System::create(&m.system_id(), &m.spec(Some(&endpoint)).document()).map_err(|e| e.to_string())?;
+            if let Err(e) = system.start() {
+                let _ = system.terminate();
+                return Err(e.to_string());
+            }
+            Ok(system)
+        })();
+        let system = match started {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = net::delete_endpoint(&endpoint.id);
+                let _ = net::delete_isolated_network(&m.name);
+                m.endpoint = None;
+                let _ = m.save();
+                revoke_all(m);
+                return Err(e);
+            }
+        };
+        if !with_gpu {
+            return Ok(Started { system, endpoint, gpu: Err("no GPU (set so)".to_string()) });
         }
-        Ok(system)
-    })();
-    let system = match started {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = net::delete_endpoint(&endpoint.id);
-            let _ = net::delete_isolated_network(&m.name);
-            m.endpoint = None;
-            let _ = m.save();
-            revoke_all(m);
-            return Err(e);
+        let gpu = system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string());
+        // While another GPU machine runs (and sometimes alone), Windows holds a starting machine's GPU device and
+        // retries it only after about two minutes; asking for the GPU differently or again doesn't change that (labs
+        // 076, 079). Such a machine hasn't run at all yet, so it is ended and started again: a new start usually
+        // doesn't wait.
+        if gpu.is_err() || attempt >= START_ATTEMPTS || !stuck_waiting_for_gpu(&system) {
+            return Ok(Started { system, endpoint, gpu });
         }
-    };
-    // While another GPU machine runs, Windows sometimes holds the GPU's device about two minutes before this one
-    // boots (lab 076); adding it before the start doesn't change that.
-    let gpu = if m.gpu.as_deref() == Some(super::cli::NO_GPU) {
-        Err("no GPU (set so)".to_string())
-    } else {
-        system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string())
-    };
-    Ok(Started { system, endpoint, gpu })
+        crate::server::log(&format!("hcs: {} hasn't run {} s after its start (its GPU is held); starting it again", m.name, STUCK_AFTER.as_secs()));
+        let _ = system.terminate();
+        drop(system);
+        wait_gone(&m.system_id());
+        // The ended system's port stays attached a moment: the new start gets a port of its own on the same network.
+        let _ = net::delete_endpoint(&endpoint.id);
+        let fresh = match (m.isolated, m.ip.as_deref().and_then(|i| i.parse::<std::net::Ipv4Addr>().ok())) {
+            (true, Some(ip)) => {
+                let o = ip.octets();
+                net::create_isolated_endpoint(&m.mac, &m.name, [o[0], o[1], o[2]])
+            }
+            (true, None) => Err("the isolated network lost its address".to_string()),
+            (false, _) => net::create_endpoint(&m.mac),
+        };
+        match fresh {
+            Ok(e) => endpoint = e,
+            Err(e) => {
+                let _ = net::delete_isolated_network(&m.name);
+                m.endpoint = None;
+                let _ = m.save();
+                revoke_all(m);
+                return Err(e);
+            }
+        }
+        m.endpoint = Some(endpoint.id.clone());
+        m.save()?;
+    }
+}
+
+const START_ATTEMPTS: u32 = 4;
+const STUCK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Processor time the machine has run, in 100 ns units.
+fn runtime(system: &ops::System) -> Option<u64> {
+    system.query(&json!({ "PropertyTypes": ["Statistics"] })).ok()?["Statistics"]["Processor"]["TotalRuntime100ns"].as_u64()
+}
+
+/// Whether a machine just started still hasn't run after a few seconds: its processors stay at ~0.02 s while Windows
+/// holds its GPU, and pass 0.1 s within a second when it boots.
+fn stuck_waiting_for_gpu(system: &ops::System) -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("GPUVM_LAB_NO_UNSTICK").is_some() {
+        return false;
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < STUCK_AFTER {
+        match runtime(system) {
+            Some(r) if r > 1_000_000 => return false,
+            None => return false,
+            _ => {}
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    runtime(system).is_some_and(|r| r <= 1_000_000)
 }
 
 /// Turns the machine off at once (like pulling the plug) and frees its network port.
