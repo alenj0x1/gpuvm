@@ -608,6 +608,96 @@ mod tests {
         assert!(under(r"C:\A\b", r"c:\a") && !under(r"C:\AB", r"C:\A"));
     }
 
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gpuvm-send-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn junction(link: &std::path::Path, target: &std::path::Path) {
+        let ok = std::process::Command::new("cmd.exe").args(["/d", "/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap().status.success();
+        assert!(ok);
+    }
+
+    #[test]
+    fn sends_plain_items_of_this_pc_never_windows_or_links() {
+        let d = scratch("plain");
+        let file = d.join("foto.png");
+        std::fs::write(&file, "x").unwrap();
+        assert!(sendable(&file.display().to_string()).is_ok());
+        assert!(sendable(&d.display().to_string()).is_ok());
+        assert!(sendable("foto.png").is_err());
+        let hosts = format!(r"{}\System32\drivers\etc\hosts", std::env::var("SystemRoot").unwrap());
+        assert!(sendable(&hosts).unwrap_err().contains("can't be sent: it's inside"));
+        let link = d.join("enlace");
+        junction(&link, &PathBuf::from(std::env::var("SystemRoot").unwrap()));
+        assert!(sendable(&link.display().to_string()).unwrap_err().contains("is a link"));
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn skips_links_inside_a_folder_and_keeps_two_items_with_one_name_apart() {
+        let d = scratch("list");
+        let (a, b) = (d.join(r"a\Proyecto"), d.join(r"b\Proyecto"));
+        std::fs::create_dir_all(a.join("sub")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(a.join(r"sub\uno.txt"), "uno").unwrap();
+        std::fs::write(b.join("dos.txt"), "dos").unwrap();
+        junction(&a.join("fuera"), &PathBuf::from(std::env::var("SystemRoot").unwrap()));
+        let (entries, skipped) = host_entries(&[a.display().to_string(), b.display().to_string()]).unwrap();
+        assert_eq!(skipped, 1);
+        let rels: Vec<&str> = entries.iter().map(|e| e.rel.as_str()).collect();
+        assert!(rels.contains(&r"Proyecto\sub\uno.txt") && rels.contains(&r"Proyecto (2)\dos.txt"));
+        assert!(!rels.iter().any(|r| r.contains("fuera")));
+        let uno = entries.iter().find(|e| e.rel.ends_with("uno.txt")).unwrap();
+        let mut text = String::new();
+        open_file(&uno.full, &uno.root).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "uno");
+        // A folder swapped for a junction after the listing leads outside: refused.
+        std::fs::remove_dir_all(a.join("sub")).unwrap();
+        std::fs::create_dir_all(d.join(r"elsewhere")).unwrap();
+        std::fs::write(d.join(r"elsewhere\uno.txt"), "otro").unwrap();
+        junction(&a.join("sub"), &d.join("elsewhere"));
+        assert!(open_file(&uno.full, &uno.root).unwrap_err().contains("is a link") || open_file(&uno.full, &uno.root).unwrap_err().contains("outside"));
+        std::fs::remove_dir(a.join("sub")).unwrap();
+        std::fs::remove_dir(a.join("fuera")).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_file_only_administrators_read_is_refused_even_elevated() {
+        let d = scratch("admin");
+        let f = d.join("secreto.txt");
+        std::fs::write(&f, "x").unwrap();
+        let ok = std::process::Command::new("icacls.exe").arg(&f).args(["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", "/Q"]).output().unwrap().status.success();
+        assert!(ok);
+        let path = f.display().to_string();
+        assert!(root_of(&path, false).unwrap_err().contains("can't access"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn writes_a_tar_that_windows_reads_back_with_every_name() {
+        let d = scratch("tar");
+        let long = format!("Carpeta ñ\\{}.txt", "n".repeat(120));
+        let mut tar = tar_header("Carpeta ñ", 0, true);
+        for (name, body) in [(long.as_str(), "largo"), ("Carpeta ñ\\😀.txt", "x")] {
+            tar.extend(tar_header(name, body.len() as u64, false));
+            tar.extend(body.as_bytes());
+            tar.extend(vec![0u8; (512 - body.len() % 512) % 512]);
+        }
+        tar.extend([0u8; 1024]);
+        std::fs::write(d.join("t.tar"), &tar).unwrap();
+        std::fs::create_dir(d.join("x")).unwrap();
+        let tar_exe = format!(r"{}\System32\tar.exe", std::env::var("SystemRoot").unwrap());
+        assert!(std::process::Command::new(tar_exe).arg("-x").arg("-f").arg(d.join("t.tar")).arg("-C").arg(d.join("x")).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(d.join("x").join(&long)).unwrap(), "largo");
+        assert!(d.join("x").join("Carpeta ñ").join("😀.txt").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn this_pc_paths_are_checked() {
         assert!(sendable(r"relative\x").unwrap_err().contains("isn't a file or folder"));

@@ -317,13 +317,17 @@ fn prompt_state(root: &Path, name: &str) -> Result<Option<Prompt>, String> {
     if power_state(&load_vm(root, name)?) != "Running" {
         return Ok(None);
     }
-    let field = kvp_json(name, "GpuVMAdminPrompt");
+    Ok(parse_prompt(&kvp_json(name, "GpuVMAdminPrompt")))
+}
+
+// What the guest published, kept only in shape: an open prompt with a positive id, and a 32-hex one-time code.
+fn parse_prompt(field: &Value) -> Option<Prompt> {
     if !field.is_object() || field["open"] != json!(true) {
-        return Ok(None);
+        return None;
     }
-    let Some(id) = ps_string(&field["id"]).trim().parse::<i32>().ok().filter(|&i| i > 0) else { return Ok(None) };
+    let id = ps_string(&field["id"]).trim().parse::<i32>().ok().filter(|&i| i > 0)?;
     let nonce = field["nonce"].as_str().filter(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).map(str::to_string);
-    Ok(Some(Prompt { id: id as i64, nonce }))
+    Some(Prompt { id: id as i64, nonce })
 }
 
 fn send_prompt_answer(name: &str, answer: &str, id: i64, nonce: &str) -> Result<Option<String>, String> {
@@ -748,6 +752,19 @@ pub fn stop_transfer(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_a_prompt_with_or_without_a_code_and_ignores_what_is_out_of_shape() {
+        use serde_json::json;
+        let p = super::parse_prompt(&json!({ "open": true, "id": 42, "app": "cmd" })).unwrap();
+        assert_eq!((p.id, p.nonce), (42, None));
+        let p = super::parse_prompt(&json!({ "open": true, "id": 42, "nonce": "a".repeat(32), "reading": true })).unwrap();
+        assert_eq!(p.nonce.unwrap(), "a".repeat(32));
+        assert!(super::parse_prompt(&json!({ "open": true, "id": "x" })).is_none());
+        assert!(super::parse_prompt(&json!({ "open": false, "id": 3 })).is_none());
+        assert!(super::parse_prompt(&json!("text")).is_none());
+        assert!(super::parse_prompt(&json!({ "open": true, "id": 7, "nonce": "NOT-HEX" })).unwrap().nonce.is_none());
+    }
+
     #[test]
     fn guest_paths_are_plain_and_named_by_their_leaf() {
         assert!(super::plain_guest_path(r"C:\Users\me\a.txt") && super::plain_guest_path(r"d:\x"));
