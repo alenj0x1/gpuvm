@@ -94,9 +94,22 @@ fn open(path: &Path, access: VIRTUAL_DISK_ACCESS_MASK, flags: OPEN_VIRTUAL_DISK_
     Ok(Handle(handle))
 }
 
+/// Opens a disk only to read its information: this works while the disk is in use (attached on this PC, or by a
+/// running machine), where an ordinary open is refused.
+fn open_info(path: &Path) -> Result<Handle, String> {
+    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+    params.Anonymous.Version2.GetInfoOnly = 1;
+    let path_w = wide_path(path);
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_NONE, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, &params, &mut handle) };
+    win32(code, "open disk", path)?;
+    Ok(Handle(handle))
+}
+
 /// The file a differencing disk builds on, as recorded in it (None for a disk without a parent).
 pub fn parent_of(path: &Path) -> Result<Option<PathBuf>, String> {
-    let disk = open(path, VIRTUAL_DISK_ACCESS_GET_INFO, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS)?;
+    let disk = open_info(path)?;
     let mut buf = vec![0u64; 1024];
     let mut size = (buf.len() * 8) as u32;
     let info = buf.as_mut_ptr() as *mut GET_VIRTUAL_DISK_INFO;
@@ -124,7 +137,7 @@ fn absolute_entry(list: &[u16]) -> Option<PathBuf> {
 
 /// The disk's virtual size (what Windows inside sees) and the bytes its file takes now.
 pub fn size_of(path: &Path) -> Result<(u64, u64), String> {
-    let disk = open(path, VIRTUAL_DISK_ACCESS_GET_INFO, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS)?;
+    let disk = open_info(path)?;
     let mut info: GET_VIRTUAL_DISK_INFO = unsafe { std::mem::zeroed() };
     info.Version = GET_VIRTUAL_DISK_INFO_SIZE;
     let mut size = std::mem::size_of::<GET_VIRTUAL_DISK_INFO>() as u32;
@@ -316,7 +329,15 @@ fn attach_with(path: &Path, read_only: bool, extra: VIRTUAL_DISK_ACCESS_MASK) ->
     } else {
         VIRTUAL_DISK_ACCESS_ALL
     };
-    let disk = open(path, access, OPEN_VIRTUAL_DISK_FLAG_NONE)?;
+    // A disk another tool just let go of (Windows' own mount, a machine that just stopped) stays busy a moment.
+    let until = Instant::now() + Duration::from_secs(10);
+    let disk = loop {
+        match open(path, access, OPEN_VIRTUAL_DISK_FLAG_NONE) {
+            Ok(d) => break d,
+            Err(e) if Instant::now() < until && (e.contains("error 5)") || e.contains("error 32)")) => std::thread::sleep(Duration::from_millis(250)),
+            Err(e) => return Err(e),
+        }
+    };
     let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
     params.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
     let mut flags = ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER;
@@ -431,6 +452,9 @@ mod live {
             let attached = attach(&child, true).unwrap();
             assert!(attached.physical.to_uppercase().starts_with(r"\\.\PHYSICALDRIVE"));
             assert!(attached.volumes(Duration::from_millis(500)).is_empty(), "a blank disk has no volume");
+            // Its information can still be read while it is attached (the module asks for it while a disk is mounted).
+            assert!(parent_of(&child).unwrap().is_some());
+            assert_eq!(size_of(&child).unwrap().0, 64 << 20);
         }
         assert!(attach(&child, false).is_ok(), "detached on drop, so it can be attached again");
         assert_eq!(size_of(&base).unwrap().0, 64 << 20);
