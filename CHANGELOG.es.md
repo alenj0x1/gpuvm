@@ -59,24 +59,10 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Un componente cuyo hash publicado está en mayúsculas ya no se descarga otra vez cada vez.
 - Una máquina sin pantalla cuyo apagado y encendido falló de forma inesperada ya no queda "en reparación" para siempre.
 - Un comando que GpuVM ejecuta dentro de una máquina y que imprime más de 1 MB ya no espera hasta que se le acaba el tiempo, y su respuesta sigue llegando después de mucha otra salida (agente de GpuVM 0.5.1).
-<<<<<<< HEAD
 - El identificador de la app ya no lleva un nombre personal; las preferencias guardadas se copian solas la primera vez.
-=======
-- **Una máquina ya no queda congelada después de apagarla a la fuerza.** Tras dos apagados poco después de arrancar Windows, su administrador de arranque abría la reparación automática (Windows RE) en vez de Windows, y esta esperaba en una pantalla que GpuVM no muestra: uno de cada tres arranques parecía congelado hasta volver a apagarla. GpuVM ahora desactiva la reparación automática en la configuración de arranque de cada máquina (y la vuelve a revisar después de cada apagado forzado), así que todo arranque llega a Windows; los arranques vuelven a tardar 1-4 s en vez de esperar al agente.
-- **Una máquina con GPU ya no espera dos minutos para arrancar.** Mientras Windows retenía su GPU (a menudo con otra máquina con GPU encendida), el arranque se quedaba unos dos minutos antes de que Windows iniciara. Ahora GpuVM ve que la máquina no ha corrido a los 5 segundos y la vuelve a arrancar; el peor arranque medido tardó 12 segundos.
-- Convertir una máquina en máquina de agente ya no se detiene a la mitad: el instalador dentro de ella ya no reinicia el agente por el que GpuVM le habla.
-- Las carpetas que GpuVM escribe en el Windows de una máquina antes de arrancarla quedan a nombre de sus Administradores (el instalador del agente las rechazaba).
-- **Reiniciar ahora** (después de activar la Plataforma de máquina virtual) funciona: su comando del módulo no estaba exportado.
-- Una máquina aislada con un nombre de más de nueve letras no arrancaba ("no host adapter"): Windows recorta el nombre del adaptador a 15 caracteres.
-- Cuando un agente apagaba su máquina, el aviso "Grabación guardada" destellaba un instante mientras se cerraba el visor; ya no aparece cuando el visor se cierra junto con él.
-- **Una máquina nueva abre a la primera aunque una borrada tuviera su dirección.** Las máquinas aisladas reutilizan direcciones, y el visor tomaba por la máquina nueva un equipo guardado que alguna vez tuvo esa dirección: el emparejamiento fallaba con "The viewer didn't ask to pair in time" y la apertura con "has not been paired". Ahora GpuVM le da al visor el identificador del Sunshine de la máquina, el visor solo toma el equipo que responde con ese identificador, y GpuVM vuelve a emparejar cuando el visor perdió el emparejamiento de una máquina.
-- Abrir una máquina por primera vez ya no falla con "request failed (WinHTTP error 12152)" cuando Sunshine corta la conexión mientras se empareja: el emparejamiento empieza de nuevo.
-- **Borrar una máquina también la quita del visor** (su equipo guardado y su certificado), y los visores abiertos a la vez ya no deshacen los emparejamientos de los otros: cada uno guarda sus equipos mezclados con lo que escribieron los demás (visor de GpuVM compilado desde gpuvm-viewer `v6.2.0+gpuvm`, con `forget`).
-- Abrir una máquina ya no falla mientras el Explorador de Windows se reinicia: GpuVM lo espera un momento y, si no vuelve, abre el visor con una tarea programada de un solo uso, "Limitada", a tu nombre.
 - **El Sunshine de GpuVM ya no se cae cada vez que se detiene** (evento 1000, 0xc0000409 y un informe de errores de Windows cada vez que Sunshine se reiniciaba o la máquina se apagaba): en una máquina con GPU-P el controlador de NVIDIA no deja guardar los ajustes de Sunshine, y Sunshine reintentaba esa restauración al cerrarse, cuando su registro ya no existía (gpuvm-sunshine `2c235528`).
 - La primera apertura de una máquina nueva ya no falla cuando el servidor web de Sunshine, en sus primeros segundos, cierra una conexión sin responder: GpuVM vuelve a preguntar, y los errores nombran la petición que falló.
 - El visor y el Sunshine que incluye GpuVM quedan fijados en `streaming/forks.json` (versión y SHA-256 de cada archivo); compilar la app se detiene con un mensaje claro cuando las copias de `viewer\` o `sunshine\` no son esas compilaciones. El `gpuvm\publish.ps1` de cada fork actualiza su entrada.
->>>>>>> 37b1230 (build: pin the bundled viewer and Sunshine builds in streaming/forks.json)
 
 ### Eliminado
 - El backend de Hyper-V, la consola de Hyper-V, el conmutador predeterminado y las reglas de puerto.
