@@ -69,7 +69,7 @@ fn unregister_agent(vm_id: &str, ctx: &mut Ctx) {
 }
 
 // What the module's HCS backend does to remove a machine: off, then its folder or only its record.
-fn remove_machine(root: &Path, name: &str, delete_disk: bool, ctx: &mut Ctx) -> Result<(), String> {
+pub(super) fn remove_machine(root: &Path, name: &str, delete_disk: bool, ctx: &mut Ctx) -> Result<(), String> {
     let dir = root.join(name);
     let Ok(mut m) = machine::load(root, name) else {
         if delete_disk && paths::valid_name(name) && dir.join("disk.vhdx").exists() {

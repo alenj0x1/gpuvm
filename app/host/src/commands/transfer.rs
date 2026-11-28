@@ -140,7 +140,7 @@ fn open_archive(path: &str) -> Result<Archive, String> {
 }
 
 // Get-FreeGpuVMName: the name, or name-2, name-3... that no machine or folder has.
-fn free_name(root: &Path, base: &str) -> Result<String, String> {
+pub(super) fn free_name(root: &Path, base: &str) -> Result<String, String> {
     let taken = |n: &str| machine::load(root, n).is_ok() || root.join(n).exists();
     for i in 1..100 {
         let candidate = if i == 1 {

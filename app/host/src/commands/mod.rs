@@ -1,6 +1,10 @@
 // Module commands ported to Rust, by their exact cmdlet name. A command not listed here still runs in bridge.ps1.
 
+mod agent_setup;
+mod connect;
 mod create;
+mod driver;
+mod guestops;
 mod hostcheck;
 mod host;
 mod housekeeping;
@@ -25,6 +29,7 @@ use crate::worker::Native;
 
 const COMMANDS: &[(&str, Native)] = &[
     ("Add-GpuVMIso", library::add_iso),
+    ("Connect-GpuVM", connect::connect),
     ("Connect-GpuVMSharedDisk", shared::connect),
     ("Disconnect-GpuVMSharedDisk", shared::disconnect),
     ("Enable-GpuVMPlatform", host::enable_platform),
@@ -50,6 +55,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMTemplate", templates::list),
     ("Import-GpuVM", transfer::import),
     ("Import-GpuVMSharedDisk", shared::import),
+    ("Install-GpuVMAgent", agent_setup::install_command),
     ("Install-GpuVMApp", inside::install_app),
     ("Invoke-GpuVMPower", power::invoke),
     ("Move-GpuVMHyperVMachine", hyperv::move_machines),

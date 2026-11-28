@@ -1,0 +1,818 @@
+// Opening a machine in GpuVM's viewer (Connect-GpuVM): the driver brought up to date and the machine on, Windows signed
+// in, the display, Sunshine and its capture, controller, audio and administrator prompts set up inside, the viewer
+// paired with the machine's Sunshine, and the stream arguments handed back for the app to open the viewer itself.
+
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+
+use super::guestops::{self, AudioCheck};
+use super::inside::{self, load_state, load_vm, ps_string};
+use super::power::{self, power_state};
+use crate::core::sunshine::{self, Api};
+use crate::core::{acl, broker, json as js, secure, state, sys, time};
+use crate::hcs::{machine, net};
+use crate::worker::{only, pattern_error, Args, Ctx};
+
+fn now() -> String {
+    time::local_iso(std::time::SystemTime::now())
+}
+
+// Get-SunshineCredential: GpuVM's account on the machine's Sunshine (its password kept with DPAPI).
+pub fn sunshine_api(saved: &Value, address: &str) -> Result<Api, String> {
+    let s = &saved["streaming"];
+    Ok(Api { address: address.to_string(), user: ps_string(&s["user"]), password: secure::unprotect(s["password"].as_str().unwrap_or_default())? })
+}
+
+// Assert-GuestStillOn.
+pub fn still_on(root: &Path, name: &str, allow_off: bool) -> Result<(), String> {
+    let m = machine::load(root, name).map_err(|_| format!("The VM '{name}' no longer exists."))?;
+    if !allow_off && power_state(&m) == "Off" {
+        return Err(format!("The VM '{name}' is off. Open it from GpuVM to turn it on."));
+    }
+    Ok(())
+}
+
+// Wait-SunshineReady: Sunshine's API answers; with a machine, the wait ends when it is deleted or turned off.
+pub fn wait_sunshine(api: &Api, timeout_sec: u64, message: &str, machine: Option<(&Path, &str)>, ctx: &mut Ctx) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let mut announced = false;
+    loop {
+        match api.get("/api/clients/list") {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if let Some((root, name)) = machine {
+                    still_on(root, name, false)?;
+                }
+                if Instant::now() > deadline {
+                    return Err(format!("Sunshine isn't answering at {}:{}. Check C:\\GpuVM\\setup.log inside the VM. Last error: {e}", api.address, sunshine::WEB_PORT));
+                }
+                if !announced {
+                    ctx.progress(message);
+                    announced = true;
+                }
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        }
+    }
+}
+
+// Update-SunshineConfig: /api/config replaces the whole file, so the current keys go back with the new ones.
+fn config_body(current: &Value, settings: &[(&str, &str)]) -> Option<Map<String, Value>> {
+    let changed = settings.iter().any(|(k, v)| current.get(*k).map(ps_string).as_deref() != Some(*v));
+    if !changed {
+        return None;
+    }
+    let mut body = Map::new();
+    if let Some(o) = current.as_object() {
+        for (k, v) in o {
+            if !["platform", "status", "version"].contains(&k.as_str()) {
+                body.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    for (k, v) in settings {
+        body.insert(k.to_string(), json!(v));
+    }
+    Some(body)
+}
+
+pub fn update_config(api: &Api, settings: &[(&str, &str)], guest: Option<&str>, ctx: &mut Ctx) -> Result<bool, String> {
+    let current = api.get_json("/api/config")?;
+    let Some(body) = config_body(&current, settings) else { return Ok(false) };
+    api.post("/api/config", &Value::Object(body))?;
+    match guest {
+        Some(name) => {
+            guestops::capture_mode(name, true, ctx)?;
+        }
+        // Sunshine drops the connection when restarting; the error from that call is expected.
+        None => {
+            let _ = api.post("/api/restart", &json!({}));
+        }
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    wait_sunshine(api, 120, "Sunshine is restarting with the new settings", None, ctx)?;
+    Ok(true)
+}
+
+// Set-SunshineVirtualDisplay: Sunshine pinned to the virtual display (EDID "MTT"), or it captures the Hyper-V one (black).
+pub fn set_virtual_display(api: &Api, only_display: bool, guest: Option<&str>, ctx: &mut Ctx) -> Result<(), String> {
+    let log = api.get("/api/logs")?;
+    let lines: Vec<&str> = log.split('\n').collect();
+    let list = sunshine::display_log(&lines);
+    let Some(vdd) = list.iter().find(|d| d["edid"].is_object() && d["edid"]["manufacturer_id"].as_str() == Some("MTT")) else {
+        ctx.warning("Sunshine doesn't see the virtual display; the picture may be black. Check C:\\GpuVM\\setup.log in the VM.");
+        return Ok(());
+    };
+    let mode = if only_display { "disabled" } else { "ensure_only_display" };
+    let device = ps_string(&vdd["device_id"]);
+    // nvenc_twopass: no quarter-resolution first pass, ~1.1 ms less from capture to packet. Other encoders ignore it.
+    let settings = [("output_name", device.as_str()), ("dd_configuration_option", mode), ("nvenc_twopass", "disabled")];
+    if update_config(api, &settings, guest, ctx)? {
+        ctx.progress(&format!("Sunshine will capture the virtual display ({})", ps_string(&vdd["display_name"])));
+    }
+    Ok(())
+}
+
+// Set-SunshineAudioSink: Sunshine captures the sound from GpuVM's speaker in the machine.
+fn set_audio_sink(name: &str, api: &Api, ctx: &mut Ctx) -> Result<(), String> {
+    let sink = guestops::audio_sink(name)?;
+    if sink.is_empty() {
+        ctx.warning("The GpuVM Audio output wasn't found in the VM; the picture will have no sound.");
+        return Ok(());
+    }
+    if update_config(api, &[("virtual_sink", sink.as_str())], Some(name), ctx)? {
+        ctx.progress(&format!("Sunshine captures the audio from {sink}"));
+    }
+    Ok(())
+}
+
+pub fn client_paired(api: &Api, client: &str) -> Result<bool, String> {
+    let clients = api.get_json("/api/clients/list")?;
+    Ok(clients.to_string().contains(&json!(client).to_string()))
+}
+
+pub fn viewer_path() -> Option<PathBuf> {
+    let p = crate::core::paths::repo_root().join("viewer").join("GpuVMViewer.exe");
+    p.is_file().then_some(p)
+}
+
+pub fn client_name() -> String {
+    format!("{} GpuVM", std::env::var("COMPUTERNAME").unwrap_or_default())
+}
+
+// Select-MoonlightPairingRequest: only this PC's request gets the PIN (another device could ask at the same time).
+fn pairing_request<'a>(pending: &'a [Value], host_address: &str, client: &str) -> Result<Option<&'a Value>, String> {
+    let matched: Vec<&Value> = pending
+        .iter()
+        .filter(|p| js::truthy(p))
+        .filter(|p| {
+            let address = p.get("address").map(ps_string).unwrap_or_default();
+            if address.is_empty() {
+                return p.get("name").is_some_and(|n| ps_string(n) == client);
+            }
+            let a = address.strip_prefix("::ffff:").unwrap_or(&address);
+            let a = match a.rsplit_once(':') {
+                Some((ip, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => ip,
+                _ => a,
+            };
+            a.eq_ignore_ascii_case(host_address)
+        })
+        .collect();
+    if matched.len() > 1 {
+        return Err("There are several pairing requests from this PC; try again.".into());
+    }
+    Ok(matched.first().copied())
+}
+
+fn random_pin() -> String {
+    let r = crate::wire::random::<4>();
+    format!("{:04}", u32::from_le_bytes(r) % 10000)
+}
+
+fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, ctx: &mut Ctx) -> Result<(), String> {
+    let pin = random_pin();
+    ctx.progress(&format!("Pairing with Sunshine at {}", api.address));
+    let args = ["pair".to_string(), api.address.clone(), "--pin".into(), pin.clone(), "--gpuvm-quiet".into()];
+    // The viewer talks to a server the machine controls: it never runs elevated.
+    let process = crate::win::spawn_unelevated(viewer, &args)?;
+    let paired = (|| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut submitted = false;
+        while !submitted && Instant::now() < deadline && crate::win::exit_code(&process).is_none() {
+            let pending = api.get_json("/api/pin")?;
+            let list = match &pending["pairings"] {
+                Value::Array(a) => a.clone(),
+                Value::Null => Vec::new(),
+                one => vec![one.clone()],
+            };
+            match pairing_request(&list, host_address, client)? {
+                Some(request) => {
+                    let result = api.post("/api/pin", &json!({ "pairing_id": ps_string(&request["id"]), "pin": pin, "name": client }))?;
+                    if result["status"] == json!(false) {
+                        return Err("Sunshine rejected the pairing PIN.".to_string());
+                    }
+                    submitted = true;
+                }
+                None => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+        if !submitted {
+            return Err("The viewer didn't ask to pair in time.".into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let code = loop {
+            if let Some(c) = crate::win::exit_code(&process) {
+                break c;
+            }
+            if Instant::now() > deadline {
+                return Err("The viewer didn't finish pairing.".into());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        };
+        if code != 0 {
+            return Err(format!("The viewer ended pairing with code {}.", code as i32));
+        }
+        if !client_paired(api, client)? {
+            return Err("Sunshine didn't record the viewer's pairing.".into());
+        }
+        Ok(())
+    })();
+    if paired.is_err() && crate::win::exit_code(&process).is_none() {
+        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(process.0, 1) };
+    }
+    paired
+}
+
+// Register-MoonlightPairing: Sunshine refuses the PIN when the request it answers isn't this attempt's (one left
+// pending a moment earlier): the pairing starts over once, with a new viewer process and a new PIN.
+pub fn pair(api: &Api, viewer: &Path, client: &str, host_address: &str, ctx: &mut Ctx) -> Result<(), String> {
+    match pair_once(api, viewer, client, host_address, ctx) {
+        Err(e) if e.contains("rejected the pairing PIN") => {
+            ctx.warning("Sunshine refused the pairing; trying once more.");
+            std::thread::sleep(Duration::from_secs(2));
+            pair_once(api, viewer, client, host_address, ctx)
+        }
+        other => other,
+    }
+}
+
+// Test-GuestAddressInHostSubnet: only a host address of the host adapter's subnet is accepted (the guest reports it).
+pub fn in_host_subnet(address: &str, host: &str, prefix: u8) -> bool {
+    let (Ok(g), Ok(h)) = (address.parse::<Ipv4Addr>(), host.parse::<Ipv4Addr>()) else { return false };
+    if !(1..=32).contains(&prefix) {
+        return false;
+    }
+    let (g, h) = (u32::from(g) as u64, u32::from(h) as u64);
+    if g == h {
+        return false;
+    }
+    let host_bits = (1u64 << (32 - prefix)) - 1;
+    if (g | host_bits) != (h | host_bits) {
+        return false;
+    }
+    !(prefix <= 30 && ((g & host_bits) == 0 || (g & host_bits) == host_bits))
+}
+
+fn plain_ipv4(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|p| (1..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u32>().is_ok_and(|n| n <= 255))
+}
+
+pub struct Endpoint {
+    pub address: String,
+    pub host_address: String,
+}
+
+// Get-GpuVMEndpoint: the IP the machine reports, accepted only on the host's network with it.
+pub fn endpoint(root: &Path, name: &str, timeout_sec: u64, ctx: &mut Ctx) -> Result<Endpoint, String> {
+    let m = load_vm(root, name)?;
+    let adapter = if m.isolated { net::host_adapter(name) } else { "vEthernet (GpuVM)".to_string() };
+    let switch = adapter.strip_prefix("vEthernet (").and_then(|s| s.strip_suffix(')')).unwrap_or(&adapter).to_string();
+    let networks: Vec<(Ipv4Addr, u8)> = net::adapter_networks(Some(&adapter)).into_iter().filter(|(ip, _)| ip.octets()[..2] != [169, 254]).collect();
+    if networks.is_empty() {
+        return Err(format!("The host has no IPv4 address on the switch '{switch}' of the VM '{name}'; the IP the VM reports can't be checked."));
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout_sec);
+    let mut last_report: Option<Instant> = None;
+    loop {
+        let m = load_vm(root, name)?;
+        let running = power_state(&m);
+        let info = if running == "Off" { None } else { broker::agent(name, "sys.info", json!({}), 10).ok() };
+        let reported: Vec<String> = info.as_ref().map(|i| inside::strings(i.get("ipv4"))).unwrap_or_default().into_iter().filter(|ip| plain_ipv4(ip) && !ip.starts_with("169.254.")).collect();
+        for ip in &reported {
+            for (host, prefix) in &networks {
+                if in_host_subnet(ip, &host.to_string(), *prefix) {
+                    return Ok(Endpoint { address: ip.clone(), host_address: host.to_string() });
+                }
+            }
+        }
+        if !reported.is_empty() {
+            let subnets = networks.iter().map(|(h, p)| format!("{h}/{p}")).collect::<Vec<_>>().join(", ");
+            return Err(format!("The VM '{name}' reports the IP {}, which isn't on the host's network with the VM ({subnets}). For safety it won't connect: check the VM's network adapter.", guestops_text(&reported.join(", "))));
+        }
+        match running {
+            "Off" => return Err(format!("The VM '{name}' is off. Open it from GpuVM to turn it on.")),
+            "Paused" => return Err(format!("The VM '{name}' is paused. Open it from GpuVM to turn it on.")),
+            _ => {}
+        }
+        if last_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            let heartbeat = if info.is_some() || inside::agent_up(name) { " OK (GpuVM agent)" } else { " No contact" };
+            ctx.progress(&format!("Waiting for Windows on '{name}' ({} min; state {running}, CPU 0 %, heartbeat{heartbeat}).", super::create::grouped(started.elapsed().as_secs_f64() / 60.0)));
+            last_report = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        if Instant::now() >= deadline {
+            return Err(format!("The VM '{name}' didn't get an IP address in {} min.", timeout_sec / 60));
+        }
+    }
+}
+
+fn guestops_text(s: &str) -> String {
+    crate::core::guest::text(&json!(s), 100)
+}
+
+// Get-MoonlightStreamArguments: what the viewer streams with. The app name is quoted, so it can't hold quotes.
+pub fn stream_arguments(address: &str, client: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let app = client.get("app").map(ps_string).unwrap_or_default();
+    let app_ok = (1..=60).contains(&app.chars().count()) && app.chars().all(|c| c.is_alphanumeric() || c == '_' || " .-".contains(c));
+    if !app_ok {
+        return Err(format!("Invalid Moonlight app name: {app}"));
+    }
+    let mut a = vec!["stream".to_string(), address.to_string(), format!("\"{app}\"")];
+    let get = |k: &str| client.get(k).cloned().unwrap_or(Value::Null);
+    if js::truthy(&get("resolution")) {
+        a.extend(["--resolution".into(), ps_string(&get("resolution"))]);
+    }
+    if !get("fps").is_null() {
+        a.extend(["--fps".into(), guestops::stream_fps(int(&get("fps")), 0.0).to_string()]);
+    }
+    if js::truthy(&get("bitrateKbps")) {
+        a.extend(["--bitrate".into(), ps_string(&get("bitrateKbps"))]);
+    }
+    let codec = ps_string(&get("codec"));
+    if !codec.is_empty() && !codec.eq_ignore_ascii_case("auto") {
+        a.extend(["--video-codec".into(), codec]);
+    }
+    for (key, flag) in [("vsync", "vsync"), ("framePacing", "frame-pacing"), ("performanceOverlay", "performance-overlay")] {
+        let v = get(key);
+        if !v.is_null() {
+            a.push(if js::truthy(&v) { format!("--{flag}") } else { format!("--no-{flag}") });
+        }
+    }
+    let mouse = ps_string(&get("mouse"));
+    if mouse.eq_ignore_ascii_case("capture") || mouse.eq_ignore_ascii_case("absolute") {
+        a.push(if mouse.eq_ignore_ascii_case("absolute") { "--absolute-mouse".into() } else { "--no-absolute-mouse".into() });
+    }
+    let display = ps_string(&get("displayMode"));
+    if ["fullscreen", "windowed", "borderless"].iter().any(|d| d.eq_ignore_ascii_case(&display)) {
+        a.extend(["--display-mode".into(), display]);
+    }
+    let keys = if client.contains_key("captureSystemKeys") { ps_string(&get("captureSystemKeys")) } else { "fullscreen".into() };
+    if ["never", "fullscreen", "always"].iter().any(|k| k.eq_ignore_ascii_case(&keys)) {
+        a.extend(["--capture-system-keys".into(), keys]);
+    }
+    Ok(a)
+}
+
+fn int(v: &Value) -> i64 {
+    v.as_i64().or_else(|| v.as_f64().map(|f| crate::core::round(f, 0) as i64)).or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())).unwrap_or(0)
+}
+
+fn range_error(param: &str, value: i64, min: i64, max: i64) -> String {
+    if value < min {
+        format!("Cannot validate argument on parameter '{param}'. The {value} argument is less than the minimum allowed range of {min}. Supply an argument that is greater than or equal to {min} and then try the command again.")
+    } else {
+        format!("Cannot validate argument on parameter '{param}'. The {value} argument is greater than the maximum allowed range of {max}. Supply an argument that is less than or equal to {max} and then try the command again.")
+    }
+}
+
+fn save_with(root: &Path, name: &str, f: impl FnOnce(&mut Value)) -> Result<Value, String> {
+    let mut saved = load_state(root, name)?;
+    f(&mut saved);
+    state::save(root, name, &saved)?;
+    Ok(saved)
+}
+
+struct Request {
+    name: String,
+    resolution: Option<String>,
+    fps: Option<i64>,
+    bitrate: Option<i64>,
+    codec: Option<String>,
+    app: Option<String>,
+    pair: bool,
+    monitor: Option<String>,
+    memory_gb: Option<i64>,
+}
+
+fn request(args: &Args) -> Result<Request, String> {
+    only(args, &["Name", "Resolution", "Fps", "BitrateKbps", "Codec", "App", "Pair", "Monitor", "MemoryGB", "Viewer"])?;
+    let name = match args.get("Name") {
+        None | Some(Value::Null) => return Err("Cannot process command because of one or more missing mandatory parameters: Name.".into()),
+        Some(v) => ps_string(v),
+    };
+    if name.is_empty() {
+        return Err("Cannot bind argument to parameter 'Name' because it is an empty string.".into());
+    }
+    let text = |k: &str| args.get(k).map(ps_string).filter(|s| !s.is_empty());
+    let resolution = text("Resolution");
+    if let Some(r) = &resolution {
+        let ok = r.split_once('x').is_some_and(|(w, h)| [w, h].iter().all(|p| (3..=5).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit())));
+        if !ok {
+            return Err(pattern_error("Resolution", r, r"^\d{3,5}x\d{3,5}$"));
+        }
+    }
+    let number = |k: &str, min: i64, max: i64| -> Result<Option<i64>, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => {
+                let n = int(v);
+                if !(min..=max).contains(&n) {
+                    return Err(range_error(k, n, min, max));
+                }
+                Ok(Some(n))
+            }
+        }
+    };
+    let fps = number("Fps", 10, 480)?;
+    let bitrate = args.get("BitrateKbps").filter(|v| !v.is_null()).map(int);
+    let codec = match text("Codec") {
+        Some(c) => Some(["auto", "H.264", "HEVC", "AV1"].iter().find(|s| s.eq_ignore_ascii_case(&c)).map(|s| s.to_string()).ok_or_else(|| {
+            format!("Cannot validate argument on parameter 'Codec'. The argument \"{c}\" does not belong to the set \"auto,H.264,HEVC,AV1\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again.")
+        })?),
+        None => None,
+    };
+    let app = text("App");
+    if let Some(a) = &app {
+        if !((1..=60).contains(&a.chars().count()) && a.chars().all(|c| c.is_alphanumeric() || c == '_' || " .-".contains(c))) {
+            return Err(pattern_error("App", a, r"^[\w .-]{1,60}$"));
+        }
+    }
+    let monitor = args.get("Monitor").map(ps_string);
+    if let Some(m) = &monitor {
+        let n = m.chars().count();
+        if n > 300 {
+            return Err(format!("Cannot validate argument on parameter 'Monitor'. The character length of the {n} argument is too long. Shorten the character length of the argument so it is fewer than or equal to \"300\" characters, and then try the command again."));
+        }
+    }
+    let memory_gb = number("MemoryGB", 4, 256)?;
+    Ok(Request { name, resolution, fps, bitrate, codec, app, pair: args.get("Pair").is_some_and(js::truthy), monitor: monitor.filter(|m| !m.is_empty()), memory_gb })
+}
+
+pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    let r = request(args)?;
+    let name = r.name.as_str();
+    let root = crate::core::paths::default_root()?;
+    let mut saved = load_state(&root, name)?;
+    if !js::truthy(&saved["streaming"]) {
+        return Err(format!("The VM '{name}' was created without streaming."));
+    }
+    let viewer = viewer_path().ok_or("GpuVM's viewer isn't installed. Install GpuVM again.")?;
+    if let Some(vm_root) = saved["config"]["vm"]["root"].as_str() {
+        acl::init_root(Path::new(vm_root))?;
+    }
+
+    let vm = load_vm(&root, name)?;
+    match power_state(&vm) {
+        "Off" => {
+            // While the machine is off: a stale driver means a black screen or code 43.
+            let host = sys::host_gpu(saved["config"]["gpu"]["match"].as_str().unwrap_or("NVIDIA"));
+            if host.is_some_and(|g| g.driver_version != ps_string(&saved["gpu"]["driverVersion"])) {
+                ctx.progress("Updating the GPU driver");
+                super::driver::sync(&root, name, ctx)?;
+                saved = load_state(&root, name)?;
+            }
+            if let Some(gb) = r.memory_gb {
+                if saved["config"]["vm"]["memoryGB"].as_f64() != Some(gb as f64) {
+                    ctx.progress(&format!("Memory: {gb} GB"));
+                    let mut a = Map::new();
+                    a.insert("Name".into(), json!(name));
+                    a.insert("Override".into(), json!({ "vm": { "memoryGB": gb } }));
+                    a.insert("Confirm".into(), json!(false));
+                    super::settings::set(&a, ctx)?;
+                    saved = load_state(&root, name)?;
+                }
+            }
+            inside::start(&root, name, ctx)?;
+        }
+        state => {
+            power::sync_isolation(&root, name, Some(&saved), ctx)?;
+            if state == "Paused" {
+                machine::pause(&vm, false)?;
+            }
+        }
+    }
+
+    let guest = js::truthy(&saved["guest"]);
+    if guest {
+        let boot_message = if js::truthy(&saved["updatesPending"]) { "Finishing updates" } else { "Waiting for Windows" };
+        inside::wait_ready(&root, name, ctx, 1800, boot_message)?;
+        // A copy of an agent template with its agent pending has no automatic sign-in until the agent is installed.
+        let agent_pending = saved["use"].as_str() == Some("agent") && saved["agent"].is_object() && js::truthy(&saved["agent"]["pending"]);
+        if !agent_pending {
+            guestops::wait_sign_in(&root, name, ctx, 900)?;
+        }
+        // An imported disk is never mounted on this PC: its streaming identity is reset inside the machine.
+        if js::truthy(&saved["pendingIdentityReset"]) {
+            ctx.progress("Giving the machine its own streaming identity");
+            let web = sunshine_api(&saved, "")?;
+            guestops::reset_streaming_identity(name, &web.user, &web.password)?;
+            save_with(&root, name, |s| s["pendingIdentityReset"] = json!(false))?;
+            ctx.progress("Restarting Windows to finish");
+            // The next checks must see the restarted Windows, not the one still shutting down.
+            power::restart_machine(&root, name, ctx)?;
+            std::thread::sleep(Duration::from_secs(5));
+            wait_agent(&root, name, 600)?;
+            inside::wait_ready(&root, name, ctx, 1800, "Waiting for Windows")?;
+            guestops::wait_sign_in(&root, name, ctx, 900)?;
+        }
+        if js::truthy(&saved["updatesPending"]) {
+            save_with(&root, name, |s| s["updatesPending"] = json!(false))?;
+        }
+        saved = load_state(&root, name)?;
+        if js::truthy(&saved["agentRemovalPending"]) && inside::complete_agent_removal(&root, name, "", ctx)? {
+            save_with(&root, name, |s| {
+                if let Some(o) = s.as_object_mut() {
+                    o.shift_remove("agentRemovalPending");
+                }
+            })?;
+        }
+        if saved["use"].as_str() == Some("agent") {
+            if let Err(e) = guestops::enable_hyperv_video(name) {
+                ctx.warning(&format!("Couldn't turn the machine's Hyper-V display on: {e}"));
+            }
+        }
+        if super::agent_setup::update_if_stale(&root, name, ctx)? {
+            inside::wait_ready(&root, name, ctx, 1800, "Waiting for Windows")?;
+            guestops::wait_sign_in(&root, name, ctx, 900)?;
+        }
+        saved = load_state(&root, name)?;
+    }
+
+    let mut audio_check: Option<AudioCheck> = None;
+    let mut audio_later = false;
+    let mut boot = String::new();
+    let mut prepared = Map::new();
+    let mut client = Map::new();
+    let mut target: Option<Value> = None;
+    let mut address = String::new();
+    let streaming_cfg = saved["config"]["streaming"].clone();
+    let audio = guestops::audio_wanted(&streaming_cfg);
+    let worked = (|| -> Result<(), String> {
+        boot = if guest { inside::boot_time(name).unwrap_or_default() } else { String::new() };
+        let mut done = match &saved["guestPrepared"] {
+            Value::Object(p) if !boot.is_empty() && ps_string(&p.get("boot").cloned().unwrap_or(Value::Null)) == boot => p.clone(),
+            _ => Map::new(),
+        };
+        prepared.insert("boot".into(), json!(boot));
+        if guest && done.is_empty() && audio {
+            audio_check = Some(AudioCheck::start(name));
+        }
+
+        // Display first: a display change after Sunshine tested its encoders makes it test them all again (10-15 s of black).
+        let mut over = Map::new();
+        if let Some(v) = &r.resolution {
+            over.insert("resolution".into(), json!(v));
+        }
+        if let Some(v) = r.fps {
+            over.insert("fps".into(), json!(v));
+        }
+        if let Some(v) = r.bitrate.filter(|b| *b != 0) {
+            over.insert("bitrateKbps".into(), json!(v));
+        }
+        if let Some(v) = &r.codec {
+            over.insert("codec".into(), json!(v));
+        }
+        if let Some(v) = &r.app {
+            over.insert("app".into(), json!(v));
+        }
+        client = js::merge(&streaming_cfg["client"], &Value::Object(over)).as_object().cloned().unwrap_or_default();
+        let chosen = r.monitor.clone().unwrap_or_else(|| client.get("monitor").map(ps_string).unwrap_or_default());
+        target = guestops::resolve_monitor(&chosen, ctx);
+        if int(client.get("fps").unwrap_or(&Value::Null)) <= 0 {
+            let hz = target.as_ref().and_then(|t| t["hz"].as_f64()).unwrap_or(0.0);
+            client.insert("fps".into(), json!(guestops::stream_fps(0, hz)));
+        }
+        let fps = int(&client["fps"]);
+        let resolution = client.get("resolution").map(ps_string).unwrap_or_default();
+        let mut restart_sunshine = false;
+        if guest {
+            // The display is set in the user's session, so it has to be on the screen Sunshine captures first.
+            match guestops::repair_console_session(name) {
+                Ok(s) if s == "moved" => ctx.progress("Windows session moved back to the GPU's display"),
+                Ok(_) => {}
+                Err(e) => ctx.warning(&format!("Couldn't check the session inside the VM: {e}")),
+            }
+        }
+        if guest && js::truthy(&streaming_cfg["virtualDisplay"]) {
+            let mode = format!("{resolution}@{}", guestops::stream_fps(fps, 0.0));
+            if saved["use"].as_str() == Some("agent") {
+                let told = guestops::agent_display_mode(&root, name, &mode).and_then(|changed| match (changed, guestops::parse_mode(&mode)) {
+                    (true, Some((w, h, hz))) => guestops::vdd_preferred_mode(name, w, h, hz).map(|_| ()),
+                    _ => Ok(()),
+                });
+                if let Err(e) = told {
+                    ctx.warning(&format!("Couldn't tell the agent the viewer's display mode: {e}"));
+                }
+            }
+            if done.get("display").map(ps_string).as_deref() == Some(mode.as_str()) {
+                prepared.insert("display".into(), json!(mode));
+            } else {
+                match guestops::display_resolution(name, &resolution, fps, ctx) {
+                    Ok(res) if res.ok => {
+                        ctx.progress(&format!("The VM's display set to {}", res.applied));
+                        prepared.insert("display".into(), json!(mode));
+                        restart_sunshine = res.changed;
+                    }
+                    Ok(res) => {
+                        let detail = res.available.map(|a| format!(" Available: {a}")).unwrap_or_default();
+                        ctx.warning(&format!("Couldn't set the VM's resolution: {}{detail}", res.error));
+                    }
+                    Err(e) => ctx.warning(&format!("Couldn't set the VM's resolution: {e}")),
+                }
+            }
+        }
+        if guest && !js::truthy(&saved["gamepad"]) {
+            let installed = guestops::install_gamepad(name, ctx).and_then(|now| {
+                if now {
+                    restart_sunshine = true;
+                }
+                save_with(&root, name, |s| s["gamepad"] = json!("vigembus")).map(|_| ())
+            });
+            if let Err(e) = installed {
+                ctx.warning(&format!("Couldn't set up controller support in the VM: {e}"));
+            }
+        }
+        if guest {
+            match guestops::sync_sunshine_fork(&root, name, ctx) {
+                Ok("installed") => {
+                    done.shift_remove("capture");
+                }
+                Ok(_) => {}
+                Err(e) => ctx.warning(&format!("Couldn't install GpuVM's Sunshine in the VM: {e}")),
+            }
+            saved = load_state(&root, name)?;
+        }
+        if guest && done.get("capture").map(ps_string).as_deref() == Some("wgc") && !restart_sunshine {
+            prepared.insert("capture".into(), json!("wgc"));
+        } else if guest {
+            if restart_sunshine {
+                ctx.progress("Sunshine is restarting to pick up the changes");
+            }
+            match guestops::capture_mode(name, restart_sunshine, ctx) {
+                Ok(_) => {
+                    prepared.insert("capture".into(), json!("wgc"));
+                }
+                Err(e) => ctx.warning(&format!("Couldn't set Sunshine's capture: {e}")),
+            }
+        }
+        if guest {
+            if js::truthy(done.get("adminPrompt").unwrap_or(&Value::Null)) {
+                prepared.insert("adminPrompt".into(), json!(true));
+            } else {
+                match guestops::install_admin_prompt(name) {
+                    Ok(now) => {
+                        if now {
+                            ctx.progress("The VM's administrator prompts now show in GpuVM");
+                        }
+                        prepared.insert("adminPrompt".into(), json!(true));
+                    }
+                    Err(e) => ctx.warning(&format!("Couldn't set up the VM's administrator prompts: {e}")),
+                }
+            }
+        }
+
+        let disk_bytes = crate::hcs::disk::size_of(&vm.disk()).map(|(s, _)| s.to_string()).unwrap_or_default();
+        if guest {
+            guestops::pending_work(&root, name, &disk_bytes, ctx)?;
+        }
+
+        let ep = endpoint(&root, name, 1200, ctx)?;
+        address = ep.address.clone();
+        let api = sunshine_api(&saved, &address)?;
+        let waiting = if !guest { "Waiting for Sunshine (the first start installs Windows and streaming; it can take several minutes)" } else { "Waiting for Sunshine" };
+        wait_sunshine(&api, 900, waiting, Some((&root, name)), ctx)?;
+        if js::truthy(&streaming_cfg["virtualDisplay"]) {
+            let only = js::truthy(&streaming_cfg["disableHyperVVideo"]) || saved["use"].as_str() == Some("agent");
+            set_virtual_display(&api, only, guest.then_some(name), ctx)?;
+        }
+
+        let client_name = client_name();
+        if r.pair || !client_paired(&api, &client_name)? {
+            pair(&api, &viewer, &client_name, &ep.host_address, ctx)?;
+            save_with(&root, name, |s| {
+                s["streaming"]["pairedClient"] = json!(client_name);
+                s["streaming"]["pairedAt"] = json!(now());
+            })?;
+        } else if !js::truthy(&saved["streaming"]["pairedClient"]) {
+            save_with(&root, name, |s| {
+                s["streaming"]["pairedClient"] = json!(client_name);
+                s["streaming"]["pairedAt"] = json!(now());
+            })?;
+        }
+
+        audio_later = audio_check.as_ref().is_some_and(|c| !c.wait(Duration::ZERO));
+        if audio && !audio_later {
+            if guest {
+                let set = (|| -> Result<(), String> {
+                    if let Some(c) = audio_check.take() {
+                        c.wait(Duration::from_secs(60));
+                    }
+                    let installed = guestops::install_audio(name, ctx)?;
+                    if installed {
+                        wait_sunshine(&api, 120, "Sunshine is restarting with the new audio", Some((&root, name)), ctx)?;
+                    }
+                    if streaming_cfg["audio"].as_str() != Some("usb") {
+                        save_with(&root, name, |s| s["config"]["streaming"]["audio"] = json!("usb"))?;
+                    }
+                    if installed || !js::truthy(done.get("audioSink").unwrap_or(&Value::Null)) {
+                        set_audio_sink(name, &api, ctx)?;
+                    }
+                    prepared.insert("audioSink".into(), json!(true));
+                    Ok(())
+                })();
+                if let Err(e) = set {
+                    ctx.warning(&format!("Couldn't set up the audio inside the VM: {e}"));
+                }
+            } else if let Ok(config) = api.get_json("/api/config") {
+                if !config.get("virtual_sink").map(ps_string).unwrap_or_default().contains("GpuVM Audio") {
+                    ctx.warning("The VM's audio isn't ready yet. Save the VM's Windows password so GpuVM can set it up.");
+                }
+            }
+        }
+        Ok(())
+    })();
+    worked?;
+
+    let fps = guestops::stream_fps(int(&client["fps"]), 0.0);
+    ctx.progress(&format!("Opening at {} and {fps} FPS", client.get("resolution").map(ps_string).unwrap_or_default()));
+    save_with(&root, name, |s| {
+        s["lastOpenedAt"] = json!(now());
+        if !boot.is_empty() {
+            s["guestPrepared"] = Value::Object(prepared.clone());
+        }
+    })?;
+    if audio_later {
+        ctx.warning("The VM's audio will be ready in a few seconds or the next time you open it.");
+    }
+    ctx.progress("Connecting the picture");
+    Ok(vec![json!({ "viewerLaunch": { "arguments": stream_arguments(&address, &client)?, "monitor": target } })])
+}
+
+// Restart-VM -Wait -For Heartbeat: the agent answers again.
+fn wait_agent(root: &Path, name: &str, timeout_sec: u64) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    while Instant::now() < deadline {
+        if inside::agent_up(name) {
+            return Ok(());
+        }
+        if power_state(&load_vm(root, name)?) == "Off" {
+            return Err(format!("The machine '{name}' is off."));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Err(format!("GpuVM's agent on '{name}' didn't answer in {timeout_sec} s."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_addresses_must_be_hosts_of_the_host_subnet() {
+        assert!(in_host_subnet("172.20.0.5", "172.20.0.1", 24));
+        assert!(!in_host_subnet("172.20.0.1", "172.20.0.1", 24));
+        assert!(!in_host_subnet("172.20.1.5", "172.20.0.1", 24));
+        assert!(!in_host_subnet("172.20.0.0", "172.20.0.1", 24));
+        assert!(!in_host_subnet("172.20.0.255", "172.20.0.1", 24));
+        assert!(in_host_subnet("10.0.0.1", "10.0.0.0", 31));
+        assert!(!in_host_subnet("x", "172.20.0.1", 24));
+        assert!(!in_host_subnet("256.1.1.1", "172.20.0.1", 24));
+    }
+
+    #[test]
+    fn only_this_pcs_pairing_request_is_answered() {
+        let pending = vec![json!({ "id": "1", "address": "::ffff:172.20.0.1:5000", "name": "x" }), json!({ "id": "2", "address": "172.20.0.9" })];
+        assert_eq!(pairing_request(&pending, "172.20.0.1", "PC GpuVM").unwrap().unwrap()["id"], "1");
+        let by_name = vec![json!({ "id": "3", "name": "PC GpuVM" })];
+        assert_eq!(pairing_request(&by_name, "172.20.0.1", "PC GpuVM").unwrap().unwrap()["id"], "3");
+        let twice = vec![json!({ "id": "1", "address": "172.20.0.1" }), json!({ "id": "2", "address": "172.20.0.1:1" })];
+        assert!(pairing_request(&twice, "172.20.0.1", "PC GpuVM").is_err());
+        assert!(pairing_request(&[], "172.20.0.1", "PC GpuVM").unwrap().is_none());
+    }
+
+    #[test]
+    fn stream_arguments_follow_the_module() {
+        let client = json!({ "app": "Desktop", "resolution": "1920x1080", "fps": 60, "bitrateKbps": 0, "codec": "auto", "vsync": false, "framePacing": false, "mouse": "capture", "displayMode": "fullscreen" });
+        let a = stream_arguments("172.20.0.2", client.as_object().unwrap()).unwrap();
+        assert_eq!(a, ["stream", "172.20.0.2", "\"Desktop\"", "--resolution", "1920x1080", "--fps", "60", "--no-vsync", "--no-frame-pacing", "--no-absolute-mouse", "--display-mode", "fullscreen", "--capture-system-keys", "fullscreen"]);
+        let b = json!({ "app": "Steam Big", "codec": "HEVC", "bitrateKbps": 40000, "vsync": true, "mouse": "absolute", "captureSystemKeys": "never" });
+        let b = stream_arguments("ip", b.as_object().unwrap()).unwrap();
+        assert_eq!(b, ["stream", "ip", "\"Steam Big\"", "--bitrate", "40000", "--video-codec", "HEVC", "--vsync", "--absolute-mouse", "--capture-system-keys", "never"]);
+        assert!(stream_arguments("ip", json!({ "app": "a\"b" }).as_object().unwrap()).unwrap_err().contains("Invalid Moonlight app name"));
+    }
+
+    #[test]
+    fn sunshine_config_is_sent_whole_only_when_a_value_changes() {
+        let current = json!({ "platform": "windows", "status": true, "version": "x", "sunshine_name": "vm", "output_name": "{a}" });
+        assert!(config_body(&current, &[("output_name", "{a}")]).is_none());
+        let body = config_body(&current, &[("output_name", "{b}"), ("nvenc_twopass", "disabled")]).unwrap();
+        assert_eq!(Value::Object(body), json!({ "sunshine_name": "vm", "output_name": "{b}", "nvenc_twopass": "disabled" }));
+    }
+
+    #[test]
+    fn connect_checks_its_arguments_like_the_module() {
+        let a = |v: Value| request(v.as_object().unwrap()).err().unwrap_or_default();
+        assert!(a(json!({})).contains("missing mandatory parameters: Name"));
+        assert!(a(json!({ "Name": "x", "Fps": 5 })).contains("less than the minimum allowed range of 10"));
+        assert!(a(json!({ "Name": "x", "Resolution": "big" })).contains("does not match"));
+        assert!(a(json!({ "Name": "x", "Codec": "vp9" })).contains("ValidateSet"));
+        assert!(a(json!({ "Name": "x", "MemoryGB": 2 })).contains("'MemoryGB'"));
+        assert_eq!(a(json!({ "Name": "x", "Other": 1 })), "Argument not allowed: Other");
+        assert!(request(json!({ "Name": "x", "Viewer": true, "Pair": true, "Fps": 120 }).as_object().unwrap()).is_ok());
+    }
+}

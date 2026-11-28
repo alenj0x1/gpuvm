@@ -143,6 +143,10 @@ fn start_for_app(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
     wait_ready(root, name, ctx, 1800, "Waiting for Windows")
 }
 
+pub fn catalog_ids() -> Vec<String> {
+    catalog().map(|c| c.keys().cloned().collect()).unwrap_or_default()
+}
+
 fn catalog() -> Result<Map<String, Value>, String> {
     let c = js::read(&paths::repo_root().join("apps").join("catalog.json"))?;
     Ok(c["apps"].as_object().cloned().unwrap_or_default())
@@ -185,7 +189,7 @@ fn detail_of(result: &Value) -> String {
     ps_string(&result["detail"]).chars().take(200).collect()
 }
 
-fn install_apps(root: &Path, name: &str, apps: &[String], ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+pub fn install_apps(root: &Path, name: &str, apps: &[String], ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let catalog = catalog()?;
     let mut out = Vec::new();
     for id in apps {
@@ -425,7 +429,7 @@ pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
     Ok(vec![json!({ "name": name, "guestCredential": true })])
 }
 
-fn boot_time(name: &str) -> Result<String, String> {
+pub fn boot_time(name: &str) -> Result<String, String> {
     Ok(guest::text(guest::run(name, BOOT_TIME, &[], GUEST_TIMEOUT)?.first().unwrap_or(&Value::Null), 40))
 }
 
@@ -438,7 +442,7 @@ fn reboot_needed(r: &Value) -> bool {
 }
 
 // After the restart the removal runs again to delete the user and its profile; false when that is left for later.
-fn complete_agent_removal(root: &Path, name: &str, boot_before: &str, ctx: &mut Ctx) -> Result<bool, String> {
+pub fn complete_agent_removal(root: &Path, name: &str, boot_before: &str, ctx: &mut Ctx) -> Result<bool, String> {
     if !boot_before.is_empty() {
         let deadline = Instant::now() + Duration::from_secs(600);
         while Instant::now() < deadline {
@@ -517,7 +521,6 @@ fn in_set(param: &str, value: &str, set: &[&str]) -> Result<(), String> {
     Err(format!("Cannot validate argument on parameter '{param}'. The argument \"{value}\" does not belong to the set \"{}\" specified by the ValidateSet attribute. Supply an argument that is in the set and then try the command again.", set.join(",")))
 }
 
-// Installing the agent in a running machine (Install-GpuVMAgent) still runs in the module, with its streaming setup.
 pub fn set_use(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Use"])?;
     let name = name_arg(args, "Name")?;
@@ -536,9 +539,6 @@ pub fn set_use(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         state::save(&root, name, &saved)?;
         return Ok(vec![json!({ "name": name, "use": "none" })]);
     }
-    if power_state(&load_vm(&root, name)?) == "Running" {
-        return Err(PASS.into());
-    }
     let mut saved = saved;
     saved["use"] = json!("agent");
     if saved["config"]["vm"]["network"]["isolation"] == json!(false) {
@@ -550,6 +550,10 @@ pub fn set_use(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     };
     state::save(&root, name, &saved)?;
     power::sync_isolation(&root, name, Some(&saved), ctx)?;
+    if power_state(&load_vm(&root, name)?) == "Running" {
+        let installed = super::agent_setup::install(&root, name, &ps_string(&user), ctx)?;
+        return Ok(vec![json!({ "name": name, "use": "agent", "agent": installed })]);
+    }
     let mut saved = load_state(&root, name)?;
     if !js::truthy(&saved["agent"]) {
         saved["agent"] = json!({});
@@ -572,7 +576,8 @@ pub fn set_agent_user(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
         return Err(format!("'{name}' doesn't have GpuVM's agent. Set its use to Agent first."));
     }
     if power_state(&load_vm(&root, name)?) == "Running" {
-        return Err(PASS.into());
+        let installed = super::agent_setup::install(&root, name, user, ctx)?;
+        return Ok(vec![json!({ "name": name, "user": user, "restarted": installed["restarted"] })]);
     }
     saved["agent"]["signInAs"] = json!(user);
     saved["agent"]["pending"] = json!(true);

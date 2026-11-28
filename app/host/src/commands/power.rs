@@ -125,7 +125,7 @@ pub fn register_update_before_shutdown(root: &Path, m: &Machine) -> bool {
     state::save(root, &m.name, &saved).is_ok()
 }
 
-fn mark_disposable_started(root: &Path, name: &str) -> Result<(), String> {
+pub fn mark_disposable_started(root: &Path, name: &str) -> Result<(), String> {
     let Ok(mut saved) = state::load(root, name) else { return Ok(()) };
     if !saved["disposable"].is_object() || js::truthy(&saved["disposable"]["startedAt"]) {
         return Ok(());
