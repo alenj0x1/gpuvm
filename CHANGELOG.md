@@ -19,6 +19,10 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Every machine now has restore points, renaming, pausing, shared disks, sending files and compacted disks when exporting or making templates (they were Hyper-V only).
 
 ### Fixed
+- **A GPU machine no longer waits two minutes to boot.** While Windows held its GPU (often with another GPU machine running), a machine's start sat for about two minutes before Windows booted. GpuVM now sees that the machine hasn't run after 5 seconds and starts it again; the worst start measured took 12 seconds.
+- Making a machine an agent machine no longer stops halfway: the installer inside it no longer restarts the agent it is talking through.
+- Folders GpuVM writes into a machine's Windows before it starts are owned by its Administrators (the agent's installer refused them).
+- The app's **Restart now** (after turning on Virtual Machine Platform) works: its module command wasn't exported.
 - An isolated machine whose name is longer than nine letters didn't start ("no host adapter"): Windows cuts the adapter's name at 15 characters.
 - When an agent shut its machine down, the "Recording saved" notice flashed for a moment as the viewer closed; agent recordings are listed in Agents → History.
 

@@ -19,6 +19,10 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Todas las máquinas tienen ahora puntos de restauración, cambio de nombre, pausa, discos compartidos, envío de archivos y discos compactados al exportar o crear plantillas (antes eran solo de Hyper-V).
 
 ### Corregido
+- **Una máquina con GPU ya no espera dos minutos para arrancar.** Mientras Windows retenía su GPU (a menudo con otra máquina con GPU encendida), el arranque se quedaba unos dos minutos antes de que Windows iniciara. Ahora GpuVM ve que la máquina no ha corrido a los 5 segundos y la vuelve a arrancar; el peor arranque medido tardó 12 segundos.
+- Convertir una máquina en máquina de agente ya no se detiene a la mitad: el instalador dentro de ella ya no reinicia el agente por el que GpuVM le habla.
+- Las carpetas que GpuVM escribe en el Windows de una máquina antes de arrancarla quedan a nombre de sus Administradores (el instalador del agente las rechazaba).
+- **Reiniciar ahora** (después de activar la Plataforma de máquina virtual) funciona: su comando del módulo no estaba exportado.
 - Una máquina aislada con un nombre de más de nueve letras no arrancaba ("no host adapter"): Windows recorta el nombre del adaptador a 15 caracteres.
 - Cuando un agente apagaba su máquina, el aviso "Grabación guardada" destellaba un instante mientras se cerraba el visor; las grabaciones de los agentes quedan en Agentes → Historial.
 
