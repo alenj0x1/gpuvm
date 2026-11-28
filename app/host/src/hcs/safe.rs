@@ -159,15 +159,18 @@ pub fn write_file_protected(root: &Path, relative: &Path, bytes: &[u8], sddl: Op
     let parts = plain_parts(relative)?;
     let mut cur = open_root(root)?;
     let (last, folders) = parts.split_last().unwrap();
+    // What this creates in the guest's Windows is owned by its Administrators, its access inherited from the parent:
+    // the host's own account means nothing in there (the agent's installer refuses folders owned by anyone else).
+    let owned = Sddl::parse("O:BA")?;
     for (i, f) in folders.iter().enumerate() {
         let holder = sddl.is_some() && i + 1 == folders.len();
-        cur = open_child(&cur, f, Open::Folder, holder)?;
+        cur = open_child_sd(&cur, f, Open::Folder, holder, owned.0)?;
         if holder {
             apply_sddl(&cur, sddl.unwrap(), f)?;
         }
     }
     let Some(s) = sddl else {
-        let file = open_child(&cur, last, Open::WriteFile, false)?;
+        let file = open_child_sd(&cur, last, Open::WriteFile, false, owned.0)?;
         return write_all(&file, bytes, last);
     };
     // A protected file is born with its final ACL under a fresh name, then renamed over the target by handle: no one
@@ -192,6 +195,28 @@ fn existing_folder(root: &Path, relative: &Path) -> Result<(Handle, String), Str
         cur = open_child(&cur, f, Open::Hold, false)?;
     }
     Ok((cur, last.clone()))
+}
+
+/// Gives an existing folder under `root` (a guest's volume) the guest's Administrators as owner, its access left as it
+/// is; nothing when it isn't there. For folders an earlier GpuVM created owned by the host's account.
+pub fn own_folder(root: &Path, relative: &Path) -> Result<(), String> {
+    use windows_sys::Win32::Security::Authorization::*;
+    let (parent, name) = existing_folder(root, relative)?;
+    let folder = match open_child(&parent, &name, Open::Hold, true) {
+        Ok(f) => f,
+        Err(e) if e.contains("0xC0000034") => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let sd = Sddl::parse("O:BA")?;
+    let (mut owner, mut defaulted) = (std::ptr::null_mut(), 0);
+    let code = unsafe {
+        windows_sys::Win32::Security::GetSecurityDescriptorOwner(sd.0, &mut owner, &mut defaulted);
+        SetSecurityInfo(folder.0, SE_FILE_OBJECT, windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION, owner, std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
+    };
+    if code != 0 {
+        return Err(format!("owner of {name}: Windows error {code}"));
+    }
+    Ok(())
 }
 
 /// Reads a file under `root` (a guest's volume) without following links; None when it doesn't exist. At most `limit`

@@ -654,7 +654,9 @@ pub fn install_agent(m: &mut Machine, agent_exe: &Path) -> Result<String, String
         super::safe::write_file(vol, Path::new(WINTUN_DLL), &wintun)?;
         super::safe::write_file_protected(vol, Path::new(r"ProgramData\GpuVM\Agent\secret"), &secret, Some(AGENT_DATA_SDDL))?;
         super::safe::write_file_protected(vol, Path::new(r"ProgramData\GpuVM\Agent\vmid"), vm_id.as_bytes(), Some(AGENT_DATA_SDDL))?;
-        super::offline::add_service(vol, Path::new(r"Windows\System32\config\SYSTEM"), "GpuVMAgent", "GpuVM Agent", AGENT_IMAGE)?;
+        // Made by GpuVM before 1.2 with the host's account as owner: the agent's installer refuses that.
+        super::safe::own_folder(vol, Path::new(r"ProgramData\GpuVM"))?;
+        super::offline::add_service(vol,Path::new(r"Windows\System32\config\SYSTEM"), "GpuVMAgent", "GpuVM Agent", AGENT_IMAGE)?;
     }
     crate::agent::register_installed(&vm_id, &m.name, &m.dir, &secret)?;
     if !m.services.iter().any(|s| s.eq_ignore_ascii_case(AGENT_SERVICE)) {
