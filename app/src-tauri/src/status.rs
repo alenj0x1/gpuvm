@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
@@ -27,6 +28,7 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static BUILDING: AtomicBool = AtomicBool::new(false);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -159,10 +161,21 @@ pub fn refresh(app: &AppHandle) {
             w
         }
         None => {
-            let Ok(w) = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into())).additional_browser_args(crate::BROWSER_ARGS).general_autofill_enabled(false)
+            // Refreshed from several threads: a second build while the first is still being made registers a second
+            // window under the label, and the first stays on screen with what it showed last. One builds; it sends
+            // what is current once its window exists.
+            if BUILDING.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into())).additional_browser_args(crate::BROWSER_ARGS).general_autofill_enabled(false)
                 .title("GpuVM").decorations(false).transparent(true).no_redirection_bitmap(true).shadow(false).resizable(false)
-                .skip_taskbar(true).focused(false).visible(false).build() else { return };
+                .skip_taskbar(true).focused(false).visible(false).build();
+            BUILDING.store(false, Ordering::Release);
+            let Ok(w) = built else { return };
             with(|s| s.size = (0.0, 0.0));
+            if app.get_webview_window(LABEL).is_some() {
+                return refresh(app);
+            }
             w
         }
     };
