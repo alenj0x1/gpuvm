@@ -5,10 +5,13 @@ use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::*;
 
 pub fn protect(text: &str) -> Result<String, String> {
-    let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_ptr() as *mut u8 };
+    let mut bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
     let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    if unsafe { CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) } == 0 {
+    let description = crate::win::wide("");
+    let ok = unsafe { CryptProtectData(&input, description.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
+    bytes.iter_mut().for_each(|b| *b = 0);
+    if ok == 0 {
         return Err(crate::win::last_error("CryptProtectData"));
     }
     let hex = crate::wire::hex(unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) });
@@ -16,6 +19,7 @@ pub fn protect(text: &str) -> Result<String, String> {
     Ok(hex)
 }
 
+#[cfg(test)]
 pub fn unprotect(hex: &str) -> Result<String, String> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("The saved password can't be read.".into());

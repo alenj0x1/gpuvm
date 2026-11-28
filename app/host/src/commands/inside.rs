@@ -395,20 +395,7 @@ pub fn resolve_admin_prompt(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
 
 // ConvertFrom-SecureString without a key: the text's UTF-16 bytes under the user's DPAPI key, as hex.
 fn protect(text: &str) -> Result<String, String> {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
-    let mut bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    let description = crate::win::wide("");
-    let ok = unsafe { CryptProtectData(&input, description.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
-    bytes.iter_mut().for_each(|b| *b = 0);
-    if ok == 0 {
-        return Err(crate::win::last_error("CryptProtectData"));
-    }
-    let hex = crate::wire::hex(unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) });
-    unsafe { LocalFree(output.pbData.cast()) };
-    Ok(hex)
+    crate::core::secure::protect(text)
 }
 
 pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
