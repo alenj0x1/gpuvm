@@ -49,9 +49,18 @@ fn list_of(saved: &Value) -> Vec<Value> {
     saved["restorePoints"].as_array().cloned().unwrap_or_default()
 }
 
+// Every disk in the points folder counts, listed or not: a merged point whose next disk stayed in use is a parent
+// that no longer has an entry.
 fn children(saved: &Value, of: &Path) -> Vec<PathBuf> {
     let mut candidates = vec![vhd(saved)];
     candidates.extend(list_of(saved).iter().filter_map(|p| p["id"].as_str().and_then(|id| point_path(saved, id).ok())));
+    if let Ok(entries) = std::fs::read_dir(point_dir(saved)) {
+        for p in entries.flatten().map(|e| e.path()) {
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vhdx")) && !candidates.iter().any(|c| same(c, &p)) {
+                candidates.push(p);
+            }
+        }
+    }
     candidates.into_iter().filter(|c| c.exists() && disk::parent_of(c).ok().flatten().is_some_and(|p| same(&p, of))).collect()
 }
 
@@ -203,6 +212,7 @@ fn restore_core(m: &machine::Machine, saved: &mut Value, id: &str, ctx: &mut Ctx
         return Err(e);
     }
     let _ = std::fs::remove_file(&aside);
+    let root = paths::default_root()?;
     let map = saved.as_object_mut().ok_or("The machine's state isn't an object.")?;
     for key in STATE_KEYS {
         match point["state"].get(*key) {
@@ -215,7 +225,7 @@ fn restore_core(m: &machine::Machine, saved: &mut Value, id: &str, ctx: &mut Ctx
         }
     }
     map.insert("restoredPoint".into(), json!({ "id": id, "at": now_iso() }));
-    state::save(&paths::default_root()?, &m.name, saved)?;
+    state::save(&root, &m.name, saved)?;
     Ok(point)
 }
 
@@ -253,27 +263,56 @@ fn remove_core(m: &machine::Machine, saved: &mut Value, id: &str, ctx: &mut Ctx)
         let child_ro = read_only(child);
         set_read_only(child, false)?;
         acl::copy_allow_entries(child, &point_file)?;
-        if let Err(e) = disk::merge_into_parent(child) {
-            if child.exists() {
-                let _ = set_read_only(child, child_ro);
+        let merged = match disk::merge_into_parent(child) {
+            Ok(m) => m,
+            Err(e) => {
+                if child.exists() {
+                    let _ = set_read_only(child, child_ro);
+                }
+                let _ = set_read_only(&point_file, true);
+                return Err(e);
+            }
+        };
+        let left = merged.child_left.is_some() && disk::remove_retrying(child, CHILD_GONE_WAIT).is_err();
+        let mut relink_error = None;
+        if left {
+            // The child stays as an empty layer on the merged file, which keeps the point's file name but is no
+            // longer a point.
+            ctx.warning(&format!("{} was still in use; it stays as an empty layer on the merged disk.", child.display()));
+            if !merged.relinked {
+                relink_error = disk::set_parent(child, &point_file).err();
             }
             let _ = set_read_only(&point_file, true);
-            return Err(e);
-        }
-        rename(&point_file, child)?;
-        if child_ro {
-            set_read_only(child, true)?;
-        }
-        for g in &grandchildren {
-            let ro = read_only(g);
-            set_read_only(g, false)?;
-            let r = disk::set_parent(g, child);
-            if ro {
-                set_read_only(g, true)?;
+            if child_ro {
+                let _ = set_read_only(child, true);
             }
-            r?;
+        } else {
+            rename(&point_file, child)?;
+            if child_ro {
+                set_read_only(child, true)?;
+            }
+            for g in &grandchildren {
+                let ro = read_only(g);
+                set_read_only(g, false)?;
+                let r = disk::set_parent(g, child);
+                if ro {
+                    set_read_only(g, true)?;
+                }
+                r?;
+            }
         }
+        forget(m, saved, points, id)?;
+        return match relink_error {
+            Some(e) => Err(format!("The point was merged, but {} couldn't be linked to it again: {e}", child.display())),
+            None => Ok(()),
+        };
     }
+    forget(m, saved, points, id)
+}
+
+const CHILD_GONE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn forget(m: &machine::Machine, saved: &mut Value, points: Vec<Value>, id: &str) -> Result<(), String> {
     saved["restorePoints"] = json!(points.into_iter().filter(|p| p["id"].as_str() != Some(id)).collect::<Vec<_>>());
     state::save(&paths::default_root()?, &m.name, saved)
 }

@@ -185,8 +185,17 @@ pub fn resize(path: &Path, new_size: u64) -> Result<(), String> {
     win32(code, "resize", path)
 }
 
+/// A finished merge. `child_left` says why the merged child is still there (it was held open): the parent holds
+/// everything either way, and the child was pointed at it again as an empty layer when `relinked`.
+pub struct Merged {
+    pub parent: PathBuf,
+    pub child_left: Option<String>,
+    pub relinked: bool,
+}
+
 /// Writes everything a differencing disk holds into its parent and deletes the differencing disk, like Merge-VHD.
-pub fn merge_into_parent(child: &Path) -> Result<PathBuf, String> {
+/// An Err means nothing was merged.
+pub fn merge_into_parent(child: &Path) -> Result<Merged, String> {
     let parent = parent_of(child)?.ok_or_else(|| format!("{} has no parent to merge into", child.display()))?;
     {
         let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
@@ -206,20 +215,24 @@ pub fn merge_into_parent(child: &Path) -> Result<PathBuf, String> {
     }
     // The parent holds everything now. A child that can't be deleted (a handle still open for a moment) is pointed at
     // its merged parent again, so it stays a valid, empty layer instead of a broken one.
-    let mut removed = Err(std::io::Error::other("not tried"));
-    for _ in 0..20 {
-        removed = std::fs::remove_file(child);
-        if removed.is_ok() {
-            break;
+    match remove_retrying(child, Duration::from_secs(5)) {
+        Ok(()) => Ok(Merged { parent, child_left: None, relinked: false }),
+        Err(e) => {
+            let relinked = set_parent(child, &parent).is_ok();
+            Ok(Merged { parent, child_left: Some(format!("{}: {e}", child.display())), relinked })
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
-    if let Err(e) = removed {
-        let relinked = set_parent(child, &parent);
-        return Err(format!("merged into {}, but {} couldn't be deleted ({e}){}", parent.display(), child.display(),
-            if relinked.is_ok() { "; it is a valid empty layer on it" } else { "" }));
+}
+
+/// Deletes a file, trying again for `wait` while something holds it open.
+pub fn remove_retrying(path: &Path, wait: Duration) -> std::io::Result<()> {
+    let until = Instant::now() + wait;
+    loop {
+        match std::fs::remove_file(path) {
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(250)),
+            r => return r,
+        }
     }
-    Ok(parent)
 }
 
 /// The DataWriteGuid in a VHDX's current header: the id a child records to know its parent is unchanged.
@@ -529,8 +542,9 @@ mod live {
         create_differencing(&p1, &base).unwrap();
         create_differencing(&p2, &p1).unwrap();
         create_differencing(&top, &p2).unwrap();
-        let into = merge_into_parent(&p2).unwrap();
-        assert_eq!(std::fs::canonicalize(&into).unwrap(), std::fs::canonicalize(&p1).unwrap());
+        let merged = merge_into_parent(&p2).unwrap();
+        assert!(merged.child_left.is_none());
+        assert_eq!(std::fs::canonicalize(&merged.parent).unwrap(), std::fs::canonicalize(&p1).unwrap());
         assert!(!p2.exists(), "the merged disk is deleted");
         assert!(attach(&top, true).is_err(), "top's parent is gone");
         std::fs::rename(&p1, &p2).unwrap();

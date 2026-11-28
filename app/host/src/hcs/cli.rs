@@ -121,8 +121,8 @@ fn run(args: &[String]) -> Result<Value, String> {
         return Ok(json!({ "created": dest }));
     }
     if action == "vhd-merge" {
-        let into = disk::merge_into_parent(Path::new(arg(args, 1)?))?;
-        return Ok(json!({ "mergedInto": into }));
+        let merged = disk::merge_into_parent(Path::new(arg(args, 1)?))?;
+        return Ok(json!({ "mergedInto": merged.parent, "childLeft": merged.child_left, "relinked": merged.relinked }));
     }
     if action == "vhd-set-parent" {
         disk::set_parent(Path::new(arg(args, 1)?), Path::new(arg(args, 2)?))?;
