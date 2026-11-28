@@ -28,6 +28,15 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Una máquina importada muestra la fecha en que se exportó (siempre salía vacía).
 - Reconstruir el estado perdido de una máquina (`gpuvm repair`) lo escribe en la carpeta de la máquina; antes quedaba una carpeta más arriba, donde ninguna máquina lo lee.
 - Borrar lo que dejó una máquina desechable ya no falla cuando todavía hay un disco en su carpeta.
+- Borrar un punto de restauración cuyo disco siguiente seguía en uso fallaba después de la fusión y dejaba el punto en la lista, así que volver a él daba un estado posterior; ahora el punto se quita y el disco en uso queda como una capa vacía.
+- Encender una máquina que todavía instala Windows desde una ISO ya no espera 5 s una configuración de arranque que aún no tiene (ahora 40 ms), y borrar una máquina encendida ya no revisa la configuración de arranque del disco que está por borrar. Volver a un punto de restauración la revisa de nuevo en el siguiente encendido.
+- Copiar una carpeta a un disco compartido justo después de quitarlo de su máquina espera la partición del disco en vez de fallar con "has no data partition", y `C:` solo se rechaza como unidad entera.
+- Abrir una máquina o listar las plantillas ya no falla con un nombre de carpeta o de capa con tildes.
+- Una actualización de plantilla cuya copia temporal no se pudo marcar la borra, en vez de bloquear todas las actualizaciones siguientes de esa plantilla.
+- `Remove-GpuVMDisposable -Name` falla cuando el Host Compute Service no responde, en vez de contestar como si no hubiera nada que borrar.
+- Borrar un Windows preparado detecta cuando una máquina nueva todavía lo está copiando.
+- Un componente cuyo hash publicado está en mayúsculas ya no se descarga otra vez cada vez.
+- Una máquina sin pantalla cuyo apagado y encendido falló de forma inesperada ya no queda "en reparación" para siempre.
 - Un comando que GpuVM ejecuta dentro de una máquina y que imprime más de 1 MB ya no espera hasta que se le acaba el tiempo, y su respuesta sigue llegando después de mucha otra salida (agente de GpuVM 0.5.1).
 - **Una máquina ya no queda congelada después de apagarla a la fuerza.** Tras dos apagados poco después de arrancar Windows, su administrador de arranque abría la reparación automática (Windows RE) en vez de Windows, y esta esperaba en una pantalla que GpuVM no muestra: uno de cada tres arranques parecía congelado hasta volver a apagarla. GpuVM ahora desactiva la reparación automática en la configuración de arranque de cada máquina (y la vuelve a revisar después de cada apagado forzado), así que todo arranque llega a Windows; los arranques vuelven a tardar 1-4 s en vez de esperar al agente.
 - **Una máquina con GPU ya no espera dos minutos para arrancar.** Mientras Windows retenía su GPU (a menudo con otra máquina con GPU encendida), el arranque se quedaba unos dos minutos antes de que Windows iniciara. Ahora GpuVM ve que la máquina no ha corrido a los 5 segundos y la vuelve a arrancar; el peor arranque medido tardó 12 segundos.

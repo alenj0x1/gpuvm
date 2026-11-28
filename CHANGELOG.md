@@ -28,6 +28,15 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - An imported machine shows the date it was exported (it was always empty).
 - Rebuilding a lost machine state (`gpuvm repair`) writes it in the machine's own folder; it went one folder up, where no machine reads it.
 - Deleting what a disposable machine left behind no longer fails when a disk is still in its folder.
+- Deleting a restore point whose next disk was still in use failed after the merge and kept the point listed, so going back to it gave a later state; the point is now removed and the disk in use stays as an empty layer.
+- Starting a machine that is still installing Windows from an ISO no longer waits 5 s for a boot configuration it doesn't have yet (40 ms now), and deleting a machine that is on no longer checks the boot configuration of the disk it is about to delete. Going back to a restore point checks it again at the next start.
+- Copying a folder into a shared disk right after it leaves its machine waits for the disk's partition instead of failing with "has no data partition", and `C:` alone is refused as a whole drive.
+- Opening a machine or listing templates no longer fails on a folder or layer name with accents.
+- A template update whose temporary copy couldn't be marked deletes it, instead of blocking every later update of that template.
+- `Remove-GpuVMDisposable -Name` fails when the Host Compute Service doesn't answer, instead of answering as if there were nothing to delete.
+- Deleting a prepared Windows notices when a new machine is still copying it.
+- A component whose published hash is written in capitals is no longer downloaded again every time.
+- A machine without a display whose power cycle failed unexpectedly no longer stays "being repaired" for good.
 - A command GpuVM runs inside a machine that prints more than 1 MB no longer waits until its time runs out, and its answer still comes back after a lot of other output (GpuVM's agent 0.5.1).
 - **A machine no longer stays frozen after being turned off.** After two power-offs soon after Windows started, Windows' boot manager started its automatic repair (Windows RE) instead of Windows, and it waited at a screen GpuVM doesn't show: one start in three looked frozen until turned off again. GpuVM now turns automatic repair off in each machine's boot configuration (checked again after every power-off), so every start boots Windows; starts take 1-4 s again instead of waiting for the agent.
 - **A GPU machine no longer waits two minutes to boot.** While Windows held its GPU (often with another GPU machine running), a machine's start sat for about two minutes before Windows booted. GpuVM now sees that the machine hasn't run after 5 seconds and starts it again; the worst start measured took 12 seconds.
