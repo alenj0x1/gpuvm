@@ -17,6 +17,8 @@ const APPS_INSTALLED: &str = include_str!("../../../../guest/run/app-installed.p
 const APP_INSTALL: &str = include_str!("../../../../guest/run/app-install.ps1");
 const APP_UNINSTALL: &str = include_str!("../../../../guest/run/app-uninstall.ps1");
 const PROMPT_ANSWER: &str = include_str!("../../../../guest/run/admin-prompt-answer.ps1");
+const SHARED_DISK_SETUP: &str = include_str!("../../../../guest/run/shared-disk-setup.ps1");
+const SHARED_DISK_CLOSE: &str = include_str!("../../../../guest/run/shared-disk-close.ps1");
 const ADMIN_PROMPT_DIR: &str = r"C:\Program Files\GpuVM\AdminPrompt";
 // Invoke-Guest's own limit: the longest a guest script may run.
 const GUEST_TIMEOUT: u64 = 585;
@@ -422,8 +424,71 @@ pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
     Ok(vec![json!({ "name": name, "guestCredential": true })])
 }
 
+// A shared disk on a running machine: online with a drive letter (and Steam's library for games). The letter, or "".
+pub fn init_shared_disk(vm: &str, disk: &str, purpose: &str, ctx: &mut Ctx) -> Result<String, String> {
+    let label: String = disk.chars().take(32).collect();
+    let r = guest::run(vm, SHARED_DISK_SETUP, &[json!(label), json!(purpose)], GUEST_TIMEOUT)?.pop().unwrap_or(Value::Null);
+    let status = ps_string(&r["status"]);
+    let mut letter = ps_string(&r["letter"]);
+    if !(letter.len() == 1 && letter.as_bytes()[0].is_ascii_alphabetic()) {
+        letter.clear();
+    }
+    if status.eq_ignore_ascii_case("ready") {
+        ctx.progress(&format!("Disk '{disk}' at {letter}: inside the VM"));
+    } else {
+        ctx.warning(&format!("The VM doesn't show the disk '{disk}' yet."));
+    }
+    match ps_string(&r["steam"]).to_lowercase().as_str() {
+        "registered" => ctx.progress(&format!("Steam library at {letter}:\\SteamLibrary")),
+        "link" => ctx.warning(&format!("The disk '{disk}' has a link in SteamLibrary (left by another machine); it won't be added to Steam. Check it before using it.")),
+        "running" => ctx.warning(&format!("Steam couldn't be closed in the VM (is a game open?): close it and connect the disk again to add {letter}:\\SteamLibrary to its libraries.")),
+        _ => {}
+    }
+    Ok(letter)
+}
+
+// Windows in the machine takes the disk offline (flushed and closed); false while a program uses it.
+pub fn close_shared_disk(vm: &str, disk: &str) -> Result<bool, String> {
+    let label: String = disk.chars().take(32).collect();
+    let out = guest::run(vm, SHARED_DISK_CLOSE, &[json!(label)], GUEST_TIMEOUT)?;
+    Ok(match out.as_slice() {
+        [] => false,
+        [one] => js::truthy(one),
+        _ => true,
+    })
+}
+
+pub fn transfer_id_ok(id: &str) -> bool {
+    (8..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b.to_ascii_lowercase()))
+}
+
+// A copy that is running stops when this file appears (Send-GpuVMFile checks it between pieces).
+pub fn transfer_marker(id: &str) -> std::path::PathBuf {
+    paths::data_root().join("transfers").join(format!("{id}.cancel"))
+}
+
+pub fn stop_transfer(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["TransferId"])?;
+    let id = name_arg(args, "TransferId")?;
+    if !transfer_id_ok(id) {
+        return Err(crate::worker::pattern_error("TransferId", id, "^[a-f0-9]{8,32}$"));
+    }
+    let marker = transfer_marker(id);
+    if let Some(dir) = marker.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    std::fs::write(&marker, "cancel\r\n").map_err(|e| format!("{}: {e}", marker.display()))?;
+    Ok(vec![json!({ "transferId": id })])
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transfer_ids_match_the_module_pattern() {
+        assert!(transfer_id_ok("abcdef12") && transfer_id_ok("ABCDEF12") && transfer_id_ok(&"a".repeat(32)));
+        assert!(!transfer_id_ok("abc") && !transfer_id_ok("abcdefg1") && !transfer_id_ok(&"a".repeat(33)));
+    }
+
     use super::*;
 
     #[test]

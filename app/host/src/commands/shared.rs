@@ -1,10 +1,11 @@
-// Shared disks on this PC's side: deleting one, and moving it between machines that aren't running. Preparing it
-// inside a running machine (its drive letter, Steam's library) still runs in the module.
+// Shared disks: deleting one, and moving it between machines; a running machine prepares it inside (its drive
+// letter, Steam's library) or closes it before it leaves.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::inside;
 use super::machines;
 use super::power::power_state;
 use crate::core::{json as js, paths, state};
@@ -26,6 +27,11 @@ fn read(root: &Path, args: &Args) -> Result<Shared, String> {
         return Err(format!("The shared disk '{name}' doesn't exist."));
     }
     Ok(Shared { name: name.to_string(), path })
+}
+
+// The disk's purpose, from the .json next to it (general when there is none).
+fn purpose(disk: &Path) -> String {
+    js::read(&disk.with_extension("json")).ok().map(|m| inside::ps_string(&m["purpose"])).unwrap_or_else(|| "general".into())
 }
 
 // The machine the disk is attached to, if any.
@@ -56,9 +62,6 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let vm_name = args.get("VMName").and_then(Value::as_str).unwrap_or_default();
     let mut target = machine::load(&root, vm_name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{vm_name}\"."))?;
     let saved = state::load(&root, vm_name)?;
-    if power_state(&target) == "Running" && js::truthy(&saved["guest"]) {
-        return Err(PASS.into());
-    }
     let mut attached = attachment(&root, &disk.path);
     if let Some(other) = attached.as_mut().filter(|m| !m.name.eq_ignore_ascii_case(vm_name)) {
         if power_state(other) != "Off" {
@@ -72,7 +75,11 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         ctx.progress(&format!("Connecting the disk '{}' to '{vm_name}'", disk.name));
         machine::attach_disk(&mut target, &disk.path)?;
     }
-    Ok(vec![json!({ "name": disk.name, "vm": vm_name, "letter": null })])
+    let mut letter = Value::Null;
+    if power_state(&target) == "Running" && js::truthy(&saved["guest"]) {
+        letter = json!(inside::init_shared_disk(vm_name, &disk.name, &purpose(&disk.path), ctx)?);
+    }
+    Ok(vec![json!({ "name": disk.name, "vm": vm_name, "letter": letter })])
 }
 
 pub fn disconnect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -84,7 +91,14 @@ pub fn disconnect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Ok(vec![json!({ "name": disk.name, "vm": null })]);
     };
     if power_state(&m) == "Running" {
-        return Err(PASS.into());
+        let saved = state::load(&root, &m.name)?;
+        if !js::truthy(&saved["guest"]) {
+            return Err(format!("Save the Windows password for '{}' or turn it off to remove the disk.", m.name));
+        }
+        ctx.progress(&format!("Closing the disk inside '{}'", m.name));
+        if !inside::close_shared_disk(&m.name, &disk.name)? {
+            return Err(format!("Programs are using the disk '{}' inside '{}' (a game, for example). Close them and try again.", disk.name, m.name));
+        }
     }
     ctx.progress(&format!("Removing the disk '{}' from '{}'", disk.name, m.name));
     machine::detach_disk(&mut m, &disk.path)?;

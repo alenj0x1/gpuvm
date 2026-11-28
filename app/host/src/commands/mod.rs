@@ -52,6 +52,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Set-GpuVMGuestCredential", inside::set_guest_credential),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
     ("Stop-GpuVMAll", housekeeping::stop_all),
+    ("Stop-GpuVMTransfer", inside::stop_transfer),
     ("Uninstall-GpuVMApp", inside::uninstall_app),
     ("Update-GpuVMSettings", settings::update),
 ];
