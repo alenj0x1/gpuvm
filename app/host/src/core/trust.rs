@@ -1,5 +1,6 @@
-// Authenticode, as Get-AuthenticodeSignature reads it: a valid signature (WinVerifyTrust, no revocation check) and the
-// signer's subject in .NET's form ("CN=..., O=..., C=US").
+// Authenticode: a valid signature (WinVerifyTrust, revocation checked for the whole chain when the lists can be
+// reached) and the signer's subject in .NET's form ("CN=..., O=..., C=US"). For Microsoft's own packages the chain
+// must also end at one of Microsoft's roots, not only carry Microsoft's name.
 
 use std::path::Path;
 
@@ -15,7 +16,22 @@ pub const MICROSOFT: &str = "CN=Microsoft Corporation, O=Microsoft Corporation, 
 const GENERIC_VERIFY_V2: GUID = GUID::from_u128(0x00aac56b_cd44_11d0_8cc2_00c04fc295ee);
 
 /// The signer's subject when the file's signature is valid, None otherwise.
+#[cfg(test)]
 pub fn valid_signer(path: &Path) -> Option<String> {
+    verified(path, |_| true)
+}
+
+// A revocation list nobody can reach (no network) doesn't fail the check; a certificate known to be revoked does.
+const REVOCATION_UNKNOWN: [i32; 3] = [0x800B010Eu32 as i32, 0x80092013u32 as i32, 0x80092012u32 as i32];
+
+fn verified(path: &Path, chain_ok: impl Fn(HANDLE) -> bool) -> Option<String> {
+    match check(path, WTD_REVOKE_WHOLECHAIN, &chain_ok) {
+        Err(status) if REVOCATION_UNKNOWN.contains(&status) => check(path, WTD_REVOKE_NONE, &chain_ok).ok().flatten(),
+        other => other.ok().flatten(),
+    }
+}
+
+fn check(path: &Path, revocation: u32, chain_ok: &impl Fn(HANDLE) -> bool) -> Result<Option<String>, i32> {
     let file = wide_path(path);
     let mut info: WINTRUST_FILE_INFO = unsafe { std::mem::zeroed() };
     info.cbStruct = std::mem::size_of::<WINTRUST_FILE_INFO>() as u32;
@@ -23,16 +39,37 @@ pub fn valid_signer(path: &Path) -> Option<String> {
     let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
     data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
     data.dwUIChoice = WTD_UI_NONE;
-    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.fdwRevocationChecks = revocation;
+    data.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN;
     data.dwUnionChoice = WTD_CHOICE_FILE;
     data.Anonymous.pFile = &mut info;
     data.dwStateAction = WTD_STATEACTION_VERIFY;
     let mut action = GENERIC_VERIFY_V2;
     let status = unsafe { WinVerifyTrust(-1isize as _, &mut action, (&mut data as *mut WINTRUST_DATA).cast()) };
-    let subject = if status == 0 { signer_subject(data.hWVTStateData) } else { None };
+    let subject = if status == 0 && chain_ok(data.hWVTStateData) { signer_subject(data.hWVTStateData) } else { None };
     data.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe { WinVerifyTrust(-1isize as _, &mut action, (&mut data as *mut WINTRUST_DATA).cast()) };
-    subject
+    if status == 0 { Ok(subject) } else { Err(status) }
+}
+
+// The signer's chain ends at a Microsoft root (2011's product root included), checked by Windows' own policy.
+fn microsoft_root(state: HANDLE) -> bool {
+    unsafe {
+        let provider = WTHelperProvDataFromStateData(state);
+        if provider.is_null() {
+            return false;
+        }
+        let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
+        if signer.is_null() || (*signer).pChainContext.is_null() {
+            return false;
+        }
+        let mut para: CERT_CHAIN_POLICY_PARA = std::mem::zeroed();
+        para.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32;
+        para.dwFlags = MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG;
+        let mut status: CERT_CHAIN_POLICY_STATUS = std::mem::zeroed();
+        status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+        CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, (*signer).pChainContext, &para, &mut status) != 0 && status.dwError == 0
+    }
 }
 
 fn signer_subject(state: HANDLE) -> Option<String> {
@@ -63,7 +100,7 @@ fn signer_subject(state: HANDLE) -> Option<String> {
 
 /// Test-MicrosoftSignature: valid, and signed by Microsoft exactly (the whole subject, not a prefix).
 pub fn is_microsoft(path: &Path) -> bool {
-    valid_signer(path).as_deref() == Some(MICROSOFT)
+    verified(path, microsoft_root).as_deref() == Some(MICROSOFT)
 }
 
 #[cfg(test)]
@@ -102,6 +139,7 @@ mod tests {
                 std::fs::remove_file(&copy).unwrap();
             } else if name.ends_with(".msi") {
                 assert!(valid_signer(&entry).unwrap().starts_with("CN=David Lane, O=David Lane"));
+                assert!(verified(&entry, microsoft_root).is_none(), "a valid signature from another root isn't Microsoft's");
             } else if name.ends_with(".xml") {
                 assert!(valid_signer(&entry).is_none());
             }
