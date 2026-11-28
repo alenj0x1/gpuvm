@@ -353,6 +353,7 @@ function Restart-HcsMachine {
         $null = Invoke-GpuVMHcsAgent -Name $Name -Method 'sys.power' -Params @{ action = 'restart' } -TimeoutSec 15
     }
     catch {
+        Write-PowerLog "$Name restarts by turning off and on: $($_.Exception.Message)"
         Invoke-GpuPowerTransition -Name $Name -UntilUp -Do {
             Stop-HcsMachine -Name $Name -TurnOff:(-not $again)
             Start-HcsMachine -Name $Name
