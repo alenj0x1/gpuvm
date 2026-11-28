@@ -140,7 +140,9 @@ mod tests {
         let read = |ext: &str| std::fs::read(out.join(format!("BCD{ext}"))).ok();
         let h = Hive::open(read("").unwrap(), &[read(".LOG1"), read(".LOG2")]);
         assert!(h.is_ok(), "{:?} (copies in {})", h.err(), out.display());
-        assert!(boot_without_repair(&out, Path::new("BCD")).is_ok());
+        let changed = boot_without_repair(&out, Path::new("BCD"));
+        assert!(changed.is_ok(), "{changed:?}");
+        assert!(!boot_without_repair(&out, Path::new("BCD")).unwrap(), "the second pass finds it done");
     }
 
     // Needs an elevated shell (bcdedit); run with `cargo test -- --ignored boot_store`.

@@ -41,8 +41,9 @@ impl Data<'_> {
 
 pub struct Hive {
     data: Vec<u8>,
-    /// Cells added by this change, in a new bin at the end.
-    added: Vec<u8>,
+    /// Where the bin for cells added by this change starts in `data` (it is appended at the first one), so later steps
+    /// read and change those cells like any other.
+    new_bin: Option<usize>,
     bins_size: usize,
     /// Whether the logs had changes the hive file didn't (they are part of the hive now).
     pub replayed: usize,
@@ -227,7 +228,7 @@ impl Hive {
             wr32(&mut data, 8, next);
             wr32(&mut data, 0x28, bins_size as u32);
         }
-        let hive = Hive { data, added: Vec::new(), bins_size, replayed };
+        let hive = Hive { data, new_bin: None, bins_size, replayed };
         hive.nk(hive.root()?)?;
         Ok(hive)
     }
@@ -240,7 +241,7 @@ impl Hive {
     fn cell(&self, off: u32) -> Result<&[u8], String> {
         let at = BASE + off as usize;
         let size = rd32(&self.data, at)? as i32;
-        if size >= 0 || (size.unsigned_abs() as usize) < 8 || at + size.unsigned_abs() as usize > BASE + self.bins_size {
+        if size >= 0 || (size.unsigned_abs() as usize) < 8 || at + size.unsigned_abs() as usize > self.data.len() {
             return Err(format!("hive: bad cell at {off:#x}"));
         }
         Ok(&self.data[at + 4..at + size.unsigned_abs() as usize])
@@ -393,11 +394,19 @@ impl Hive {
 
     /// Adds a cell to the new bin; returns its offset.
     fn alloc(&mut self, body: &[u8]) -> u32 {
+        if self.new_bin.is_none() {
+            let mut header = Vec::with_capacity(32);
+            header.extend_from_slice(b"hbin");
+            header.extend_from_slice(&(self.bins_size as u32).to_le_bytes());
+            header.extend_from_slice(&[0u8; 24]);
+            self.new_bin = Some(self.data.len());
+            self.data.extend_from_slice(&header);
+        }
         let size = (body.len() + 4).div_ceil(8) * 8;
-        let off = (self.bins_size + 32 + self.added.len()) as u32;
-        self.added.extend_from_slice(&(-(size as i32)).to_le_bytes());
-        self.added.extend_from_slice(body);
-        self.added.resize(self.added.len() + size - 4 - body.len(), 0);
+        let off = (self.data.len() - BASE) as u32;
+        self.data.extend_from_slice(&(-(size as i32)).to_le_bytes());
+        self.data.extend_from_slice(body);
+        self.data.resize(self.data.len() + size - 4 - body.len(), 0);
         off
     }
 
@@ -578,22 +587,16 @@ impl Hive {
 
     /// The whole hive file: the new bin appended, the header's size, sequence numbers and checksum updated.
     pub fn into_bytes(mut self) -> Vec<u8> {
-        if !self.added.is_empty() {
-            let total = (32 + self.added.len()).div_ceil(HBIN) * HBIN;
-            let mut bin = Vec::with_capacity(total);
-            bin.extend_from_slice(b"hbin");
-            bin.extend_from_slice(&(self.bins_size as u32).to_le_bytes());
-            bin.extend_from_slice(&(total as u32).to_le_bytes());
-            bin.extend_from_slice(&[0u8; 8]);
-            bin.extend_from_slice(&now_filetime().to_le_bytes());
-            bin.extend_from_slice(&[0u8; 4]);
-            bin.extend_from_slice(&self.added);
-            let rest = total - bin.len();
+        if let Some(start) = self.new_bin {
+            let used = self.data.len() - start;
+            let total = used.div_ceil(HBIN) * HBIN;
+            wr32(&mut self.data, start + 8, total as u32);
+            self.data[start + 20..start + 28].copy_from_slice(&now_filetime().to_le_bytes());
+            let rest = total - used;
             if rest > 0 {
-                bin.extend_from_slice(&(rest as i32).to_le_bytes());
-                bin.resize(total, 0);
+                self.data.extend_from_slice(&(rest as i32).to_le_bytes());
+                self.data.resize(start + total, 0);
             }
-            self.data.extend_from_slice(&bin);
             self.bins_size += total;
         }
         let seq = rd32(&self.data, 4).unwrap_or(0).max(rd32(&self.data, 8).unwrap_or(0)).wrapping_add(1);
