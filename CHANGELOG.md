@@ -48,6 +48,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - **A new machine opens the first time even when a deleted one had its address.** Isolated machines reuse addresses, and the viewer took a saved host that once had the address for the new machine: pairing failed with "The viewer didn't ask to pair in time" and opening with "has not been paired". GpuVM now gives the viewer the id of the machine's Sunshine, the viewer only takes the host that answers with that id, and GpuVM pairs again when the viewer lost a machine's pairing.
 - Opening a machine for the first time no longer fails with "request failed (WinHTTP error 12152)" when Sunshine drops the connection while pairing: the pairing starts over.
 - **Deleting a machine removes it from the viewer too** (its saved host and pinned certificate), and viewers open at the same time no longer undo each other's pairings: each one saves its hosts merged with what the others wrote (GpuVM viewer built from gpuvm-viewer `v6.2.0+gpuvm`, with `forget`).
+- Opening a machine no longer fails while Windows' Explorer restarts: GpuVM waits for it a moment and otherwise starts the viewer through a one-off "Limited" scheduled task for you.
 
 ## [1.1.0] - 2026-11-24
 

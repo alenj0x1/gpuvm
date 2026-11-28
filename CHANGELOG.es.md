@@ -48,6 +48,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - **Una máquina nueva abre a la primera aunque una borrada tuviera su dirección.** Las máquinas aisladas reutilizan direcciones, y el visor tomaba por la máquina nueva un equipo guardado que alguna vez tuvo esa dirección: el emparejamiento fallaba con "The viewer didn't ask to pair in time" y la apertura con "has not been paired". Ahora GpuVM le da al visor el identificador del Sunshine de la máquina, el visor solo toma el equipo que responde con ese identificador, y GpuVM vuelve a emparejar cuando el visor perdió el emparejamiento de una máquina.
 - Abrir una máquina por primera vez ya no falla con "request failed (WinHTTP error 12152)" cuando Sunshine corta la conexión mientras se empareja: el emparejamiento empieza de nuevo.
 - **Borrar una máquina también la quita del visor** (su equipo guardado y su certificado), y los visores abiertos a la vez ya no deshacen los emparejamientos de los otros: cada uno guarda sus equipos mezclados con lo que escribieron los demás (visor de GpuVM compilado desde gpuvm-viewer `v6.2.0+gpuvm`, con `forget`).
+- Abrir una máquina ya no falla mientras el Explorador de Windows se reinicia: GpuVM lo espera un momento y, si no vuelve, abre el visor con una tarea programada de un solo uso, "Limitada", a tu nombre.
 
 ## [1.1.0] - 2026-11-24
 

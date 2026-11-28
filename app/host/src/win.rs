@@ -136,16 +136,52 @@ pub fn enable_privilege(name: &str) -> Result<(), String> {
     }
 }
 
-// The person's own unelevated token in this session: their shell's (the one a "Limited" scheduled task would get).
+fn own_sid() -> Result<String, String> {
+    let own = Handle(unsafe { GetCurrentProcess() });
+    let t = process_token(own.0);
+    std::mem::forget(own);
+    token_sid(t?.0)
+}
+
+// The person's own unelevated token in this session: their shell's (the one a "Limited" scheduled task would get),
+// or, from a service, the session's own. Explorer restarting is waited for a moment.
 fn shell_token() -> Result<Handle, String> {
-    let me = unsafe { GetCurrentProcessId() };
-    let session = session_of(me);
-    let my_sid = {
-        let own = Handle(unsafe { GetCurrentProcess() });
-        let t = process_token(own.0)?;
-        std::mem::forget(own);
-        token_sid(t.0)?
-    };
+    let session = session_of(unsafe { GetCurrentProcessId() });
+    let my_sid = own_sid()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(t) = explorer_token(session, &my_sid).or_else(|| session_user_token(session, &my_sid)) {
+            return Ok(t);
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("Windows' desktop (Explorer) isn't running for your user".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
+fn primary_copy(token: HANDLE) -> Option<Handle> {
+    let mut primary = std::ptr::null_mut();
+    if unsafe { DuplicateTokenEx(token, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary) } == 0 {
+        return None;
+    }
+    Some(Handle(primary))
+}
+
+// WTSQueryUserToken needs SeTcbPrivilege (a service); its token is the person's unelevated one under UAC.
+fn session_user_token(session: u32, sid: &str) -> Option<Handle> {
+    let mut raw = std::ptr::null_mut();
+    if unsafe { WTSQueryUserToken(session, &mut raw) } == 0 {
+        return None;
+    }
+    let token = Handle(raw);
+    if token_sid(token.0).ok().as_deref() != Some(sid) || token_elevated(token.0).unwrap_or(true) {
+        return None;
+    }
+    primary_copy(token.0)
+}
+
+fn explorer_token(session: u32, my_sid: &str) -> Option<Handle> {
     for p in crate::core::procs::list().iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe") && session_of(p.pid) == session) {
         let Ok(process) = open_process(p.pid) else { continue };
         let mut raw = std::ptr::null_mut();
@@ -153,22 +189,27 @@ fn shell_token() -> Result<Handle, String> {
             continue;
         }
         let token = Handle(raw);
-        if token_sid(token.0).ok().as_deref() != Some(my_sid.as_str()) || token_elevated(token.0).unwrap_or(true) {
+        if token_sid(token.0).ok().as_deref() != Some(my_sid) || token_elevated(token.0).unwrap_or(true) {
             continue;
         }
-        let mut primary = std::ptr::null_mut();
-        if unsafe { DuplicateTokenEx(token.0, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary) } == 0 {
-            continue;
+        if let Some(primary) = primary_copy(token.0) {
+            return Some(primary);
         }
-        return Ok(Handle(primary));
     }
-    Err("Windows' desktop (Explorer) isn't running for your user, so the viewer can't be started without administrator rights.".into())
+    None
 }
 
-/// Starts a program as the person without elevation, in their desktop; the process handle comes back.
+/// Starts a program as the person without elevation, in their desktop; the process handle comes back. Without a
+/// token of theirs (no Explorer), a one-off scheduled task runs it with their interactive token, "Limited".
 pub fn spawn_unelevated(exe: &Path, args: &[String]) -> Result<Handle, String> {
+    match shell_token() {
+        Ok(token) => spawn_with(&token, exe, args),
+        Err(e) => spawn_limited_task(exe, args).map_err(|t| format!("{e}, and the viewer couldn't be started without administrator rights: {t}")),
+    }
+}
+
+fn spawn_with(token: &Handle, exe: &Path, args: &[String]) -> Result<Handle, String> {
     use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
-    let token = shell_token()?;
     let mut line = wide(&format!("\"{}\" {}", exe.display(), args.join(" ")));
     let mut desktop = wide("winsta0\\default");
     let dir = exe.parent().map(wide_path);
@@ -192,9 +233,12 @@ pub fn spawn_unelevated(exe: &Path, args: &[String]) -> Result<Handle, String> {
     }
 }
 
-/// The profile folder of the person the viewer runs as (their shell's user).
+/// The profile folder of the person the viewer runs as (this process's user).
 pub fn shell_profile_dir() -> Result<PathBuf, String> {
-    let token = shell_token()?;
+    let own = Handle(unsafe { GetCurrentProcess() });
+    let token = process_token(own.0);
+    std::mem::forget(own);
+    let token = token?;
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     if unsafe { windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW(token.0, buf.as_mut_ptr(), &mut len) } == 0 {
@@ -202,6 +246,72 @@ pub fn shell_profile_dir() -> Result<PathBuf, String> {
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     Ok(PathBuf::from(String::from_utf16_lossy(&buf[..end])))
+}
+
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn limited_task_xml(sid: &str, exe: &Path, args: &[String]) -> String {
+    let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+<Principals><Principal id=\"Author\"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n\
+<Settings><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority><AllowStartOnDemand>true</AllowStartOnDemand></Settings>\r\n\
+<Actions Context=\"Author\"><Exec><Command>{}</Command><Arguments>{}</Arguments><WorkingDirectory>{}</WorkingDirectory></Exec></Actions>\r\n</Task>\r\n",
+        xml_text(sid),
+        xml_text(&exe.display().to_string()),
+        xml_text(&args.join(" ")),
+        xml_text(&dir)
+    )
+}
+
+fn schtasks(args: &[&str]) -> Result<(), String> {
+    let exe = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\schtasks.exe");
+    let out = std::process::Command::new(exe).args(args).output().map_err(|e| format!("schtasks: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("schtasks {}: {}", args[0], String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+// The old module's way: a task for the interactive user with RunLevel Limited, run once and deleted.
+fn spawn_limited_task(exe: &Path, args: &[String]) -> Result<Handle, String> {
+    let sid = own_sid()?;
+    let name = format!("GpuVM-Unelevated-{}", random_hex());
+    let dir = PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("GpuVM");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = dir.join(format!("{name}.xml"));
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(limited_task_xml(&sid, exe, args).encode_utf16().flat_map(u16::to_le_bytes));
+    std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    let created = schtasks(&["/create", "/tn", &name, "/xml", &file.display().to_string(), "/f"]);
+    let _ = std::fs::remove_file(&file);
+    created?;
+    let session = session_of(unsafe { GetCurrentProcessId() });
+    let image = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let before: std::collections::HashSet<u32> = crate::core::procs::list().iter().filter(|p| p.name.eq_ignore_ascii_case(&image)).map(|p| p.pid).collect();
+    let started = schtasks(&["/run", "/tn", &name]).and_then(|_| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let found = crate::core::procs::list().into_iter().find(|p| {
+                p.name.eq_ignore_ascii_case(&image)
+                    && !before.contains(&p.pid)
+                    && session_of(p.pid) == session
+                    && crate::core::procs::command_line(p.pid).is_some_and(|c| c.ends_with(&args.join(" ")))
+            });
+            if let Some(p) = found {
+                let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, p.pid) };
+                return if h.is_null() { Err(last_error("OpenProcess")) } else { Ok(Handle(h)) };
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("the task didn't start the program".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    let _ = schtasks(&["/delete", "/tn", &name, "/f"]);
+    started
 }
 
 /// The process's exit code once it ended, or None while it runs.
@@ -278,6 +388,33 @@ mod tests {
         let p = spawn_unelevated(Path::new(exe), &args).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(25));
         assert!(exit_code(&p).is_none(), "it ended early");
+        unsafe { TerminateProcess(p.0, 0) };
+    }
+
+    #[test]
+    fn the_limited_task_runs_the_program_as_the_person_unelevated() {
+        let args = ["pair".to_string(), "172.29.0.2".into(), "--gpuvm-host-id".into(), "A&B<C>".into()];
+        let xml = limited_task_xml("S-1-5-21-1-2-3-1001", Path::new(r"C:\Program Files\GpuVM\gpuvm\viewer\GpuVMViewer.exe"), &args);
+        assert!(xml.contains("<UserId>S-1-5-21-1-2-3-1001</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(xml.contains(r"<Command>C:\Program Files\GpuVM\gpuvm\viewer\GpuVMViewer.exe</Command>"));
+        assert!(xml.contains("<Arguments>pair 172.29.0.2 --gpuvm-host-id A&amp;B&lt;C&gt;</Arguments>"));
+        assert!(xml.contains(r"<WorkingDirectory>C:\Program Files\GpuVM\gpuvm\viewer</WorkingDirectory>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    }
+
+    // The fallback without Explorer, run elevated: GPUVM_TEST_TASK_SPAWN="<exe>|<arg> <arg>..." cargo test -- --ignored live_limited_task
+    #[test]
+    #[ignore]
+    fn live_limited_task() {
+        let Ok(spec) = std::env::var("GPUVM_TEST_TASK_SPAWN") else { return };
+        let (exe, args) = spec.split_once('|').unwrap_or((&spec, ""));
+        let args: Vec<String> = args.split(' ').filter(|a| !a.is_empty()).map(str::to_string).collect();
+        let p = spawn_limited_task(Path::new(exe), &args).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        assert!(exit_code(&p).is_none(), "it ended early (or the task's deletion stopped it)");
+        let token = process_token(p.0).unwrap();
+        assert!(!token_elevated(token.0).unwrap(), "it runs elevated");
+        assert_eq!(token_sid(token.0).unwrap(), own_sid().unwrap());
         unsafe { TerminateProcess(p.0, 0) };
     }
 }
