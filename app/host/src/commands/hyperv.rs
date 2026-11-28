@@ -53,12 +53,35 @@ try {
 catch { "error:$($_.Exception.Message)" }
 "#;
 
+// Only Windows' own: modules autoload from here alone, never from the user's Documents or a path they set.
+fn powershell_environment() -> Result<Vec<(String, String)>, String> {
+    let (windows, system) = (paths::windows_dir().display().to_string(), paths::system32().display().to_string());
+    let temp = paths::private_temp()?.display().to_string();
+    Ok(vec![
+        ("SystemRoot".into(), windows.clone()),
+        ("windir".into(), windows.clone()),
+        ("SystemDrive".into(), windows.chars().take(2).collect()),
+        ("ComSpec".into(), format!(r"{system}\cmd.exe")),
+        ("PATH".into(), format!(r"{system};{system}\Wbem;{system}\WindowsPowerShell\v1.0")),
+        ("PATHEXT".into(), ".COM;.EXE;.BAT;.CMD".into()),
+        ("PSModulePath".into(), format!(r"{system}\WindowsPowerShell\v1.0\Modules")),
+        ("TEMP".into(), temp.clone()),
+        ("TMP".into(), temp),
+    ])
+}
+
 // Windows PowerShell (part of Windows) runs a fixed script; its last line is the answer.
 fn windows_powershell(script: &str) -> Result<String, String> {
     let exe = paths::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let env = powershell_environment()?;
+    let modules = &env.iter().find(|(k, _)| k == "PSModulePath").map(|(_, v)| v.clone()).unwrap_or_default();
+    let script = format!("$env:PSModulePath = '{modules}'\n{script}");
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     use std::os::windows::process::CommandExt;
     let out = Command::new(exe)
+        .env_clear()
+        .envs(env)
+        .current_dir(paths::system32())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &crate::wire::base64(&utf16)])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -170,6 +193,30 @@ fn move_one_with(root: &Path, dir: &Path, name: &str, mut saved: Value, notes: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A CimCmdlets module the user could plant in a folder of their PSModulePath: Windows PowerShell started as before
+    // (inheriting the environment) loads it as administrator; started by GpuVM it never does.
+    #[test]
+    fn windows_powershell_loads_modules_only_from_windows() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-psmodules-{}", std::process::id()));
+        let module = dir.join("CimCmdlets");
+        std::fs::create_dir_all(&module).unwrap();
+        let marker = dir.join("planted-ran.txt");
+        std::fs::write(module.join("CimCmdlets.psm1"), format!("Set-Content -LiteralPath '{}' -Value ran\nfunction Get-CimInstance {{ 'planted' }}\n", marker.display())).unwrap();
+        std::env::set_var("PSModulePath", &dir);
+        let probe = "Get-CimInstance -ClassName Win32_OperatingSystem | Out-Null; (Get-Module CimCmdlets).ModuleBase";
+        let utf16: Vec<u8> = probe.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let before = Command::new(paths::system32().join(r"WindowsPowerShell\v1.0\powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &crate::wire::base64(&utf16)]).output().unwrap();
+        assert!(marker.exists(), "the inherited path loads the planted module: {}", String::from_utf8_lossy(&before.stdout));
+        std::fs::remove_file(&marker).unwrap();
+        let base = windows_powershell(probe).unwrap();
+        assert!(!marker.exists());
+        assert!(base.to_lowercase().starts_with(&paths::system32().display().to_string().to_lowercase()), "{base}");
+        let seen = windows_powershell("\"$env:PSModulePath|$env:USERPROFILE|$HOME\"").unwrap();
+        assert_eq!(seen, format!(r"{}\WindowsPowerShell\v1.0\Modules||", paths::system32().display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // Moving machines made with Hyper-V: what is refused before anything moves.
     #[test]
