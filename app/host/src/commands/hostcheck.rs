@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::core::{gb, profile, round, sys};
 
-fn virtualization() -> bool {
+pub fn virtualization() -> bool {
     use windows_sys::Win32::System::Threading::IsProcessorFeaturePresent;
     const PF_VIRT_FIRMWARE_ENABLED: u32 = 21;
     let hypervisor = std::arch::x86_64::__cpuid(1).ecx & (1 << 31) != 0;

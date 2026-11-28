@@ -2,6 +2,7 @@
 
 mod create;
 mod hostcheck;
+mod host;
 mod housekeeping;
 mod info;
 mod inside;
@@ -24,6 +25,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Add-GpuVMIso", library::add_iso),
     ("Connect-GpuVMSharedDisk", shared::connect),
     ("Disconnect-GpuVMSharedDisk", shared::disconnect),
+    ("Enable-GpuVMPlatform", host::enable_platform),
     ("Export-GpuVM", transfer::export),
     ("Get-GpuVM", lifecycle::list),
     ("Get-GpuVMAdminPrompt", machines::admin_prompts),
@@ -64,6 +66,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
     ("Resolve-GpuVMAdminPrompt", inside::resolve_admin_prompt),
+    ("Restart-GpuVMHost", host::restart),
     ("Restore-GpuVMRestorePoint", points::restore),
     ("Save-GpuVMProfile", library::save_profile),
     ("Send-GpuVMClipboard", inside::send_clipboard),
@@ -77,6 +80,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Set-GpuVMUse", inside::set_use),
     ("Stop-GpuVMAll", housekeeping::stop_all),
     ("Stop-GpuVMTransfer", inside::stop_transfer),
+    ("Test-GpuVMHost", host::test),
     ("Uninstall-GpuVMAgent", inside::uninstall_agent),
     ("Uninstall-GpuVMApp", inside::uninstall_app),
     ("Update-GpuVMSettings", settings::update),
