@@ -18,6 +18,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVM", lifecycle::list),
     ("Get-GpuVMAdminPrompt", machines::admin_prompts),
     ("Get-GpuVMApp", info::apps),
+    ("Get-GpuVMBase", housekeeping::bases),
     ("Get-GpuVMCleanup", info::cleanup),
     ("Get-GpuVMDisk", machines::disks),
     ("Get-GpuVMHome", machines::home),

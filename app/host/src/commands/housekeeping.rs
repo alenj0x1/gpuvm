@@ -88,6 +88,28 @@ pub fn remove_disk(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     Ok(Vec::new())
 }
 
+pub fn bases(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &[])?;
+    let root = paths::default_root()?.join(".bases");
+    let Ok(entries) = std::fs::read_dir(&root) else { return Ok(Vec::new()) };
+    let mut keys: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|k| k.len() == 16 && k.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .collect();
+    keys.sort();
+    Ok(keys
+        .into_iter()
+        .filter_map(|key| {
+            let dir = root.join(&key);
+            let len = std::fs::metadata(dir.join("base.vhdx")).ok()?.len();
+            let meta = js::read(&dir.join("base.json")).unwrap_or(json!({}));
+            Some(json!({ "key": key, "edition": meta["edition"], "language": meta["language"], "createdAt": meta["createdAt"], "fileGB": crate::core::round(crate::core::gb(len), 1) }))
+        })
+        .collect())
+}
+
 pub fn remove_base(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Key", "Confirm", "WhatIf"])?;
     let key = args.get("Key").and_then(Value::as_str).unwrap_or_default();
