@@ -502,7 +502,16 @@ pub fn delete(m: &Machine) -> Result<(), String> {
         let _ = crate::agent::unregister(id);
     }
     revoke_all(m);
-    fs::remove_dir_all(&m.dir).map_err(|e| format!("delete {}: {e}", m.dir.display()))
+    // A machine just turned off still has its files open for a moment (its worker letting go of them).
+    let mut removed = fs::remove_dir_all(&m.dir);
+    for _ in 0..40 {
+        if removed.is_ok() || !m.dir.exists() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        removed = fs::remove_dir_all(&m.dir);
+    }
+    removed.map_err(|e| format!("delete {}: {e}", m.dir.display()))
 }
 
 /// Writes a file into a Windows volume of a machine that is off. The guest controls its own disk and could point a
