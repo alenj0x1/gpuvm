@@ -1,5 +1,5 @@
-// Saving a machine as a template, and deciding which templates need this GpuVM's Sunshine and agent. Adding the new
-// layer itself (a temporary copy that installs them inside Windows) still runs in the module.
+// Saving a machine as a template, deciding which templates need this GpuVM's Sunshine and agent, and adding that new
+// layer through a temporary copy that installs them inside Windows.
 
 use std::path::Path;
 use std::time::Duration;
@@ -174,7 +174,7 @@ fn failure(dir: &Path) -> Option<(i64, String)> {
     Some((at, data["message"].as_str().unwrap_or_default().to_string()))
 }
 
-// Update-GpuVMTemplate answers here when there is nothing to add; a template that needs its layer goes to the module.
+// Update-GpuVMTemplate: each template that needs it gets a new layer (add_layer); the others are reported as they are.
 pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Stale", "Force", "Confirm", "WhatIf"])?;
     let name = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty());
