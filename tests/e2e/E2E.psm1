@@ -283,28 +283,83 @@ function Test-E2ETrayIcon { foreach ($p in @(Get-Process gpuvm -ErrorAction Sile
 
 # GpuVM's window process only (not the suite's MCP server, also gpuvm.exe), started again the way a person would:
 # by the Task Scheduler, outside this elevated shell. The machines keep running.
+# A classic Win32 box's button: PowerShell 7's UI Automation sees it as an untyped pane, so it is found by its class.
+function Find-BoxButton($Box, [string]$Pattern) {
+    if (-not $Box) { return $null }
+    Get-AllUnder $Box | Where-Object { try { $_.Current.ClassName -eq 'Button' -and $_.Current.Name -match $Pattern } catch { $false } } | Select-Object -First 1
+}
+
+# A deletion the service wants confirmed: gpuvm.exe --consent (after UAC when the shell isn't elevated) shows what it
+# deletes in a Yes/No box of its own. The box must name what this run deletes; then Yes is pressed, as the person would.
+# A UAC prompt is the person's (secure desktop): it is reported, never answered.
+function Confirm-GpuVMConsent([string]$Expect, [double]$Seconds = 20) {
+    $deadline = (Get-Date).AddSeconds($Seconds)
+    do {
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'gpuvm.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match '--consent' })) {
+            foreach ($h in [E2E]::WindowsOf([uint32]$p.ProcessId)) {
+                $box = Get-Element $h
+                $yes = Find-BoxButton $box '^\W*(Yes|S.)\W*$'
+                if (-not $yes) { continue }
+                $text = Get-Texts $box
+                if ($Expect -and $text -notmatch [regex]::Escape($Expect)) {
+                    Write-Host "     the confirmation doesn't name ${Expect}: $text"
+                    $no = Find-BoxButton $box '^\W*No\W*$'
+                    $null = Invoke-Element $no
+                    return $false
+                }
+                if (-not (Click-Element $yes 'gpuvm')) { $null = Invoke-Element $yes }
+                return $true
+            }
+        }
+        if (Get-Process consent -ErrorAction SilentlyContinue) { Write-Host '     a UAC prompt is open; only the person answers it' }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    $false
+}
+
 # GpuVM's commands through its console (gpuvm call), as the app sends them to the service. gpuvm.com, not gpuvm.exe:
-# PowerShell waits for a console program and reads its output.
-function Invoke-GpuVMCli([string]$Command, [hashtable]$Arguments = @{}) {
+# PowerShell waits for a console program and reads its output. With -Confirms, the command is a deletion and its
+# confirmation box (naming that target) is answered while the console waits. What only the person decides (answers to
+# agents and admin prompts, agent settings) is refused from the console: the suites do it in the app.
+function Invoke-GpuVMCli([string]$Command, [hashtable]$Arguments = @{}, [string]$Confirms = '') {
     $cli = Join-Path $env:ProgramFiles 'GpuVM\gpuvm.com'
     $json = $Arguments | ConvertTo-Json -Compress -Depth 10
-    $lines = @(& $cli call $Command $json 2>&1)
-    $errors = @($lines | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
-    if ($LASTEXITCODE) { Write-Error "$Command failed: $(if ($errors.Count) { $errors[-1] } else { "exit $LASTEXITCODE" })"; return }
-    $text = @($lines | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
-    if ($text.Trim()) { $text | ConvertFrom-Json }
+    if (-not $Confirms) {
+        $lines = @(& $cli call $Command $json 2>&1)
+        $errors = @($lines | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+        if ($LASTEXITCODE) { Write-Error "$Command failed: $(if ($errors.Count) { $errors[-1] } else { "exit $LASTEXITCODE" })"; return }
+        $text = @($lines | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
+        if ($text.Trim()) { $text | ConvertFrom-Json }
+        return
+    }
+    $psi = [Diagnostics.ProcessStartInfo]::new($cli)
+    foreach ($a in @('call', $Command, $json)) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    $out = $proc.StandardOutput.ReadToEndAsync()
+    $err = $proc.StandardError.ReadToEndAsync()
+    $confirmed = $false
+    $deadline = (Get-Date).AddMinutes(10)
+    while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+        if (-not $confirmed) { $confirmed = Confirm-GpuVMConsent $Confirms 1 } else { Start-Sleep -Milliseconds 200 }
+    }
+    if (-not $proc.HasExited) { $proc.Kill($true); Write-Error "$Command didn't finish in 10 minutes"; return }
+    $stderr = @($err.Result -split "`r?`n" | Where-Object { $_.Trim() })
+    if ($proc.ExitCode) { Write-Error "$Command failed: $(if ($stderr.Count) { $stderr[-1] } else { "exit $($proc.ExitCode)" })"; return }
+    if (-not $confirmed) { Write-Host "     $Command finished without showing its confirmation" }
+    if ($out.Result.Trim()) { $out.Result | ConvertFrom-Json }
 }
 
 function Get-GpuVM { [CmdletBinding()] param([string]$Name) Invoke-GpuVMCli Get-GpuVM $(if ($Name) { @{ Name = $Name } } else { @{} }) }
 function Invoke-GpuVMPower { [CmdletBinding()] param([string]$Name, [string]$Action) Invoke-GpuVMCli Invoke-GpuVMPower @{ Name = $Name; Action = $Action } }
-function Remove-GpuVM { [CmdletBinding(SupportsShouldProcess)] param([string]$Name, [switch]$DeleteDisk) Invoke-GpuVMCli Remove-GpuVM @{ Name = $Name; DeleteDisk = [bool]$DeleteDisk } }
+function Remove-GpuVM { [CmdletBinding(SupportsShouldProcess)] param([string]$Name, [switch]$DeleteDisk) Invoke-GpuVMCli Remove-GpuVM @{ Name = $Name; DeleteDisk = [bool]$DeleteDisk } -Confirms $Name }
 function Remove-GpuVMDisposable { [CmdletBinding(SupportsShouldProcess)] param([string]$Name) Invoke-GpuVMCli Remove-GpuVMDisposable @{ Name = $Name } }
 function Get-GpuVMSharedDisk { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMSharedDisk }
-function Remove-GpuVMSharedDisk { [CmdletBinding(SupportsShouldProcess)] param([string]$Name) Invoke-GpuVMCli Remove-GpuVMSharedDisk @{ Name = $Name } }
+function Remove-GpuVMSharedDisk { [CmdletBinding(SupportsShouldProcess)] param([string]$Name) Invoke-GpuVMCli Remove-GpuVMSharedDisk @{ Name = $Name } -Confirms $Name }
 function Get-GpuVMAdminPrompt { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMAdminPrompt }
-function Resolve-GpuVMAdminPrompt { [CmdletBinding()] param([string]$Name, [string]$Answer, [string]$PromptId) Invoke-GpuVMCli Resolve-GpuVMAdminPrompt @{ Name = $Name; Answer = $Answer; PromptId = $PromptId } }
 function Get-GpuVMAgentSettings { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMAgentSettings }
-function Set-GpuVMAgentSettings { [CmdletBinding()] param([int]$ApprovalTimeoutSec) Invoke-GpuVMCli Set-GpuVMAgentSettings @{ ApprovalTimeoutSec = $ApprovalTimeoutSec } }
 
 # Where GpuVM keeps its machines: the installed base profile says.
 function Get-GpuVMMachinesRoot {

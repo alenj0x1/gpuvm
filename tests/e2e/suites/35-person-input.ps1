@@ -369,10 +369,24 @@ function Get-PiChanged([byte[]]$A, [byte[]]$B) {
     $changed / [Math]::Max(1, $n)
 }
 
+# Answered as the person does, in the app (the console can't answer it): Deny on GpuVM's card, with the picture hidden
+# first if it is on screen; Escape in the picture if the card doesn't come.
 function Close-PiPrompt([string]$Vm) {
     if (-not (Get-PiPromptCount $Vm)) { return }
-    try { $null = Resolve-GpuVMAdminPrompt -Name $Vm -Answer Deny -PromptId (@(Get-GpuVMAdminPrompt | Where-Object { $_.name -eq $Vm })[0].id) } catch { }
-    $null = Wait-For { -not (Get-PiPromptCount $Vm) } 10
+    $card = Find-PiAdminCard
+    if (-not $card -and (Get-PiViewer)) {
+        if ([E2E]::Foreground() -notlike 'GpuVMViewer/*') { $null = Click-PiPicture 0.35 0.5; Start-Sleep -Milliseconds 400 }
+        [E2E]::Combo([byte][char]'H')
+        $card = Wait-For { $x = Find-PiAdminCard; if ($x -and $x.Deny.Current.IsEnabled) { $x } } 15
+    }
+    if ($card) { $null = Click-InWindow $card.Deny $card.Window }
+    elseif (Get-PiViewer) {
+        $null = Click-PiPicture 0.08 0.5
+        Start-Sleep -Milliseconds 400
+        [PI35]::Press(0x1B)
+    }
+    $gone = Wait-For { -not (Get-PiPromptCount $Vm) } 10
+    if (-not $gone) { Write-Host "     the administrator prompt in $Vm is still open after Deny" }
 }
 
 function Test-PiAdminPrompt($Ctx, [string]$Vm) {

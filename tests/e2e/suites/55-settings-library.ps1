@@ -520,11 +520,16 @@ function Test-SlTimeToAnswer($Ctx, [string]$Tag) {
             $t = Get-SlText $reply
             Check 'the suite''s agent takes the machine back' ($t -match 'You have') $t
         }
-        $null = Open-SlSettings $agentsTab
-        $restored = Set-SlSliderIndex (& $getSlider) $orig
+        # Only in the app: the console can't change the agents' settings. A second try if the viewer took the first.
+        $restored = $false
+        for ($try = 0; $try -lt 2 -and -not $restored; $try++) {
+            if ($try) { Start-Sleep -Seconds 2 }
+            $restored = (Open-SlSettings $agentsTab) -and (Set-SlSliderIndex (& $getSlider) $orig)
+        }
         Check 'the time to answer goes back to what it was' $restored "index $(Get-SlValue (& $getSlider)), was $orig"
-        if (-not $restored -and $origSec) {
-            try { Set-GpuVMAgentSettings -ApprovalTimeoutSec $origSec | Out-Null; Write-Host "     time to answer put back to $origSec s through Set-GpuVMAgentSettings" } catch { Write-Host "     couldn't put the time to answer back: $($_.Exception.Message)" }
+        if ($restored -and $origSec) {
+            $back = Wait-For { try { [int](Get-GpuVMAgentSettings).approvalTimeoutSec -eq $origSec } catch { $false } } 20
+            Check 'the service has the time to answer it had before' ([bool]$back) "service: $(try { (Get-GpuVMAgentSettings).approvalTimeoutSec } catch { '?' }) s, was $origSec s"
         }
     }
 }
