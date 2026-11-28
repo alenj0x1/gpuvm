@@ -96,8 +96,12 @@ pub fn host_id(address: &str) -> Result<String, String> {
 fn server_unique_id(info: &str) -> Option<String> {
     let start = info.find("<uniqueid>")? + "<uniqueid>".len();
     let id = &info[start..start + info[start..].find("</uniqueid>")?];
-    let shape = (1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
-    shape.then(|| id.to_string())
+    host_id_shape(id).then(|| id.to_string())
+}
+
+/// What a Sunshine host id looks like (hex and dashes); nothing else reaches the viewer's command line.
+pub fn host_id_shape(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 impl Api {

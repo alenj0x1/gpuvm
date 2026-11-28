@@ -201,6 +201,33 @@ fn ini_has_paired_host(ini: &str, host_id: &str) -> bool {
     index_of_host.is_some_and(|i| pinned.contains(&i))
 }
 
+/// A deleted machine's host and pinned certificate leave the viewer's saved hosts. Best effort: a failure is logged.
+pub fn forget_viewer_host(saved: &Value, name: &str) {
+    let id = saved["streaming"]["hostId"].as_str().unwrap_or_default();
+    if !sunshine::host_id_shape(id) {
+        return;
+    }
+    let Some(viewer) = viewer_path() else { return };
+    let args = ["forget".to_string(), "--gpuvm-host-id".into(), id.to_string(), "--gpuvm-quiet".into()];
+    let forgot = (|| {
+        let process = crate::win::spawn_unelevated(&viewer, &args)?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(code) = crate::win::exit_code(&process) {
+                return if code == 0 { Ok(()) } else { Err(format!("exit code {}", code as i32)) };
+            }
+            if Instant::now() > deadline {
+                unsafe { windows_sys::Win32::System::Threading::TerminateProcess(process.0, 1) };
+                return Err("it didn't finish in 20 s".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    })();
+    if let Err(e) = forgot {
+        crate::server::log(&format!("viewer: couldn't forget the host of the deleted machine {name} ({e})"));
+    }
+}
+
 fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(), String> {
     let pin = random_pin();
     ctx.progress(&format!("Pairing with Sunshine at {}", api.address));
@@ -751,16 +778,18 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
         host_id = machine_host_id(&address)?;
         let client_name = client_name();
-        if r.pair || !client_paired(&api, &client_name)? || !viewer_paired(&host_id) {
+        let paired_now = r.pair || !client_paired(&api, &client_name)? || !viewer_paired(&host_id);
+        if paired_now {
             pair(&api, &viewer, &client_name, &ep.host_address, &host_id, ctx)?;
+        }
+        let first_record = !js::truthy(&saved["streaming"]["pairedClient"]);
+        if paired_now || first_record || saved["streaming"]["hostId"].as_str() != Some(host_id.as_str()) {
             save_with(&root, name, |s| {
-                s["streaming"]["pairedClient"] = json!(client_name);
-                s["streaming"]["pairedAt"] = json!(now());
-            })?;
-        } else if !js::truthy(&saved["streaming"]["pairedClient"]) {
-            save_with(&root, name, |s| {
-                s["streaming"]["pairedClient"] = json!(client_name);
-                s["streaming"]["pairedAt"] = json!(now());
+                if paired_now || first_record {
+                    s["streaming"]["pairedClient"] = json!(client_name);
+                    s["streaming"]["pairedAt"] = json!(now());
+                }
+                s["streaming"]["hostId"] = json!(host_id);
             })?;
         }
 

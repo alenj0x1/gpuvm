@@ -80,13 +80,17 @@ fn remove_machine_with(root: &Path, name: &str, delete_disk: bool, ctx: &mut Ctx
     let dir = root.join(name);
     let Ok(mut m) = machine::load(root, name) else {
         if delete_disk && paths::valid_name(name) && dir.join("disk.vhdx").exists() {
+            let saved = state::load(root, name).unwrap_or(Value::Null);
             std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            super::connect::forget_viewer_host(&saved, name);
         }
         return Ok(());
     };
     off(&mut m);
     if delete_disk {
+        let saved = state::load(root, name).unwrap_or(Value::Null);
         machine::delete(&m)?;
+        super::connect::forget_viewer_host(&saved, name);
     } else {
         // The record goes whatever the agent's registration does: that one is swept later.
         std::fs::remove_file(dir.join("hcs-machine.json")).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -249,7 +253,11 @@ impl Disposables for Live {
         for vhdx in disks_under(dir) {
             disk::detach(&vhdx);
         }
-        std::fs::remove_dir_all(dir).map_err(|e| format!("Couldn't delete {}: {e}", dir.display()))
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let saved = state::load(&self.0, &name).unwrap_or(Value::Null);
+        std::fs::remove_dir_all(dir).map_err(|e| format!("Couldn't delete {}: {e}", dir.display()))?;
+        super::connect::forget_viewer_host(&saved, &name);
+        Ok(())
     }
 }
 
