@@ -154,7 +154,7 @@ mod tests {
                 let start = src[..i].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |p| p + 1);
                 let end = i + 6 + src[i + 6..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(0);
                 let name = &src[start..end];
-                if src[..start].ends_with('"') && src[end..].starts_with('"') && crate::commands::find(name).is_none() && !crate::agent::is_command(name) {
+                if start < i && src[..start].ends_with('"') && src[end..].starts_with('"') && crate::commands::find(name).is_none() && !crate::agent::is_command(name) {
                     missing.push(name.to_string());
                 }
             }
