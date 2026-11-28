@@ -15,8 +15,7 @@ pub struct FileSet {
 }
 
 fn windows_dir() -> Option<String> {
-    let windir = std::env::var("windir").ok()?;
-    Some(format!("{}\\", paths::full(&windir).trim_end_matches('\\')))
+    Some(format!("{}\\", paths::full(&paths::windows_dir().to_string_lossy()).trim_end_matches('\\')))
 }
 
 // Read-GpuDriverFileSetCache: what is copied from this PC into the machine, only while it is still under the driver's folders.

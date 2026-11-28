@@ -224,10 +224,9 @@ fn importable(source: &str) -> Result<(), String> {
     if source.encode_utf16().count() <= 3 {
         return Err("A whole drive can't be imported; choose a folder.".into());
     }
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let inside = [paths::default_root().ok().map(|p| p.display().to_string()), Some(paths::data_root().display().to_string()), env("SystemRoot")];
-    let profiles = env("USERPROFILE").and_then(|p| PathBuf::from(p).parent().map(|d| d.display().to_string()));
-    let not_above = inside.iter().cloned().chain([env("ProgramFiles"), env("ProgramFiles(x86)"), env("ProgramData"), profiles]);
+    let shown = |p: PathBuf| Some(p.display().to_string());
+    let inside = [paths::default_root().ok().map(|p| p.display().to_string()), shown(paths::data_root()), shown(paths::windows_dir())];
+    let not_above = inside.iter().cloned().chain([shown(paths::program_files()), shown(paths::program_files_x86()), shown(paths::program_data()), shown(paths::profiles_dir())]);
     for (i, p) in not_above.enumerate() {
         let Some(p) = p else { continue };
         let p = full_path(&p).trim_end_matches('\\').to_string();
@@ -255,7 +254,7 @@ fn sendable(path: &str) -> Result<(String, std::fs::Metadata), String> {
         importable(&full)?;
         return Ok((full, meta));
     }
-    let protected = [paths::default_root().ok().map(|p| p.display().to_string()), Some(paths::data_root().display().to_string()), std::env::var("SystemRoot").ok()];
+    let protected = [paths::default_root().ok().map(|p| p.display().to_string()), Some(paths::data_root().display().to_string()), Some(paths::windows_dir().display().to_string())];
     for p in protected.into_iter().flatten().filter(|p| !p.is_empty()) {
         let p = full_path(&p).trim_end_matches('\\').to_string();
         if starts(&format!(r"{full}\"), &format!(r"{p}\")) {

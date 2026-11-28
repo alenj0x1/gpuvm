@@ -8,6 +8,20 @@ use serde_json::{json, Map, Value};
 use crate::core::{self, json as js, paths, profile, sys, time};
 use crate::worker::{only, Args, Ctx};
 
+// One of the user's own folders (Downloads, Desktop), wherever they moved it.
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    let mut raw = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
+    let out = (hr == 0 && !raw.is_null()).then(|| {
+        let len = (0..).take_while(|&i| unsafe { *raw.add(i) } != 0).count();
+        PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) }))
+    });
+    unsafe { CoTaskMemFree(raw.cast()) };
+    out
+}
+
 pub fn platform(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &[])?;
     let vmp = sys::virtual_machine_platform();
@@ -153,8 +167,8 @@ pub fn isos(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
             "usedBy": entry["usedBy"].as_array().cloned().unwrap_or_default(),
         }));
     }
-    let home = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default());
-    for dir in [home.join("Downloads"), home.join("Desktop")] {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Downloads};
+    for dir in [known_folder(&FOLDERID_Downloads), known_folder(&FOLDERID_Desktop)].into_iter().flatten() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         let mut found: Vec<PathBuf> = entries
             .flatten()

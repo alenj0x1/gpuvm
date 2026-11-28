@@ -173,7 +173,7 @@ pub fn test(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
 }
 
 fn system32(exe: &str) -> std::path::PathBuf {
-    Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32").join(exe)
+    crate::core::paths::system_exe(exe)
 }
 
 fn run_dism() -> Result<i32, String> {

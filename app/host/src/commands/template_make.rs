@@ -395,7 +395,7 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
         super::lifecycle::remove_machine(root, &copy, true, ctx)?;
         created = false;
         // The template folder's permissions (Administrators and SYSTEM), not the copy's (it carried the machine's own access).
-        if !std::process::Command::new("icacls.exe").arg(&building).args(["/reset", "/Q"]).output().is_ok_and(|o| o.status.success()) {
+        if !std::process::Command::new(crate::core::paths::system_exe("icacls.exe")).arg(&building).args(["/reset", "/Q"]).output().is_ok_and(|o| o.status.success()) {
             return Err(format!("Couldn't set the permissions of {}.", building.display()));
         }
         std::fs::rename(&building, &layer).map_err(|e| format!("{}: {e}", layer.display()))?;

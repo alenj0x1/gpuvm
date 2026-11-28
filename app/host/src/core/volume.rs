@@ -160,8 +160,7 @@ pub fn format(volume: &str, fs: &str, label: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::windows::process::CommandExt;
     let mount = FolderMount::new(volume)?;
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let mut child = std::process::Command::new(Path::new(&system).join(r"System32\format.com"))
+    let mut child = std::process::Command::new(super::paths::system_exe("format.com"))
         .arg(&mount.path)
         .arg(format!("/FS:{fs}"))
         .arg("/Q")
@@ -185,7 +184,7 @@ pub fn format(volume: &str, fs: &str, label: &str) -> Result<(), String> {
 
 // Get-GpuVMMountRoot: ProgramData\GpuVM\mount, only administrators can reach it.
 pub fn mount_root() -> Result<PathBuf, String> {
-    let base = PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("GpuVM");
+    let base = super::paths::program_data_gpuvm();
     super::acl::init_root(&base)?;
     let mount = base.join("mount");
     if !mount.exists() {

@@ -196,11 +196,9 @@ fn export_path(full: &str, root: &Path) -> Result<String, String> {
     if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
         return Err("Choose a folder on a drive of this PC.".into());
     }
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let protected: Vec<String> = [env("SystemRoot"), env("ProgramFiles"), env("ProgramFiles(x86)"), env("ProgramData"), Some(root.to_string_lossy().into_owned())]
+    let protected: Vec<String> = [paths::windows_dir(), paths::program_files(), paths::program_files_x86(), paths::program_data(), root.to_path_buf()]
         .into_iter()
-        .flatten()
-        .map(|d| full_path(&d).trim_end_matches('\\').to_string())
+        .map(|d| full_path(&d.to_string_lossy()).trim_end_matches('\\').to_string())
         .collect();
     for dir in protected {
         if full.to_lowercase().starts_with(&format!("{}\\", dir.to_lowercase())) {

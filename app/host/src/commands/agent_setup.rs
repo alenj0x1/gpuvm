@@ -39,7 +39,7 @@ fn now() -> String {
 }
 
 fn agent_root() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("GpuVM").join("agents")
+    crate::core::paths::program_data_gpuvm().join("agents")
 }
 
 struct Package {

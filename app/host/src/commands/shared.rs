@@ -109,11 +109,10 @@ fn importable(source: &str, root: &Path) -> Result<(), String> {
     if whole_drive(source) {
         return Err("A whole drive can't be imported; choose a folder.".into());
     }
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let inside: Vec<String> = [Some(root.to_string_lossy().into_owned()), Some(paths::data_root().to_string_lossy().into_owned()), env("SystemRoot")].into_iter().flatten().collect();
-    let user_parent = env("USERPROFILE").and_then(|u| Path::new(&u).parent().map(|p| p.to_string_lossy().into_owned()));
+    let shown = |p: PathBuf| p.to_string_lossy().into_owned();
+    let inside: Vec<String> = vec![root.to_string_lossy().into_owned(), shown(paths::data_root()), shown(paths::windows_dir())];
     let mut not_above = inside.clone();
-    not_above.extend([env("ProgramFiles"), env("ProgramFiles(x86)"), env("ProgramData"), user_parent].into_iter().flatten());
+    not_above.extend([shown(paths::program_files()), shown(paths::program_files_x86()), shown(paths::program_data()), shown(paths::profiles_dir())]);
     let lower = |s: &str| format!("{}\\", s.to_lowercase());
     for protected in not_above {
         let p = full(&protected).trim_end_matches('\\').to_string();
@@ -189,9 +188,8 @@ fn copy_into(name: &str, source: &Path, folder: &str, total: u64, disk_path: &Pa
     }
     ctx.progress(&format!("Copying to {folder}"));
     let log = std::env::temp_dir().join(format!("gpuvm-import-{}.log", crate::win::random_hex()));
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     use std::os::windows::process::CommandExt;
-    let mut robocopy = std::process::Command::new(Path::new(&system).join(r"System32\robocopy.exe"))
+    let mut robocopy = std::process::Command::new(paths::system_exe("robocopy.exe"))
         .raw_arg(format!("\"{}\" \"{}\" /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /NP /NFL /NDL \"/LOG:{}\"", source.display(), target.display(), log.display()))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

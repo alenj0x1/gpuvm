@@ -72,7 +72,7 @@ pub fn agents_dir() -> PathBuf {
     if let Some(dir) = tests::TEST_AGENTS.get() {
         return dir.clone();
     }
-    PathBuf::from(std::env::var("ProgramData").unwrap_or(r"C:\ProgramData".into())).join("GpuVM").join("agents")
+    crate::core::paths::program_data_gpuvm().join("agents")
 }
 
 #[derive(Clone)]

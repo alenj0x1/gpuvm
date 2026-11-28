@@ -55,8 +55,7 @@ catch { "error:$($_.Exception.Message)" }
 
 // Windows PowerShell (part of Windows) runs a fixed script; its last line is the answer.
 fn windows_powershell(script: &str) -> Result<String, String> {
-    let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let exe = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let exe = paths::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     use std::os::windows::process::CommandExt;
     let out = Command::new(exe)

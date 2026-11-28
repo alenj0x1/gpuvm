@@ -17,7 +17,7 @@ pub const WAIT: Duration = Duration::from_secs(300);
 pub const UP: Duration = Duration::from_secs(90);
 
 pub fn log(message: &str) {
-    let dir = std::path::PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("GpuVM");
+    let dir = super::paths::program_data_gpuvm();
     if !dir.exists() {
         return;
     }

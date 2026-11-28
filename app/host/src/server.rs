@@ -41,7 +41,7 @@ pub fn log(line: &str) {
     if cfg!(test) {
         return;
     }
-    let dir = PathBuf::from(std::env::var("ProgramData").unwrap_or(r"C:\ProgramData".into())).join("GpuVM");
+    let dir = crate::core::paths::program_data_gpuvm();
     if !dir.is_dir() {
         return;
     }

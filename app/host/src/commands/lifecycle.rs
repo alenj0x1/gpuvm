@@ -15,7 +15,7 @@ fn name_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str, String> {
 }
 
 fn agent_root() -> PathBuf {
-    PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join("GpuVM").join("agents")
+    paths::program_data_gpuvm().join("agents")
 }
 
 fn info(vm: &Vm) -> Option<Value> {

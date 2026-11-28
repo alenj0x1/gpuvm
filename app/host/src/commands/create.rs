@@ -200,7 +200,7 @@ fn streaming_payload_from(config: &Value, manifest: &Value, bundle: &Path, compo
 
 fn icacls(args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("icacls.exe").args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+    std::process::Command::new(paths::system_exe("icacls.exe")).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
@@ -268,14 +268,14 @@ fn build_base(path: &Path, image_file: &str, index: u32, ctx: &mut Ctx) -> Resul
         volume::format(&os_vol, "NTFS", "Windows")?;
         let efi = FolderMount::new(&efi_vol)?;
         let os = FolderMount::new(&os_vol)?;
-        let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let dism_exe = format!(r"{system}\System32\Dism.exe");
+        let system = paths::windows_dir().display().to_string();
+        let dism_exe = paths::system_exe("Dism.exe").display().to_string();
         let code = lowprio::run(&dism_exe, &["/Apply-Image", &format!("/ImageFile:{image_file}"), &format!("/Index:{index}"), &format!("/ApplyDir:{}", os.path.display())])?;
         if code != 0 {
             return Err(format!("DISM failed to apply the image (code {}; details in {system}\\Logs\\DISM\\dism.log).", code as i32));
         }
         use std::os::windows::process::CommandExt;
-        let status = std::process::Command::new(format!(r"{system}\System32\bcdboot.exe"))
+        let status = std::process::Command::new(paths::system_exe("bcdboot.exe"))
             .arg(os.path.join("Windows"))
             .arg("/s")
             .arg(&efi.path)
