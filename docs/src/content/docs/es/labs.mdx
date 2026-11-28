@@ -11,45 +11,23 @@ Cada mejora se prueba antes de adoptarla: una hipótesis, una configuración bas
 
 <Steps>
 
-1. **Abre un laboratorio** con un título y una hipótesis. Si quieres, indica el perfil y el override de la base y de la candidata.
+1. **Abre un laboratorio**: una carpeta `labs/NNN-nombre/` cuyo `notes.md` indica la hipótesis, la base y la candidata (un perfil y, si hace falta, un override).
 
-   ```powershell
-   ./gpuvm.ps1 lab-new -Title 'Más hilos' -Hypothesis '10 hilos suben los FPS sin afectar al host' `
-     -BaselineProfile max-performance -CandidateProfile max-performance `
-     -CandidateOverride @{ vm = @{ cpu = @{ count = 10 } } }
-   ```
+2. **Mide la base** varias veces. Antes de cada medición puedes ejecutar `guest/collect-info.ps1` dentro de la VM: guarda el estado de la GPU, del CPU y del plan de energía, además de un `dxdiag`.
 
-2. **Mide la base** varias veces. Antes de cada medición puedes ejecutar `guest/collect-info.ps1` dentro de la VM: guarda el estado de la GPU, del CPU y del plan de energía, y un `dxdiag`.
+3. **Aplica la candidata y vuelve a medir** la misma cantidad de veces. Los scripts que miden viven en la carpeta del laboratorio y escriben sus resultados en su carpeta `out/`, que no se versiona.
 
-   ```powershell
-   ./gpuvm.ps1 lab-add -Lab 002 -Variant baseline -Metric 'Time Spy GPU' -Value 10210 -Unit pts
-   ```
+4. **Compara** los promedios por métrica y la diferencia en %.
 
-3. **Aplica la candidata y vuelve a medir** con `-Variant candidate`. Usa `-LowerIsBetter` para métricas como la latencia, y `-Notes` para observaciones.
-
-   ```powershell
-   ./gpuvm.ps1 lab-add -Lab 002 -Variant candidate -Metric 'Time Spy GPU' -Value 10480 -Unit pts
-   ```
-
-4. **Compara**: promedios por métrica y la diferencia en %.
-
-   ```powershell
-   ./gpuvm.ps1 lab -Lab 002
-   ```
-
-5. **Ciérralo** como `adopted`, `rejected` o `inconclusive` con una conclusión. Si se adopta, lleva la configuración candidata al perfil que corresponda en `profiles/`.
-
-   ```powershell
-   ./gpuvm.ps1 lab-close -Lab 002 -Status adopted -Conclusion '+2,6 % en GPU; se pasa a max-performance'
-   ```
+5. **Ciérralo** como adoptado, rechazado o no concluyente, con una conclusión en `notes.md`. Cuando un laboratorio se adopta, lleva la configuración candidata al perfil que corresponda en `profiles/`.
 
 </Steps>
 
-`-Lab` acepta el número del laboratorio (el inicio del nombre de su carpeta). `./gpuvm.ps1 lab` sin `-Lab` lista todos los laboratorios con su estado y su cantidad de resultados.
+Los laboratorios 001 a 012 conservan además el `lab.json` (hipótesis, variantes, resultados y conclusión) que escribían los comandos de laboratorio de versiones anteriores. Los scripts de laboratorios antiguos que cargan el módulo de PowerShell de esas versiones quedan como registro de cómo se hizo cada medición.
 
 ## Dónde se guardan
 
-Cada laboratorio es una carpeta `labs/NNN-nombre/` con `lab.json` (hipótesis, variantes, resultados y conclusión) y `notes.md` (procedimiento y observaciones). Desde el repositorio están en `labs/`; con la app instalada van a `%ProgramData%\GpuVM\labs`. La variable de entorno `GPUVM_LABS_ROOT` los lleva a otra carpeta.
+Cada laboratorio es una carpeta `labs/NNN-nombre/` del repositorio, con `notes.md` (procedimiento, observaciones y conclusión) y sus scripts.
 
 ## Laboratorios actuales
 
@@ -95,7 +73,7 @@ Los laboratorios 004 a 012 usan `max-performance` en las dos variantes.
 - **010 (adoptado):** con las reglas, desde la VM no se alcanzó ningún puerto TCP del equipo (antes 4) ni ninguna prueba al router (antes 3), ni por IPv4 ni por IPv6; internet, DNS, DHCP y Sunshine siguieron funcionando y el tiempo de conexión no cambió (0,35 ms). Activado por defecto (**Máquina → Red**).
 - **011 (rechazado):** las dos salidas de VB-CABLE le llegan a Sunshine como silencio digital dentro de la VM mientras el medidor de Windows muestra sonido; Moonlight no recibió nada. El sonido que parecía funcionar venía de Steam Streaming Speakers (0,265 en Moonlight).
 - **012 (adoptado):** el altavoz de GpuVM, **Altavoces (GpuVM Audio)**, se capturó al mismo nivel que el medidor de Windows (0,356) y llegó a Moonlight a 0,351, más que el 0,265 de Steam, sin errores de transferencia. Los drivers de usbip-win2 están firmados por Microsoft y no agrega certificados. Consulta [Audio](/docs/es/streaming/#audio).
-- **018 (adoptado):** el pipe tarda menos de 1 ms en conectar y las consultas tardan lo mismo; las comprobaciones del cliente y del servidor se sostuvieron. El puente corre con el token elevado del usuario, no como SYSTEM (como SYSTEM no se pueden descifrar las contraseñas guardadas del invitado), GpuVM trae su propio PowerShell 7, las rutas se comprueban como el usuario sin elevar y los borrados piden UAC. Consulta [Arquitectura](/docs/es/architecture/#puente-entre-la-app-y-powershell).
+- **018 (adoptado):** el pipe tarda menos de 1 ms en conectar y las consultas tardan lo mismo; las comprobaciones del cliente y del servidor se sostuvieron. El puente corre con el token elevado del usuario, no como SYSTEM (como SYSTEM no se pueden descifrar las contraseñas guardadas del invitado), GpuVM trae su propio PowerShell 7, las rutas se comprueban como el usuario sin elevar y los borrados piden UAC. Consulta [Arquitectura](/docs/es/architecture/#entre-la-app-y-el-servicio).
 - **019 (adoptado):** una apertura con la VM encendida gastaba unos 22 de sus ~25 s en repetir trabajo en el invitado con llamadas separadas de PowerShell Direct, y el trabajo terminaba 3 a 17 s antes del primer cuadro. Con una sola sesión, el trabajo una vez por arranque, Windows listo según el latido y la espera del primer cuadro: encendida, 7 a 10 s con el primer cuadro incluido; apagada, unos 55 s (antes 77 a 90 s). Sigue abierto: el arranque del propio Sunshine.
 - **020 (adoptado con el 022):** unos 16,6 ms de mediana desde la entrada en el equipo hasta la imagen de Moonlight a 120 FPS o más (5,6 ms en local, así que el stream agrega unos 11 ms); 60 FPS suma un cuadro del equipo; el códec y el modo de ventana no cambian la mediana. Llevó a los tipos de uso por máquina y a los ajustes de sincronización vertical, ritmo de cuadros y mouse.
 - **021 (adoptado en parte):** el ritmo de cuadros solo ayuda a 60 FPS, el uso **Películas y video**; a 120 FPS o más agrega tirones. 165 FPS fue lo más fluido.

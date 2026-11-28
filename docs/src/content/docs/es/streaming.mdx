@@ -94,7 +94,7 @@ El visor corre aislado, sin permisos de administrador, porque lee lo que envía 
 
 El emparejamiento es automático: el visor genera el PIN y GpuVM se lo entrega a Sunshine por su API. El visor se empareja con el nombre de este equipo seguido de `GpuVM`.
 
-- Para volver a emparejar: **Volver a emparejar el visor** en el menú **⋯** de la máquina, o `Connect-GpuVM -Name <vm> -Pair`.
+- Para volver a emparejar: **Volver a emparejar el visor** en el menú **⋯** de la máquina, o `gpuvm call Connect-GpuVM -Name <vm> -Pair`.
 - La resolución, los FPS, la sincronización vertical, el ritmo de cuadros, el mouse, el códec y la tasa de bits se eligen en la sección **Imagen y control** de la máquina (o con `Set-GpuVMStreamingClient`).
 
 Codecs: `auto`, `H.264`, `HEVC`, `AV1`. Por defecto el visor abre la app `Desktop` de Sunshine.
@@ -143,8 +143,4 @@ El visor corre como el usuario que inició sesión, sin permisos de administrado
 
 ## Actualizar componentes
 
-```powershell
-./gpuvm.ps1 components-update -WhatIf   # ver si hay versiones nuevas
-```
-
-Busca la última versión publicada en GitHub de cada componente y actualiza versión, URL y SHA-256 en `streaming/components.json`. usbip-win2 se mantiene en 0.9.8.0 y ViGEmBus en su última versión, 1.22.0 (`hold` en el archivo). Una versión nueva no está probada: valídala en un [laboratorio](/docs/es/labs/) antes de crear VMs con ella. La app no puede ejecutar este comando.
+La versión, la URL y el SHA-256 de cada componente están fijados en `streaming/components.json`, que viene con GpuVM; una versión nueva llega con una versión nueva de GpuVM, después de validarla en un [laboratorio](/docs/es/labs/). usbip-win2 se mantiene en 0.9.8.0 y ViGEmBus en su última versión, 1.22.0 (`hold` en el archivo).

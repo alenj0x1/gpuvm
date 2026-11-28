@@ -94,7 +94,7 @@ The viewer runs isolated, without administrator rights, because it reads what a 
 
 Pairing is automatic: the viewer generates the PIN and GpuVM hands it to Sunshine through its API. The viewer pairs as this PC's name followed by `GpuVM`.
 
-- To pair again: **Pair the viewer again** in the machine's **⋯** menu, or `Connect-GpuVM -Name <vm> -Pair`.
+- To pair again: **Pair the viewer again** in the machine's **⋯** menu, or `gpuvm call Connect-GpuVM -Name <vm> -Pair`.
 - The resolution, frame rate, V-Sync, frame pacing, mouse, codec and bitrate are set in the machine's **Picture and control** section (or with `Set-GpuVMStreamingClient`).
 
 Codecs: `auto`, `H.264`, `HEVC`, `AV1`. The viewer opens the `Desktop` app of Sunshine by default.
@@ -143,8 +143,4 @@ The viewer runs as the signed-in user without administrator rights, even though 
 
 ## Updating components
 
-```powershell
-./gpuvm.ps1 components-update -WhatIf   # see whether newer versions exist
-```
-
-It looks up the latest GitHub release of each component and updates version, URL and SHA-256 in `streaming/components.json`. usbip-win2 stays on 0.9.8.0 and ViGEmBus on its last release, 1.22.0 (`hold` in the file). A new version isn't tested: validate it in a [lab](/docs/labs/) before creating VMs with it. The app can't run this command.
+Each component's version, URL and SHA-256 are pinned in `streaming/components.json`, which ships with GpuVM; a new version comes with a new GpuVM, after it is validated in a [lab](/docs/labs/). usbip-win2 stays on 0.9.8.0 and ViGEmBus on its last release, 1.22.0 (`hold` in the file).

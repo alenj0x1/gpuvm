@@ -46,7 +46,7 @@ Como `guest.optimizations` es una lista, reemplaza la del padre en lugar de suma
 
 | Campo | Valor en `base` | Significado |
 |---|---|---|
-| `backend` | `hcs` | Cómo corre la VM y recibe la GPU: `hcs` (Host Compute Service). Un perfil de una versión anterior que nombra otro backend recibe `hcs`. Consulta [Arquitectura](/docs/es/architecture/#backends). |
+| `backend` | `hcs` | Cómo corre la VM y recibe la GPU: `hcs` (Host Compute Service). Un perfil de una versión anterior que nombra otro backend recibe `hcs`. Consulta [Arquitectura](/docs/es/architecture/#máquinas). |
 | `vm.root` | `C:\GpuVM` | Carpeta de las VMs. |
 | `vm.cpu.count` | 6 | Hilos. Al menos 2, y al menos uno libre para el host. |
 | `vm.memoryGB` | 8 | Memoria fija. Al menos 4, dejando al menos 4 GB al host. |
@@ -77,14 +77,14 @@ Cada optimización es una entrada en `guest/optimizations.ps1` con una descripci
 
 ## Ajustes puntuales (override)
 
-`New-GpuVM`, `Set-GpuVM`, `Test-GpuVMHost` y `Get-GpuVMProfile` aceptan `-Override` para ajustes puntuales sin crear un perfil:
+`new`, `set`, `check` y `profiles` ([CLI](/docs/es/cli/)) aceptan `-Override`, en JSON, para ajustes puntuales sin crear un perfil:
 
 ```powershell
-Set-GpuVM -Name win11 -Override @{ vm = @{ cpu = @{ count = 10 }; memoryGB = 11 } }
-Get-GpuVMProfile -Name max-performance -Override @{ vm = @{ memoryGB = 12 } }   # ver el resultado ya resuelto
+gpuvm set -Name win11 -Override '{"vm":{"cpu":{"count":10},"memoryGB":11}}'
+gpuvm profiles -Name max-performance -Override '{"vm":{"memoryGB":12}}'   # ver el resultado ya resuelto
 ```
 
-Cambiar de perfil o de ajustes requiere la VM apagada (`Set-GpuVM`). Sin `-Profile` parte de la configuración actual de la VM y solo cambia lo del override; con `-Profile` cambia de perfil pero conserva el disco, la carpeta y las preferencias de imagen. Las opciones de la página de la máquina usan el mismo mecanismo.
+Cambiar de perfil o de ajustes requiere la VM apagada (`set`). Sin `-Profile` parte de la configuración actual de la VM y solo cambia lo del override; con `-Profile` cambia de perfil pero conserva el disco, la carpeta y las preferencias de imagen. Las opciones de la página de la máquina usan el mismo mecanismo.
 
 ## Crear un perfil
 
@@ -99,8 +99,8 @@ Agrega un JSON en `profiles/` que extienda uno existente y elígelo por su nombr
 ```
 
 ```powershell
-./gpuvm.ps1 profiles                   # lista los perfiles
-./gpuvm.ps1 check -Profile mi-perfil   # lo valida contra este equipo
+gpuvm profiles                   # lista los perfiles
+gpuvm check -Profile mi-perfil   # lo valida contra este equipo
 ```
 
 Prueba un cambio en un [laboratorio](/docs/es/labs/) antes de llevarlo a un perfil.

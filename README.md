@@ -31,7 +31,7 @@ English | [Español](README.es.md)
 - **Every machine, a hologram.** Each machine is drawn as a hologram inside a glass cube: motherboard, processor, memory, graphics card and disk, lit by lightning as each piece works, and following what you change before you save. Turn it, zoom it, and decorate it: its own color, an LED sign running around the glass, stickers and toy-brick figures.
 - **Spaces with their own world.** Group machines by what they are for; each space is a world of its own (a studio, a motherboard or a world of blocks by day, evening or night), with Home showing one space at a time. Drag machines between spaces and into the order you like.
 - **Games while you wait.** Four small games play in the space of machines (*Overclock*, *Bit by bit*, *Stack* and *Cache*), with your machines as the ships, solo or as a team.
-- **English and Spanish.** The whole app, the tray and what the module reports follow Windows' language or the one you pick in Settings.
+- **English and Spanish.** The whole app, the tray and what the service reports follow Windows' language or the one you pick in Settings.
 - **Your GPU inside the VM, on any Windows edition.** GPU paravirtualization (GPU-PV) shares the host GPU with the VM, which runs the same driver as the host. No passthrough, no second GPU. Machines run on Windows' Host Compute Service, which only needs Virtual Machine Platform (GpuVM turns it on), so Windows Home works too.
 - **Open it in one click.** "Start and open" starts the VM, waits for Windows, fixes the session and the display, pairs the viewer and opens the stream, drawn and encoded by the GPU (Sunshine + NVENC), with sound. A VM that is already on shows its picture in about 7–10 s.
 - **AI agents use your machines.** GpuVM is an MCP server: Claude Code, connected in one click, or any MCP client works in a disposable Windows machine as a standard user while you watch its cursor, clicks and keys over the picture. A click takes control; administrator rights, network and files are approved in GpuVM, never in the chat, and every session is recorded.
@@ -83,7 +83,7 @@ English | [Español](README.es.md)
 
 ## Install
 
-Download `GpuVM_x.y.z_x64-setup.exe` from [Releases](https://github.com/alenj0x1/gpuvm/releases) and run it. GpuVM installs for every user in Program Files, with its own PowerShell 7 and the **GpuVM** service, which runs the machines. The app opens without administrator rights; deleting a machine or a disk asks for confirmation in a Windows administrator prompt. Data that changes (downloaded components, agent data) lives in `%ProgramData%\GpuVM`.
+Download `GpuVM_x.y.z_x64-setup.exe` from [Releases](https://github.com/alenj0x1/gpuvm/releases) and run it. GpuVM installs for every user in Program Files, with the **GpuVM** service, which runs the machines; it needs no PowerShell. The app opens without administrator rights; deleting a machine or a disk asks for confirmation in a Windows administrator prompt. Data that changes (downloaded components, agent data) lives in `%ProgramData%\GpuVM`.
 
 ## Quick start
 
@@ -102,8 +102,7 @@ Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/
 
 | Piece | Role |
 |---|---|
-| `app/` | Desktop app (Tauri 2 + React), unelevated. `app/host` is the GpuVM service (`gpuvm-host.exe`): it runs `src/bridge.ps1` for the app behind a named pipe, and runs the machines on the Host Compute Service (`app/host/src/hcs`). |
-| `src/GpuVM/` | PowerShell 7 module: creation, profiles, driver sync, streaming, agent machines. Backends are swappable (`Backends/`): `hcs` runs machines on the Host Compute Service. |
+| `app/` | Desktop app (Tauri 2 + React), unelevated, and the `gpuvm` console. `app/host` is the GpuVM service (`gpuvm-host.exe`): behind a named pipe, its worker runs every command of the app and the console (`app/host/src/commands`: creation, profiles, driver sync, streaming, agent machines), and it runs the machines on the Host Compute Service (`app/host/src/hcs`). |
 | `guest/` | Scripts that run inside the VM: first boot, optimizations, streaming, display resolution, administrator prompts, GpuVM's agent. |
 | `profiles/` | JSON profiles with inheritance (`balanced`, `max-performance`). |
 | `streaming/components.json` | Third-party components pinned by version and SHA-256. |
@@ -118,7 +117,8 @@ npm --prefix app run dev          # UI with sample data in the browser (?mock=em
 npm --prefix app run i18n         # every Spanish text has its English (app/src/i18n/en)
 node tools/screenshots/shoot.mjs  # screenshots for the README, docs and website (needs the dev server on :1430)
 npm --prefix app run tauri build  # installer in app/src-tauri/target/release/bundle/nsis/
-Invoke-Pester ./tests             # module tests, no administrator needed
+cargo test --manifest-path app/host/Cargo.toml       # the service's tests
+cargo test --manifest-path app/src-tauri/Cargo.toml  # the app's tests
 pwsh -File tests/e2e/run.ps1     # end-to-end suite of the installed app (required to release)
 npm --prefix docs run dev         # documentation site
 node scripts/site/changelog.mjs   # website (site/): what's new, from the changelogs
@@ -128,11 +128,9 @@ python scripts/release.py 1.0.0   # release: changelog, versions, commit and tag
 
 Changes go under **Unreleased** in `CHANGELOG.md` and **Sin publicar** in `CHANGELOG.es.md` until they are released.
 
-The CLI covers the same features: `./gpuvm.ps1 check`, `new`, `list`, `sync-driver`, `set`, `remove`, `lab-*` (see the docs).
+The console covers the same features: `gpuvm check`, `new`, `list`, `sync-driver`, `set`, `remove`, `start`, `call` and more, from `C:\Program Files\GpuVM` (see the docs).
 
 ## Third-party components
-
-The installer carries [PowerShell 7](https://github.com/PowerShell/PowerShell) (MIT), pinned by version and SHA-256, to run the module.
 
 GpuVM downloads and installs these inside the VM, verified by SHA-256:
 

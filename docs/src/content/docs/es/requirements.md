@@ -3,7 +3,7 @@ title: Requisitos
 description: Lo que necesita tu PC para usar GpuVM.
 ---
 
-GpuVM revisa esto por ti antes de crear una VM: `./gpuvm.ps1 check -Profile <perfil>` muestra cada punto como Ok, Warn o Fail, y `New-GpuVM` hace las mismas revisiones antes de empezar.
+GpuVM revisa esto por ti antes de crear una VM: `gpuvm check -Profile <perfil>` ([CLI](/docs/es/cli/)) muestra cada punto como Ok, Warn o Fail, y `New-GpuVM` hace las mismas revisiones antes de empezar.
 
 ## Host
 
@@ -12,7 +12,6 @@ GpuVM revisa esto por ti antes de crear una VM: `./gpuvm.ps1 check -Profile <per
 - **Plataforma de máquina virtual.** GpuVM ejecuta sus máquinas con el Host Compute Service de Windows, que solo necesita la característica opcional **Plataforma de máquina virtual** (la misma que usa WSL 2), en todas las ediciones; si está desactivada, la app la activa por ti y pide reiniciar. Consulta [Instalación](/docs/es/install/#plataforma-de-máquina-virtual).
 - **Una GPU con driver WDDM 2.5 o posterior** que Windows pueda compartir con máquinas virtuales (GPU-PV), con su driver actual. Los perfiles incluidos eligen la GPU cuyo nombre contiene `NVIDIA` (`gpu.match` en el [perfil](/docs/es/profiles/)), y Sunshine codifica con NVENC.
 - **Una cuenta de administrador.** Windows solo deja crear y controlar máquinas virtuales a un administrador. La app se abre sin permisos: el servicio **GpuVM** maneja las máquinas con los permisos de administrador de tu cuenta, y borrar una máquina o un disco pide confirmarlo en un aviso de UAC.
-- **PowerShell 7** solo para la CLI ([aka.ms/powershell](https://aka.ms/powershell)), como administrador para crear y modificar VMs. La app trae el suyo.
 
 ## Recursos para la VM
 

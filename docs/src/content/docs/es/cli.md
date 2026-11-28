@@ -1,37 +1,39 @@
 ---
 title: Referencia de la CLI
-description: Los comandos de gpuvm.ps1 y los cmdlets del módulo de PowerShell GpuVM.
+description: Los comandos de la consola gpuvm y todos los comandos que ejecuta el servicio GpuVM.
 ---
 
-`gpuvm.ps1`, en la raíz del repositorio, es un atajo para el módulo `GpuVM`. Ejecútalo desde PowerShell 7 **como administrador** para crear y modificar VMs. (La app no lo necesita: trae su propio PowerShell 7 y el servicio GpuVM ejecuta el módulo por ella.)
+La consola de GpuVM es `gpuvm.exe`, la propia app, instalada en `C:\Program Files\GpuVM`. Habla con el servicio GpuVM por su pipe, igual que la app, así que no necesita PowerShell ni una terminal de administrador: el servicio solo acepta el `gpuvm.exe` instalado.
 
 ```powershell
-./gpuvm.ps1 <comando> [-Parámetro valor ...]
+& "$env:ProgramFiles\GpuVM\gpuvm" <comando> [-Parámetro valor ...]    # PowerShell
+"%ProgramFiles%\GpuVM\gpuvm" <comando> [-Parámetro valor ...]         # cmd
 ```
 
-- Sin comando (o con uno desconocido) muestra la lista de comandos.
-- Si se abre desde Windows PowerShell 5.1, se vuelve a ejecutar en PowerShell 7 con los mismos argumentos.
-- Los parámetros se escriben como en PowerShell: `-Nombre valor`, un switch solo (`-Start`) o `-Nombre:valor` (`-Confirm:$false`). Un número negativo después de un parámetro es un valor, no otro parámetro.
-- Ayuda de cada comando: `Get-Help <Cmdlet> -Detailed`.
+- El instalador deja `gpuvm.com` junto a `gpuvm.exe`: un programa de consola pequeño que la terminal ejecuta antes que el `.exe` del mismo nombre y al que espera, y que ejecuta `gpuvm.exe` en la misma terminal. Escribe `gpuvm` (sin `.exe`) y la terminal espera la respuesta. Los scripts llaman a `gpuvm.com`: PowerShell no espera a `gpuvm.exe` por sí solo.
+- La carpeta no se agrega al `PATH`; escribe la ruta completa o agrégala tú.
+- `gpuvm help` (o ningún comando) muestra la lista de comandos.
+- Los parámetros se escriben como en PowerShell: `-Nombre valor`, un switch solo (`-Start`) o `-Nombre:valor` (`-DeleteDisk:false`). `true` y `false` son switches; un valor que empieza con `{` o `[` es JSON (`-Override`, `-Credential`). Un primer valor suelto es el nombre de la máquina: `gpuvm start win11`.
+- La respuesta sale por la salida estándar en JSON (`check` muestra una tabla Status / Name / Detail; agrega `-Json` para la respuesta tal cual). Las líneas de progreso y las de `WARNING:` salen por la salida de error.
+- Código de salida: `0` funcionó, `1` falló (el motivo está en la salida de error), `2` no se pudieron leer los argumentos.
+- `remove` pide confirmación de administrador (UAC), igual que la app.
 
 ## Comandos
 
-| Comando | Cmdlet | Qué hace |
+| Comando | Comando del servicio | Qué hace |
 |---|---|---|
 | `check` | `Test-GpuVMHost` | Revisa si el equipo está listo para crear una VM con el perfil indicado. |
-| `new` | `New-GpuVM` | Crea una VM Windows 10/11 con la GPU del host, instalada de forma desatendida desde un ISO. |
-| `set` | `Set-GpuVM` | Cambia una VM existente y apagada (perfil u override). |
 | `list` | `Get-GpuVM` | Lista las VMs creadas con GpuVM e indica si su driver de GPU coincide con el del host. |
-| `sync-driver` | `Sync-GpuVMDriver` | Copia al invitado el driver de GPU del host. |
-| `components-update` | `Update-GpuVMComponent` | Busca versiones nuevas de los componentes de streaming. |
+| `new` | `New-GpuVM` | Crea una VM Windows 10/11 con la GPU del host, instalada de forma desatendida desde un ISO, o una copia de una plantilla. |
+| `set` | `Set-GpuVM` | Cambia una VM existente y apagada (perfil u override). |
 | `remove` | `Remove-GpuVM` | Quita la VM. |
 | `rename` | `Rename-GpuVM` | Cambia el nombre de la VM con su carpeta y su disco. |
 | `repair` | `Repair-GpuVMState` | Reconstruye el archivo de estado de una VM creada con GpuVM. |
+| `sync-driver` | `Sync-GpuVMDriver` | Copia al invitado el driver de GPU del host. |
 | `profiles` | `Get-GpuVMProfile` | Lista los perfiles o muestra uno ya resuelto. |
-| `lab-new` | `New-GpuVMLab` | Abre un laboratorio. |
-| `lab-add` | `Add-GpuVMLabResult` | Registra una medición en un laboratorio. |
-| `lab` | `Get-GpuVMLab` | Lista los laboratorios o muestra uno con su comparación. |
-| `lab-close` | `Close-GpuVMLab` | Cierra un laboratorio con su conclusión. |
+| `templates` | `Get-GpuVMTemplate` | Lista las plantillas. |
+| `start` / `shutdown` / `turn-off` / `restart` | `Invoke-GpuVMPower` | Enciende una VM, apaga Windows en ella, la apaga de golpe o la reinicia. |
+| `call` | cualquiera | Ejecuta cualquier [comando del servicio](#comandos-del-servicio) por su nombre, tal como lo envía la app. |
 
 ## Parámetros
 
@@ -40,21 +42,23 @@ description: Los comandos de gpuvm.ps1 y los cmdlets del módulo de PowerShell G
 | Parámetro | Por defecto | |
 |---|---|---|
 | `-Profile` | `balanced` | Perfil contra el que se revisa. |
-| `-Override` | | Hashtable que se mezcla sobre el perfil. |
+| `-Override` | | JSON que se combina sobre el perfil. |
 
-Revisa la versión de Windows, los permisos de administrador, la virtualización, la Plataforma de máquina virtual y el Host Compute Service, las GPU que Windows puede compartir, el perfil contra tu hardware, la memoria libre, la GPU, el espacio en disco, el visor de GpuVM y los componentes de streaming.
+Revisa la versión de Windows, los permisos de administrador, la virtualización, la Plataforma de máquina virtual y el Host Compute Service, las GPUs que Windows puede compartir, el perfil frente a tu hardware, la memoria libre, la GPU, el espacio en disco, el visor de GpuVM y los componentes de streaming.
 
 ### new
 
 | Parámetro | Por defecto | |
 |---|---|---|
 | `-Name` | obligatorio | Letras, números, `_` o `-`, hasta 40 caracteres. |
-| `-IsoPath` | obligatorio | ISO de Windows 10/11. |
+| `-IsoPath` | obligatorio sin `-Template` | ISO de Windows 10/11. |
+| `-Template` | | Una plantilla para copiar en lugar de instalar desde un ISO. |
 | `-Profile` | `balanced` | |
-| `-Override` | | Hashtable que se mezcla sobre el perfil. |
+| `-Override` | | JSON que se combina sobre el perfil. |
 | `-Edition` | `guest.edition` del perfil (`Pro`) | Edición de Windows del ISO. |
-| `-Credential` | se pide | Cuenta local del invitado. |
-| `-Start` | | Enciende la VM al crearla. |
+| `-Credential` | obligatorio con `-IsoPath` | Cuenta local del invitado, en JSON: `{"user":"yo","password":"..."}`. |
+| `-Start` | | Encender la VM al crearla. |
+| `-Disposable` | | Una máquina desechable, que se borra al apagarse. |
 
 ### set
 
@@ -68,71 +72,55 @@ Revisa la versión de Windows, los permisos de administrador, la virtualización
 
 `-Name` (obligatorio), `-ShutdownIfRunning` (apaga la VM, sincroniza y la vuelve a encender). Úsalo después de actualizar el driver de NVIDIA.
 
-### components-update
-
-`-Name` (uno o más componentes: `sunshine`, `vdd`, `nefcon`, `usbip`, `vigembus`; todos por defecto, salvo los retenidos). Admite `-WhatIf`. Consulta [Streaming](/docs/es/streaming/#actualizar-componentes).
-
 ### remove
 
 `-Name` (obligatorio), `-DeleteDisk` (borra también la carpeta y el disco de la VM; no se puede deshacer).
 
 ### rename
 
-`-Name` y `-NewName` (obligatorios). La VM debe estar apagada. Le cambia el nombre a ella, a su carpeta y a su disco, y conserva su configuración, el emparejamiento con el visor y los discos compartidos. El nombre nuevo sigue las mismas reglas que en `new`; si un paso falla, se deshace lo que ya se había renombrado.
+`-Name` y `-NewName` (obligatorios). La VM debe estar apagada. Le cambia el nombre a ella, a su carpeta y a su disco, y conserva su configuración, el emparejamiento del visor y los discos compartidos. El nombre nuevo sigue las mismas reglas que en `new`; si un paso falla, se deshace lo que ya se había renombrado.
 
 ### repair
 
-`-Name` (obligatorio), `-Profile` (por defecto `balanced`), `-Override`. Reconstruye `gpuvm.json` de una VM creada con GpuVM cuyo estado se perdió. La VM debe estar apagada. Si el invitado todavía no arrancó, recupera también la contraseña de Sunshine desde su disco.
+`-Name` (obligatorio), `-Profile` (por defecto `balanced`), `-Override`. Reconstruye `gpuvm.json` de una VM creada con GpuVM cuyo estado se perdió. La VM debe estar apagada. Si el invitado todavía no arrancó, también recupera la contraseña de Sunshine desde su disco.
 
 ### profiles
 
 `-Name`, `-Override`. Sin nombre lista los perfiles; con nombre muestra el perfil con la herencia y el override aplicados.
 
-### lab-new
+### start, shutdown, turn-off, restart
 
-| Parámetro | Por defecto |
-|---|---|
-| `-Title` | obligatorio |
-| `-Hypothesis` | obligatorio |
-| `-VM` | |
-| `-BaselineProfile` | `balanced` |
-| `-BaselineOverride` | |
-| `-CandidateProfile` | |
-| `-CandidateOverride` | |
+`-Name` (obligatorio). `shutdown` le pide a Windows en la VM que se apague; `turn-off` corta la energía de inmediato.
 
-### lab-add
+### call
 
-`-Lab`, `-Variant` (`baseline` o `candidate`), `-Metric`, `-Value` (todos obligatorios), `-Unit`, `-LowerIsBetter`, `-Notes`.
+`call <Comando>` seguido de pares `-Parámetro valor`, o de un solo objeto JSON con los argumentos (para números y valores anidados):
 
-### lab
+```powershell
+gpuvm call Get-GpuVMTemplate
+gpuvm call Set-GpuVMAgentSettings '{"ApprovalTimeoutSec":60}'
+```
 
-`-Lab` (opcional).
-
-### lab-close
-
-`-Lab`, `-Status` (`adopted`, `rejected` o `inconclusive`), `-Conclusion` (todos obligatorios).
+Solo se envían nombres de comandos de GpuVM; el servicio rechaza cualquier comando que no ejecuta.
 
 ## Ejemplos
 
 ```powershell
-./gpuvm.ps1 check -Profile max-performance          # revisa el equipo
-./gpuvm.ps1 new -Name win11 -IsoPath D:\Win11.iso -Profile max-performance -Start
-./gpuvm.ps1 list                                     # VMs y si su driver coincide con el del host
-./gpuvm.ps1 sync-driver -Name win11                  # después de actualizar el driver de NVIDIA (VM apagada)
-./gpuvm.ps1 set -Name win11 -Profile balanced        # cambiar de perfil (VM apagada)
-./gpuvm.ps1 rename -Name win11 -NewName juegos       # cambiar el nombre (VM apagada)
-./gpuvm.ps1 remove -Name win11                       # agrega -DeleteDisk para borrar también el disco
+cd "$env:ProgramFiles\GpuVM"
+.\gpuvm check -Profile max-performance          # revisar el equipo
+.\gpuvm new -Name win11 -IsoPath D:\Win11.iso -Profile max-performance -Credential '{"user":"yo","password":"..."}' -Start
+.\gpuvm list                                     # VMs y si su driver coincide con el del host
+.\gpuvm sync-driver -Name win11                  # después de actualizar el driver de NVIDIA (VM apagada)
+.\gpuvm set -Name win11 -Profile balanced        # cambiar de perfil (VM apagada)
+.\gpuvm rename -Name win11 -NewName juegos       # cambiar el nombre (VM apagada)
+.\gpuvm remove -Name win11                       # agrega -DeleteDisk para borrar también el disco
 ```
 
-## Módulo
+## Comandos del servicio
 
-```powershell
-Import-Module ./src/GpuVM/GpuVM.psd1
-```
+Además de los comandos anteriores, el servicio ejecuta estos, que usa sobre todo la app. Ejecuta cualquiera con `gpuvm call <Comando>`:
 
-Además de los cmdlets anteriores, el módulo exporta estos, que usa sobre todo la app:
-
-| Cmdlet | Qué hace |
+| Comando | Qué hace |
 |---|---|
 | `Get-GpuVMOverview` | Todas las máquinas de GpuVM con su estado y uso en vivo (CPU, memoria, GPU). `options.diskBudget` dice hasta dónde puede crecer su disco, contando el espacio prometido a las demás máquinas de esa unidad. |
 | `Get-GpuVMHostInfo` | Hilos, memoria y nombre de la GPU del host, y en `disk` el espacio que tiene el disco de una máquina nueva en la unidad de GpuVM con todos los discos de las máquinas llenos, dejando 20 GB para Windows. |
@@ -168,9 +156,9 @@ Además de los cmdlets anteriores, el módulo exporta estos, que usa sobre todo 
 | `Export-GpuVM` / `Get-GpuVMImportInfo` / `Import-GpuVM` | Guarda una VM apagada en un solo archivo `.gpuvm`, sin su contraseña de Windows / lee qué contiene un archivo / crea una VM desde él, con su propia identidad de streaming. |
 | `Set-GpuVMDisposable` / `Remove-GpuVMDisposable` | Conserva una máquina desechable como una normal / borra las máquinas desechables apagadas. |
 | `Send-GpuVMFile` / `Get-GpuVMExplorerSelection` | Copia archivos y carpetas de este equipo, o de otra VM encendida, al `Desktop\Received` de una VM / lo seleccionado en el Explorador de archivos de una VM. |
-| `Set-GpuVMUse` / `Install-GpuVMAgent` / `Uninstall-GpuVMAgent` | Convierte una VM en máquina de agentes o la devuelve a una persona / instala o quita el agente de GpuVM dentro de ella. Los demás cmdlets `*-GpuVMAgent*` atienden a la sección [Agentes](/docs/es/agents/) y al servidor MCP. |
+| `Set-GpuVMUse` / `Install-GpuVMAgent` / `Uninstall-GpuVMAgent` | Convierte una VM en máquina de agentes o la devuelve a una persona / instala o quita el agente de GpuVM dentro de ella. Los demás comandos `*-GpuVMAgent*` atienden a la sección [Agentes](/docs/es/agents/) y al servidor MCP. |
 
-Desde la app, `Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-GpuVMSharedDisk` y `Remove-GpuVMTemplate` además piden confirmación en UAC ([Arquitectura](/docs/es/architecture/#puente-entre-la-app-y-powershell)).
+`Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-GpuVMSharedDisk`, `Remove-GpuVMTemplate`, `Remove-GpuVMRestorePoint` y `Uninstall-GpuVMAgent` piden confirmación en UAC, desde la app y desde la consola ([Arquitectura](/docs/es/architecture/#entre-la-app-y-el-servicio)).
 
 ### Set-GpuVMStreamingClient
 
@@ -182,11 +170,11 @@ Desde la app, `Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-Gp
 | `-BitrateKbps` | De 0 a 500000; `0` deja que el visor lo elija según la resolución y los FPS. |
 | `-Codec` | `auto`, `H.264`, `HEVC` o `AV1`. |
 | `-DisplayMode` | `fullscreen`, `windowed` (una ventana del tamaño de la resolución que se puede redimensionar) o `borderless`. |
-| `-VSync` | `$true` o `$false`. Sin indicarlo, queda como está. |
-| `-FramePacing` | `$true` o `$false`. Se apaga siempre que la sincronización vertical está apagada. |
+| `-VSync` | `true` o `false`. Sin indicarlo, queda como está. |
+| `-FramePacing` | `true` o `false`. Se apaga siempre que la sincronización vertical está apagada. |
 | `-Mouse` | `capture` (la VM toma el mouse, para juegos) o `absolute` (el puntero se mueve libre, como en escritorio remoto). |
 | `-Monitor` | El monitor donde se abre la VM: un `id` de `Get-GpuVMMonitor`, `primary`, o `default` para seguir lo elegido en Ajustes de la app. |
 
 ```powershell
-Set-GpuVMStreamingClient -Name win11 -Fps 0 -VSync $true -FramePacing $false -Mouse capture   # el uso «Juegos»
+gpuvm call Set-GpuVMStreamingClient '{"Name":"win11","Fps":0,"VSync":true,"FramePacing":false,"Mouse":"capture"}'   # el uso «Juegos»
 ```

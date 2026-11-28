@@ -11,45 +11,23 @@ Every improvement is tested before it's adopted: a hypothesis, a baseline config
 
 <Steps>
 
-1. **Open a lab** with a title and a hypothesis. Optionally give the baseline and candidate a profile and an override.
-
-   ```powershell
-   ./gpuvm.ps1 lab-new -Title 'More threads' -Hypothesis '10 threads raise FPS without hurting the host' `
-     -BaselineProfile max-performance -CandidateProfile max-performance `
-     -CandidateOverride @{ vm = @{ cpu = @{ count = 10 } } }
-   ```
+1. **Open a lab**: a folder `labs/NNN-name/` whose `notes.md` states the hypothesis, the baseline and the candidate (a profile and, if needed, an override).
 
 2. **Measure the baseline** several times. Before each measurement you can run `guest/collect-info.ps1` inside the VM: it saves the state of the GPU, the CPU and the power plan, plus a `dxdiag`.
 
-   ```powershell
-   ./gpuvm.ps1 lab-add -Lab 002 -Variant baseline -Metric 'Time Spy GPU' -Value 10210 -Unit pts
-   ```
+3. **Apply the candidate and measure again** the same number of times. The scripts that measure live in the lab's folder and write their results to its `out/` folder, which isn't tracked.
 
-3. **Apply the candidate and measure again** with `-Variant candidate`. Use `-LowerIsBetter` for metrics such as latency, and `-Notes` for observations.
+4. **Compare** the averages per metric and the difference in %.
 
-   ```powershell
-   ./gpuvm.ps1 lab-add -Lab 002 -Variant candidate -Metric 'Time Spy GPU' -Value 10480 -Unit pts
-   ```
-
-4. **Compare**: averages per metric and the difference in %.
-
-   ```powershell
-   ./gpuvm.ps1 lab -Lab 002
-   ```
-
-5. **Close it** as `adopted`, `rejected` or `inconclusive` with a conclusion. When a lab is adopted, carry the candidate configuration to the matching profile in `profiles/`.
-
-   ```powershell
-   ./gpuvm.ps1 lab-close -Lab 002 -Status adopted -Conclusion '+2.6 % GPU; moved to max-performance'
-   ```
+5. **Close it** as adopted, rejected or inconclusive, with a conclusion in `notes.md`. When a lab is adopted, carry the candidate configuration to the matching profile in `profiles/`.
 
 </Steps>
 
-`-Lab` accepts the lab's number (the start of its folder name). `./gpuvm.ps1 lab` without `-Lab` lists all labs with their status and number of results.
+Labs 001–012 also keep the `lab.json` (hypothesis, variants, results and conclusion) that earlier versions' lab commands wrote. Older lab scripts that load the PowerShell module of those versions stay as a record of how each measurement was made.
 
 ## Where labs live
 
-Each lab is a folder `labs/NNN-name/` with `lab.json` (hypothesis, variants, results and conclusion) and `notes.md` (procedure and observations). From the repository they are in `labs/`; with the installed app they go to `%ProgramData%\GpuVM\labs`. The `GPUVM_LABS_ROOT` environment variable points them somewhere else.
+Each lab is a folder `labs/NNN-name/` in the repository, with `notes.md` (procedure, observations and conclusion) and its scripts.
 
 ## Current labs
 
@@ -95,7 +73,7 @@ Labs 004–012 use `max-performance` for both variants.
 - **010 (adopted):** with the rules, none of the host's TCP ports (4 before) and none of the router's checks (3 before) were reachable from the VM, by IPv4 or IPv6; internet, DNS, DHCP and Sunshine kept working and connect time didn't change (0.35 ms). On by default (**Machine → Network**).
 - **011 (rejected):** both VB-CABLE outputs reach Sunshine as digital silence inside the VM while Windows' meter shows sound; Moonlight received nothing. The sound that seemed to work came from Steam Streaming Speakers (0.265 in Moonlight).
 - **012 (adopted):** GpuVM's speaker, **Speakers (GpuVM Audio)**, was captured at the same level as Windows' meter (0.356) and reached Moonlight at 0.351, louder than Steam's 0.265, with no transfer errors. usbip-win2's drivers are signed by Microsoft and it adds no certificate. See [Audio](/docs/streaming/#audio).
-- **018 (adopted):** the pipe costs under 1 ms to connect and queries take the same time; the client and server checks held. The bridge runs with the user's elevated token, not as SYSTEM (as SYSTEM the saved guest passwords can't be decrypted), GpuVM carries its own PowerShell 7, paths are checked as the unelevated user and deletions ask for UAC. See [Architecture](/docs/architecture/#bridge-between-the-app-and-powershell).
+- **018 (adopted):** the pipe costs under 1 ms to connect and queries take the same time; the client and server checks held. The bridge runs with the user's elevated token, not as SYSTEM (as SYSTEM the saved guest passwords can't be decrypted), GpuVM carries its own PowerShell 7, paths are checked as the unelevated user and deletions ask for UAC. See [Architecture](/docs/architecture/#between-the-app-and-the-service).
 - **019 (adopted):** a warm open spent about 22 of its ~25 s repeating guest work through separate PowerShell Direct calls, and the job ended 3–17 s before the first frame. With one session, work once per boot, readiness from the heartbeat and waiting for the first frame: warm 7–10 s including the first frame, cold about 55 s (was 77–90 s). Still open: Sunshine's own startup.
 - **020 (adopted with 022):** about 16.6 ms median from input on the host to Moonlight's picture at 120 FPS or more (5.6 ms locally, so the stream adds about 11 ms); 60 FPS adds a host frame; codec and window mode don't change the median. Led to the per-machine uses and the V-Sync, frame pacing and mouse settings.
 - **021 (partly adopted):** frame pacing only helps at 60 FPS, the **Movies and video** use; at 120 FPS and above it adds stutters. 165 FPS was the smoothest.

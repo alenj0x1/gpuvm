@@ -17,23 +17,23 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 ## Qué hace el instalador
 
-- Instala GpuVM **para todo el equipo** en **Program Files**, con su propio PowerShell 7, el visor de GpuVM (que muestra las máquinas), el Sunshine propio de GpuVM (que va en cada máquina), el módulo de PowerShell, los perfiles, los scripts del invitado, la plantilla de `unattend.xml` y la lista de componentes de streaming.
+- Instala GpuVM **para todo el equipo** en **Program Files**, con el visor de GpuVM (que muestra las máquinas), el Sunshine propio de GpuVM (que va en cada máquina), la consola (`gpuvm.com` junto a `gpuvm.exe`, consulta la [CLI](/docs/es/cli/)), los perfiles, los scripts del invitado, la plantilla de `unattend.xml` y la lista de componentes de streaming.
 - Registra el servicio **GpuVM** (`gpuvm-host.exe`), que maneja las máquinas para la app. Por defecto se enciende al abrir la app y se apaga al salir (consulta [Ajustes](/docs/es/using-the-app/#ajustes)). Al desinstalar se quita.
 - Los datos que cambian (laboratorios e instaladores descargados) van a **`%ProgramData%\GpuVM`**, que también queda solo para administradores.
 - El instalador está en español. La app sigue el idioma de Windows (español si Windows está en español, inglés si no); se cambia en **Ajustes → Apariencia → Idioma**.
 
 <Aside type="note" title="Por qué Program Files">
-El servicio GpuVM ejecuta el módulo con permisos de administrador, así que solo ejecuta scripts y PowerShell de Program Files, que solo un administrador puede modificar. Consulta [Arquitectura](/docs/es/architecture/#seguridad).
+El servicio GpuVM corre con permisos de administrador, así que solo ejecuta su propio código de Program Files, que solo un administrador puede modificar. Nada corre en PowerShell en el equipo; una actualización borra las carpetas de PowerShell 7 y del módulo que instalaban las versiones anteriores. Consulta [Arquitectura](/docs/es/architecture/#seguridad).
 </Aside>
 
 ## Plataforma de máquina virtual
 
-GpuVM funciona en todas las ediciones de Windows 10 y 11, Home incluida. Las máquinas corren en el Host Compute Service de Windows, que necesita la característica opcional de Windows **Plataforma de máquina virtual**, la misma que usa WSL 2. Si está desactivada, la app muestra **Activar** y después **Reiniciar ahora**; desde la CLI, como administrador:
+GpuVM funciona en todas las ediciones de Windows 10 y 11, Home incluida. Las máquinas corren en el Host Compute Service de Windows, que necesita la característica opcional de Windows **Plataforma de máquina virtual**, la misma que usa WSL 2. Si está desactivada, la app muestra **Activar** y después **Reiniciar ahora**; desde la [CLI](/docs/es/cli/):
 
 ```powershell
-Get-GpuVMPlatform        # si este equipo puede ejecutar las máquinas, y si falta reiniciar
-Enable-GpuVMPlatform     # activa la Plataforma de máquina virtual
-Restart-GpuVMHost        # reinicia el equipo para terminar (solo mientras está pendiente)
+gpuvm call Get-GpuVMPlatform      # si este equipo puede ejecutar las máquinas, y si falta reiniciar
+gpuvm call Enable-GpuVMPlatform   # activa la Plataforma de máquina virtual
+gpuvm call Restart-GpuVMHost      # reinicia el equipo para terminar (solo mientras está pendiente)
 ```
 
 Si la virtualización está desactivada en el BIOS/UEFI, activa primero Intel VT-x o AMD-V ahí.
@@ -44,11 +44,11 @@ Las versiones anteriores a la 1.2 podían ejecutar las máquinas en Hyper-V. Al 
 
 ## Desde el repositorio
 
-Sin el instalador, todo usa la carpeta del repositorio (CLI o modo desarrollo).
+Sin el instalador, una compilación de desarrollo usa la carpeta del repositorio.
 
 ```powershell
-# CLI, desde PowerShell 7 como administrador
-./gpuvm.ps1 check -Profile max-performance
+# Compilación de desarrollo, desde una terminal elevada: la app ejecuta el worker del servicio desde el repositorio
+npm --prefix app run tauri dev
 
 # Compilar el instalador (queda en app/src-tauri/target/release/bundle/nsis/)
 npm --prefix app run tauri build
@@ -57,5 +57,6 @@ npm --prefix app run tauri build
 npm --prefix app run dev
 
 # Pruebas (no necesitan administrador)
-Invoke-Pester ./tests
+cargo test --manifest-path app/host/Cargo.toml
+cargo test --manifest-path app/src-tauri/Cargo.toml
 ```

@@ -8,7 +8,7 @@ description: Pantalla negra, imagen que se traba, avisos de administrador, mando
 Las causas habituales, en orden:
 
 1. **Sunshine está capturando la pantalla básica de la VM** en lugar de la virtual. **Encender y abrir** apunta Sunshine a la pantalla virtual cada vez. Si avisa que Sunshine no ve la pantalla virtual, revisa `C:\GpuVM\setup.log` dentro de la VM.
-2. **El driver de la VM no coincide con el del host** (después de actualizar el driver de NVIDIA). Al abrirla desde la app se sincroniza solo si la VM está apagada; o ejecuta `./gpuvm.ps1 sync-driver -Name <vm>` con la VM apagada.
+2. **El driver de la VM no coincide con el del host** (después de actualizar el driver de NVIDIA). Al abrirla desde la app se sincroniza solo si la VM está apagada; o ejecuta `gpuvm sync-driver -Name <vm>` con la VM apagada.
 3. **Escritorio remoto se llevó la sesión** de la pantalla de la GPU. Cierra Escritorio remoto y vuelve a usar **Encender y abrir**: con la contraseña del invitado guardada, GpuVM devuelve la sesión a la consola.
 
 Las máquinas no tienen ventana de consola; para llegar al Windows de la VM sin el streaming, Escritorio remoto sigue disponible como respaldo.
@@ -49,8 +49,8 @@ GpuVM instala el controlador de mandos (ViGEmBus) la primera vez que abre la VM,
 El invitado tiene que usar **la misma versión de driver que el host**. Después de actualizar el driver de NVIDIA:
 
 - En la app aparece un aviso en la VM; se actualiza solo la próxima vez que la enciendas desde la app, o en el momento con **Actualizar ahora** / **Apagar y actualizar**.
-- Desde la CLI: `./gpuvm.ps1 sync-driver -Name <vm>` (VM apagada), o agrega `-ShutdownIfRunning`.
-- `./gpuvm.ps1 list` muestra si el driver de cada VM está sincronizado.
+- Desde la [CLI](/docs/es/cli/): `gpuvm sync-driver -Name <vm>` (VM apagada), o agrega `-ShutdownIfRunning`.
+- `gpuvm list` muestra si el driver de cada VM está sincronizado.
 
 ## El primer inicio tarda
 
@@ -67,7 +67,7 @@ GpuVM ejecuta las máquinas en la Plataforma de máquina virtual de Windows. Si 
 1. Presiona **Activar**.
 2. Presiona **Reiniciar ahora** (guarda tu trabajo antes): Windows termina de activarla cuando el equipo vuelve a iniciar. También sirve reiniciar más tarde como siempre.
 
-Desde la CLI, como administrador: `Enable-GpuVMPlatform` y después `Restart-GpuVMHost`. `Get-GpuVMPlatform` muestra el estado; `restartPending` significa que está activada y esperando el reinicio. Si la app dice que la Plataforma de máquina virtual no está disponible, este Windows no puede ejecutar máquinas virtuales: confirma que sea Windows 10 u 11 de 64 bits y que la virtualización esté activada en el BIOS/UEFI.
+Desde la CLI: `gpuvm call Enable-GpuVMPlatform` y después `gpuvm call Restart-GpuVMHost`. `gpuvm call Get-GpuVMPlatform` muestra el estado; `restartPending` significa que está activada y esperando el reinicio. Si la app dice que la Plataforma de máquina virtual no está disponible, este Windows no puede ejecutar máquinas virtuales: confirma que sea Windows 10 u 11 de 64 bits y que la virtualización esté activada en el BIOS/UEFI.
 
 ## La app dice que el servicio de GpuVM está detenido o falta
 
@@ -83,7 +83,7 @@ Usa **Volver a emparejar el visor** en el menú **⋯**. Si falta el visor, la a
 
 ## La VM no enciende por falta de memoria
 
-La memoria fija de una VM tiene que estar libre al encenderla. Cierra programas o baja la memoria de la VM en su sección **Máquina**, o ábrela con **Abrir con N GB** cuando la app lo ofrece (o con `-Override @{ vm = @{ memoryGB = 6 } }`).
+La memoria fija de una VM tiene que estar libre al encenderla. Cierra programas o baja la memoria de la VM en su sección **Máquina**, o ábrela con **Abrir con N GB** cuando la app lo ofrece (o con `-Override '{"vm":{"memoryGB":6}}'`).
 
 ## Reportar un problema
 

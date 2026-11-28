@@ -46,7 +46,7 @@ Because `guest.optimizations` is a list, it replaces the parent's list instead o
 
 | Field | Default (`base`) | Meaning |
 |---|---|---|
-| `backend` | `hcs` | How the VM runs and gets the GPU: `hcs` (Host Compute Service). A profile from an earlier version that names another backend gets `hcs`. See [Architecture](/docs/architecture/#backends). |
+| `backend` | `hcs` | How the VM runs and gets the GPU: `hcs` (Host Compute Service). A profile from an earlier version that names another backend gets `hcs`. See [Architecture](/docs/architecture/#machines). |
 | `vm.root` | `C:\GpuVM` | Folder for the VMs. |
 | `vm.cpu.count` | 6 | Threads. At least 2, and at least one left for the host. |
 | `vm.memoryGB` | 8 | Fixed memory. At least 4, leaving at least 4 GB to the host. |
@@ -77,14 +77,14 @@ Each optimization is an entry in `guest/optimizations.ps1` with a description an
 
 ## Overrides
 
-`New-GpuVM`, `Set-GpuVM`, `Test-GpuVMHost` and `Get-GpuVMProfile` accept `-Override` for one-off changes without creating a profile:
+`new`, `set`, `check` and `profiles` ([CLI](/docs/cli/)) accept `-Override`, as JSON, for one-off changes without creating a profile:
 
 ```powershell
-Set-GpuVM -Name win11 -Override @{ vm = @{ cpu = @{ count = 10 }; memoryGB = 11 } }
-Get-GpuVMProfile -Name max-performance -Override @{ vm = @{ memoryGB = 12 } }   # see the resolved result
+gpuvm set -Name win11 -Override '{"vm":{"cpu":{"count":10},"memoryGB":11}}'
+gpuvm profiles -Name max-performance -Override '{"vm":{"memoryGB":12}}'   # see the resolved result
 ```
 
-Changing profile or settings needs the VM off (`Set-GpuVM`). Without `-Profile` it starts from the VM's current settings and only changes what the override sets; with `-Profile` it switches profile but keeps the disk, the folder and the picture preferences. The options on a machine's page use the same mechanism.
+Changing profile or settings needs the VM off (`set`). Without `-Profile` it starts from the VM's current settings and only changes what the override sets; with `-Profile` it switches profile but keeps the disk, the folder and the picture preferences. The options on a machine's page use the same mechanism.
 
 ## Creating a profile
 
@@ -99,8 +99,8 @@ Add a JSON file to `profiles/` that extends an existing one, and choose it by na
 ```
 
 ```powershell
-./gpuvm.ps1 profiles                    # list profiles
-./gpuvm.ps1 check -Profile my-profile   # validate it against this PC
+gpuvm profiles                    # list profiles
+gpuvm check -Profile my-profile   # validate it against this PC
 ```
 
 Test a change in a [lab](/docs/labs/) before making it part of a profile.

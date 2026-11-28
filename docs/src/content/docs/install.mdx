@@ -17,23 +17,23 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 ## What the installer does
 
-- Installs GpuVM **for the whole machine** in **Program Files**, with its own PowerShell 7, GpuVM's viewer (which shows the machines), GpuVM's own Sunshine (which goes into each machine), the PowerShell module, the profiles, the guest scripts, the `unattend.xml` template and the streaming component list inside.
+- Installs GpuVM **for the whole machine** in **Program Files**, with GpuVM's viewer (which shows the machines), GpuVM's own Sunshine (which goes into each machine), the console (`gpuvm.com` next to `gpuvm.exe`, see [CLI](/docs/cli/)), the profiles, the guest scripts, the `unattend.xml` template and the streaming component list inside.
 - Registers the **GpuVM** service (`gpuvm-host.exe`), which runs the machines for the app. By default it starts when the app opens and stops when it quits (see [Settings](/docs/using-the-app/#settings)). Uninstalling removes it.
 - The data that changes (labs and downloaded installers) goes to **`%ProgramData%\GpuVM`**, which is also restricted to administrators.
 - The installer is in Spanish. The app follows Windows' display language (Spanish when Windows is in Spanish, English otherwise); change it in **Settings → Appearance → Language**.
 
 <Aside type="note" title="Why Program Files">
-The GpuVM service runs the module with administrator rights, so it only runs scripts and PowerShell from Program Files, which only an administrator can modify. See [Architecture](/docs/architecture/#security).
+The GpuVM service runs with administrator rights, so it only runs its own code from Program Files, which only an administrator can modify. Nothing runs in PowerShell on the PC; an update removes the PowerShell 7 and module folders earlier versions installed. See [Architecture](/docs/architecture/#security).
 </Aside>
 
 ## Virtual Machine Platform
 
-GpuVM works on every edition of Windows 10 and 11, Home included. Machines run on Windows' Host Compute Service, which needs the optional Windows feature **Virtual Machine Platform**, the same one WSL 2 uses. If it is off, the app shows **Turn on** and then **Restart now**; from the CLI, as administrator:
+GpuVM works on every edition of Windows 10 and 11, Home included. Machines run on Windows' Host Compute Service, which needs the optional Windows feature **Virtual Machine Platform**, the same one WSL 2 uses. If it is off, the app shows **Turn on** and then **Restart now**; from the [CLI](/docs/cli/):
 
 ```powershell
-Get-GpuVMPlatform        # whether this PC can run machines, and whether a restart is pending
-Enable-GpuVMPlatform     # turns on Virtual Machine Platform
-Restart-GpuVMHost        # restarts the PC to finish it (only while that is pending)
+gpuvm call Get-GpuVMPlatform      # whether this PC can run machines, and whether a restart is pending
+gpuvm call Enable-GpuVMPlatform   # turns on Virtual Machine Platform
+gpuvm call Restart-GpuVMHost      # restarts the PC to finish it (only while that is pending)
 ```
 
 If virtualization is off in the BIOS/UEFI, turn on Intel VT-x or AMD-V there first.
@@ -44,11 +44,11 @@ Versions before 1.2 could run machines on Hyper-V. When the app starts, it moves
 
 ## From the repository
 
-Without the installer, everything uses the repository folder (CLI or development mode).
+Without the installer, a development build uses the repository folder.
 
 ```powershell
-# CLI, from PowerShell 7 as administrator
-./gpuvm.ps1 check -Profile max-performance
+# Development build, from an elevated terminal: the app runs the service's worker from the checkout
+npm --prefix app run tauri dev
 
 # Build the installer (it ends up in app/src-tauri/target/release/bundle/nsis/)
 npm --prefix app run tauri build
@@ -57,5 +57,6 @@ npm --prefix app run tauri build
 npm --prefix app run dev
 
 # Tests (no administrator needed)
-Invoke-Pester ./tests
+cargo test --manifest-path app/host/Cargo.toml
+cargo test --manifest-path app/src-tauri/Cargo.toml
 ```

@@ -8,7 +8,7 @@ description: Black screen, a picture that stutters, administrator prompts, gamep
 The usual causes, in order:
 
 1. **Sunshine is capturing the VM's basic display** instead of the virtual one. **Start and open** points Sunshine at the virtual display every time. If it warns that Sunshine doesn't see the virtual display, check `C:\GpuVM\setup.log` inside the VM.
-2. **The VM's driver doesn't match the host's** (after an NVIDIA driver update). Opening from the app syncs it on its own when the VM is off; or run `./gpuvm.ps1 sync-driver -Name <vm>` with the VM off.
+2. **The VM's driver doesn't match the host's** (after an NVIDIA driver update). Opening from the app syncs it on its own when the VM is off; or run `gpuvm sync-driver -Name <vm>` with the VM off.
 3. **Remote Desktop took the session** away from the GPU display. Close Remote Desktop and use **start and open** again: with the guest password saved, GpuVM moves the session back to the console.
 
 Machines have no console window; to reach the VM's Windows without the stream, Remote Desktop still works as a fallback.
@@ -49,8 +49,8 @@ GpuVM installs the gamepad driver (ViGEmBus) the first time it opens the VM, wit
 The guest has to use **the same driver version as the host**. After updating the NVIDIA driver:
 
 - In the app, a notice appears on the VM; it updates on its own the next time you start it from the app, or right away with **Update now** / **Shut down and update**.
-- From the CLI: `./gpuvm.ps1 sync-driver -Name <vm>` (VM off), or add `-ShutdownIfRunning`.
-- `./gpuvm.ps1 list` shows whether each VM's driver is in sync.
+- From the [CLI](/docs/cli/): `gpuvm sync-driver -Name <vm>` (VM off), or add `-ShutdownIfRunning`.
+- `gpuvm list` shows whether each VM's driver is in sync.
 
 ## The first start takes a while
 
@@ -67,7 +67,7 @@ GpuVM runs machines on Windows' Virtual Machine Platform. If it is off, the app 
 1. Press **Turn on**.
 2. Press **Restart now** (save your work first): Windows finishes turning it on when the PC starts again. Restarting later the usual way works too.
 
-From the CLI, as administrator: `Enable-GpuVMPlatform`, then `Restart-GpuVMHost`. `Get-GpuVMPlatform` shows the state; `restartPending` means it is on and waiting for the restart. If the app says Virtual Machine Platform isn't available, this Windows can't run virtual machines: check that it is Windows 10 or 11, 64-bit, and that virtualization is on in the BIOS/UEFI.
+From the CLI: `gpuvm call Enable-GpuVMPlatform`, then `gpuvm call Restart-GpuVMHost`. `gpuvm call Get-GpuVMPlatform` shows the state; `restartPending` means it is on and waiting for the restart. If the app says Virtual Machine Platform isn't available, this Windows can't run virtual machines: check that it is Windows 10 or 11, 64-bit, and that virtualization is on in the BIOS/UEFI.
 
 ## The app says the GpuVM service is stopped or missing
 
@@ -83,7 +83,7 @@ Use **Pair the viewer again** in the **⋯** menu. If the viewer is missing, the
 
 ## The VM doesn't start: not enough memory
 
-A VM's fixed memory must be free when it starts. Close programs, or lower the VM's memory in its **Machine** section, or open it with **Open with N GB** when the app offers it (or with `-Override @{ vm = @{ memoryGB = 6 } }`).
+A VM's fixed memory must be free when it starts. Close programs, or lower the VM's memory in its **Machine** section, or open it with **Open with N GB** when the app offers it (or with `-Override '{"vm":{"memoryGB":6}}'`).
 
 ## Reporting a problem
 

@@ -39,8 +39,8 @@ A regular Windows virtual machine only gets a basic display adapter, so games an
   <Card title="Desktop app" icon="laptop">
     Tauri 2 + React, in English and Spanish, without administrator rights; a Windows service runs the machines. Every VM on the PC grouped in spaces, one-click start and open, each machine as a hologram in a glass cube you can decorate, a use per machine (games, movies, work), live usage, options, restore points, disposable machines, export and import, and a Library of profiles, templates, shared disks and ISOs. See [Using the app](/docs/using-the-app/).
   </Card>
-  <Card title="PowerShell module and CLI" icon="seti:powershell">
-    The `GpuVM` module (PowerShell 7) does the work; `gpuvm.ps1` exposes it as short commands.
+  <Card title="Console" icon="seti:shell">
+    `gpuvm list`, `gpuvm new`, `gpuvm check`…: the same work as the app from a terminal, through the GpuVM service. No PowerShell needed.
   </Card>
   <Card title="Streaming" icon="rocket">
     GpuVM's own Sunshine inside the VM, a virtual display drawn by the GPU at your monitor's refresh rate, GpuVM's own USB speaker for audio, gamepads, and GpuVM's own viewer on the host, built on Moonlight, with a side panel of widgets.
@@ -53,7 +53,7 @@ A regular Windows virtual machine only gets a basic display adapter, so games an
   </Card>
 </CardGrid>
 
-Machines run on the **Host Compute Service** (backend `hcs`) on every edition, Home included; it only needs Windows' Virtual Machine Platform. The GPU is shared between the host and the VM, and the guest uses the same driver as the host. New backends can be added; see [Architecture](/docs/architecture/#backends).
+Machines run on the **Host Compute Service** (backend `hcs`) on every edition, Home included; it only needs Windows' Virtual Machine Platform. The GPU is shared between the host and the VM, and the guest uses the same driver as the host. See [Architecture](/docs/architecture/#machines).
 
 <CardGrid>
   <LinkCard title="Requirements" href="/docs/requirements/" />

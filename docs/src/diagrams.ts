@@ -30,35 +30,33 @@ export const overview = (lang: Lang) => ({
   ],
 });
 
-// How the app reaches the machines: UI → Rust → (named pipe) GpuVM service → bridge.ps1 → module → HCS,
-// with the CLI on the same module. The app runs as the user; only the service is elevated.
+// How the app and the console reach the machines: UI → Rust → (named pipe) GpuVM service → worker → HCS, with
+// gpuvm.exe's console on the same pipe. The app runs as the user; only the service and its worker are elevated.
 export const architecture = (lang: Lang) => ({
   width: 400,
-  height: 1110,
+  height: 950,
   label: t(lang,
-    'The React UI calls the Rust side, which runs as the user and talks through a named pipe to the GpuVM service; the service starts bridge.ps1 in PowerShell 7 with the elevated token of the user, the bridge runs cmdlets of the GpuVM module, which the CLI also imports, and the module drives the Host Compute Service through its backend.',
-    'La interfaz en React llama a la parte en Rust, que corre como el usuario y habla por un pipe con nombre con el servicio GpuVM; el servicio inicia bridge.ps1 en PowerShell 7 con el token elevado del usuario, el puente ejecuta cmdlets del módulo GpuVM, que también importa la CLI, y el módulo controla el Host Compute Service mediante su backend.'),
+    'The React UI calls the Rust side, which runs as the user and talks through a named pipe to the GpuVM service, as the gpuvm.exe console does; the service starts its worker with the elevated token of the user, and the worker runs the commands, written in Rust, that drive the Host Compute Service.',
+    'La interfaz en React llama a la parte en Rust, que corre como el usuario y habla por un pipe con nombre con el servicio GpuVM, igual que la consola gpuvm.exe; el servicio inicia su worker con el token elevado del usuario, y el worker ejecuta los comandos, escritos en Rust, que controlan el Host Compute Service.'),
   groups: [
     { x: 10, y: 20, w: 250, h: 320, title: t(lang, 'GpuVM app · as the user', 'App GpuVM · como el usuario'), icon: 'app-window' },
     { x: 10, y: 400, w: 250, h: 160, title: t(lang, 'Windows service · elevated', 'Servicio de Windows · elevado'), icon: 'shield-lock' },
-    { x: 10, y: 620, w: 380, h: 310, title: 'PowerShell 7', icon: 'terminal-2' },
+    { x: 10, y: 620, w: 250, h: 160, title: t(lang, "Worker · user's token", 'Worker · token del usuario'), icon: 'key' },
   ],
   nodes: [
     { id: 'ui', x: 135, y: 105, icon: 'brand-react', label: t(lang, 'React UI', 'Interfaz') },
     { id: 'rust', x: 135, y: 265, icon: 'brand-rust', label: t(lang, 'Rust side', 'Parte en Rust') },
     { id: 'host', x: 135, y: 485, icon: 'server-2', label: 'gpuvm-host.exe' },
-    { id: 'bridge', x: 135, y: 705, icon: 'code', label: 'bridge.ps1' },
-    { id: 'module', x: 135, y: 865, icon: 'packages', label: t(lang, 'GpuVM module', 'Módulo GpuVM') },
-    { id: 'cli', x: 315, y: 865, icon: 'terminal', label: 'gpuvm.ps1' },
-    { id: 'hcs', x: 135, y: 1050, icon: 'server', label: 'Host Compute Service' },
+    { id: 'cli', x: 335, y: 485, icon: 'terminal', label: 'gpuvm.exe' },
+    { id: 'worker', x: 135, y: 705, icon: 'brand-rust', label: t(lang, 'Commands', 'Comandos') },
+    { id: 'hcs', x: 135, y: 890, icon: 'server', label: 'Host Compute Service' },
   ],
   edges: [
     { from: 'ui', to: 'rust', label: 'invoke' },
     { from: 'rust', to: 'host', label: t(lang, 'named pipe', 'pipe con nombre') },
-    { from: 'host', to: 'bridge', label: t(lang, 'JSON per line', 'JSON por línea') },
-    { from: 'bridge', to: 'module', label: 'cmdlet' },
-    { from: 'cli', to: 'module', label: t(lang, 'imports', 'importa'), dashed: true },
-    { from: 'module', to: 'hcs', label: 'backend' },
+    { from: 'cli', to: 'host', label: 'pipe' },
+    { from: 'host', to: 'worker', label: t(lang, 'JSON per line', 'JSON por línea') },
+    { from: 'worker', to: 'hcs', label: 'computecore' },
   ],
 });
 
@@ -96,15 +94,15 @@ export const adminPrompt = (lang: Lang) => ({
   width: 460,
   height: 520,
   label: t(lang,
-    'Inside the VM a watcher publishes the open administrator prompt, and GpuVM\'s agent carries it to the host; the app shows it in a card; Allow or Deny goes to the GpuVM module, which hands the answer through the agent to a helper on the secure desktop of the VM that presses the button.',
-    'Dentro de la VM un vigilante publica el aviso de administrador abierto, y el agente de GpuVM lo lleva al equipo; la app lo muestra en una tarjeta; Permitir o Rechazar va al módulo GpuVM, que entrega la respuesta por el agente a un ayudante en el escritorio seguro de la VM que presiona el botón.'),
+    'Inside the VM a watcher publishes the open administrator prompt, and GpuVM\'s agent carries it to the host; the app shows it in a card; Allow or Deny goes to the GpuVM service, which hands the answer through the agent to a helper on the secure desktop of the VM that presses the button.',
+    'Dentro de la VM un vigilante publica el aviso de administrador abierto, y el agente de GpuVM lo lleva al equipo; la app lo muestra en una tarjeta; Permitir o Rechazar va al servicio GpuVM, que entrega la respuesta por el agente a un ayudante en el escritorio seguro de la VM que presiona el botón.'),
   groups: [
     { x: 10, y: 20, w: 440, h: 170, title: t(lang, 'Your PC', 'Tu PC'), icon: 'device-desktop-analytics' },
     { x: 10, y: 330, w: 440, h: 170, title: 'VM · SYSTEM', icon: 'brand-windows', titleAt: 'bottom' as const },
   ],
   nodes: [
     { id: 'card', x: 100, y: 115, icon: 'message-2', label: t(lang, 'App card', 'Tarjeta\nde la app') },
-    { id: 'module', x: 350, y: 115, icon: 'packages', label: t(lang, 'GpuVM module', 'Módulo\nGpuVM') },
+    { id: 'module', x: 350, y: 115, icon: 'server-2', label: t(lang, 'GpuVM service', 'Servicio\nGpuVM') },
     { id: 'watcher', x: 100, y: 405, icon: 'eye', label: t(lang, 'Prompt\nwatcher', 'Vigilante\nde avisos') },
     { id: 'helper', x: 350, y: 405, icon: 'hand-click', label: t(lang, 'Secure desktop\nhelper', 'Ayudante del\nescritorio seguro') },
   ],
