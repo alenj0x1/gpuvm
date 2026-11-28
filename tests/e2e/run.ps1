@@ -51,19 +51,18 @@ function Get-CoveringSuites([string]$Path) {
         '^app/src-tauri/src/(capture|recording|replay)'   = '35-person-input', '40-person-viewer', '55-settings-library'
         '^app/src-tauri/src/(lib|tray|notices|diag)\.rs$' = '10-app-pages', '50-system', '95-tray-notices'
         '^app/src-tauri/src/prompt\.rs$'                  = '35-person-input', '95-tray-notices'
-        '^app/host/'                                      = '20-agent-tools', '25-agent-more', '50-system', '90-shutdown'
+        '^app/host/'                                      = '15-machine-ui', '20-agent-tools', '25-agent-more', '50-system', '90-shutdown'
         '^app/src/(Preferences|prefs|PlacementEditor)'    = '10-app-pages', '55-settings-library'
         '^app/src/(StatusNotch|AgentDock|AgentLive|ViewerWidgets)' = '30-agent-overlays', '35-person-input'
         '^app/src/'                                       = '10-app-pages', '15-machine-ui', '55-settings-library'
-        '^src/GpuVM/'                                     = '15-machine-ui', '20-agent-tools', '25-agent-more', '90-shutdown'
         '^guest/'                                         = '20-agent-tools', '25-agent-more', '35-person-input'
         '^viewer/'                                        = '30-agent-overlays', '35-person-input', '40-person-viewer'
     }
     foreach ($r in $rules.Keys) { if ($p -match $r) { return , @($rules[$r]) } }
-    if ($p -match '^(app|src|guest|viewer|installer|scripts)/') { return $null }
+    if ($p -match '^(app|guest|viewer|installer|scripts)/') { return $null }
     , @()
 }
-function Test-AppCode([string]$Path) { ($Path -replace '\\', '/') -match '^(app|src|guest|viewer|installer)/' }
+function Test-AppCode([string]$Path) { ($Path -replace '\\', '/') -match '^(app|guest|viewer|installer)/' }
 
 function Get-ChangedFiles {
     $base = if ($stamp) { $stamp.commit } else { $null }
@@ -98,7 +97,6 @@ if ($Suite) { $files = $files | Where-Object { $Suite -contains $_.BaseName -or 
 $all = -not $Suite
 
 # Leftovers of an earlier run would hold the memory the suite's own machine needs.
-Import-Module (Join-Path $PSScriptRoot '..\..\src\GpuVM') -DisableNameChecking 3>$null
 $removedLeftovers = @(Clear-E2ELeftovers $Template | ForEach-Object { [regex]::Escape($_) })
 
 $ctx = [pscustomobject]@{ Exe = $Exe; Template = $Template; Out = $Out; Mcp = $null; Machine = $null }

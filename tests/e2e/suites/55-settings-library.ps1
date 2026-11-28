@@ -465,7 +465,6 @@ function Test-SlTimeToAnswer($Ctx, [string]$Tag) {
     if ($orig -lt 0) { return }
     $origSec = $null
     try {
-        Import-Module (Join-Path $PSScriptRoot '..\..\..\src\GpuVM\GpuVM.psd1') -ErrorAction Stop
         $origSec = [int](Get-GpuVMAgentSettings).approvalTimeoutSec
     } catch { Write-Host "     the time to answer in seconds isn't readable: $($_.Exception.Message)" }
     $vm = $Ctx.Machine

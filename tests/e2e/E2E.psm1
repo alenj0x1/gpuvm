@@ -281,6 +281,35 @@ function Test-E2ETrayIcon { foreach ($p in @(Get-Process gpuvm -ErrorAction Sile
 
 # GpuVM's window process only (not the suite's MCP server, also gpuvm.exe), started again the way a person would:
 # by the Task Scheduler, outside this elevated shell. The machines keep running.
+# GpuVM's commands through its console (gpuvm call), as the app sends them to the service. gpuvm.com, not gpuvm.exe:
+# PowerShell waits for a console program and reads its output.
+function Invoke-GpuVMCli([string]$Command, [hashtable]$Arguments = @{}) {
+    $cli = Join-Path $env:ProgramFiles 'GpuVM\gpuvm.com'
+    $json = $Arguments | ConvertTo-Json -Compress -Depth 10
+    $lines = @(& $cli call $Command $json 2>&1)
+    $errors = @($lines | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+    if ($LASTEXITCODE) { Write-Error "$Command failed: $(if ($errors.Count) { $errors[-1] } else { "exit $LASTEXITCODE" })"; return }
+    $text = @($lines | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
+    if ($text.Trim()) { $text | ConvertFrom-Json }
+}
+
+function Get-GpuVM { [CmdletBinding()] param([string]$Name) Invoke-GpuVMCli Get-GpuVM $(if ($Name) { @{ Name = $Name } } else { @{} }) }
+function Invoke-GpuVMPower { [CmdletBinding()] param([string]$Name, [string]$Action) Invoke-GpuVMCli Invoke-GpuVMPower @{ Name = $Name; Action = $Action } }
+function Remove-GpuVM { [CmdletBinding(SupportsShouldProcess)] param([string]$Name, [switch]$DeleteDisk) Invoke-GpuVMCli Remove-GpuVM @{ Name = $Name; DeleteDisk = [bool]$DeleteDisk } }
+function Remove-GpuVMDisposable { [CmdletBinding(SupportsShouldProcess)] param([string]$Name) Invoke-GpuVMCli Remove-GpuVMDisposable @{ Name = $Name } }
+function Get-GpuVMSharedDisk { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMSharedDisk }
+function Remove-GpuVMSharedDisk { [CmdletBinding(SupportsShouldProcess)] param([string]$Name) Invoke-GpuVMCli Remove-GpuVMSharedDisk @{ Name = $Name } }
+function Get-GpuVMAdminPrompt { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMAdminPrompt }
+function Resolve-GpuVMAdminPrompt { [CmdletBinding()] param([string]$Name, [string]$Answer, [string]$PromptId) Invoke-GpuVMCli Resolve-GpuVMAdminPrompt @{ Name = $Name; Answer = $Answer; PromptId = $PromptId } }
+function Get-GpuVMAgentSettings { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMAgentSettings }
+function Set-GpuVMAgentSettings { [CmdletBinding()] param([int]$ApprovalTimeoutSec) Invoke-GpuVMCli Set-GpuVMAgentSettings @{ ApprovalTimeoutSec = $ApprovalTimeoutSec } }
+
+# Where GpuVM keeps its machines: the installed base profile says.
+function Get-GpuVMMachinesRoot {
+    $base = Get-Content -Raw -LiteralPath (Join-Path $env:ProgramFiles 'GpuVM\gpuvm\profiles\base.json') | ConvertFrom-Json
+    $base.vm.root
+}
+
 # Everything a run leaves on the PC, found by the names the suites give it; returns the machines it removed.
 function Clear-E2ELeftovers([string]$Template, [string[]]$Keep = @()) {
     $pattern = "^($([regex]::Escape($Template))-[0-9a-f]{6}|e2e-[0-9a-f]{6}(-r)?)$"
@@ -292,7 +321,7 @@ function Clear-E2ELeftovers([string]$Template, [string[]]$Keep = @()) {
         if ($vm.Name -like "$Template-*") { Remove-GpuVMDisposable -Name $vm.Name -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
         else { Remove-GpuVM -Name $vm.Name -DeleteDisk -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
     }
-    $root = & (Get-Module GpuVM) { Get-GpuVMDefaultRoot }
+    $root = Get-GpuVMMachinesRoot
     foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $pattern -and $Keep -notcontains $_.Name })) {
         if (Get-GpuVM -Name $dir.Name -ErrorAction SilentlyContinue) { continue }
         Write-Host "removing leftover folder $($dir.FullName)"
@@ -492,7 +521,7 @@ function Use-Machine($Ctx) {
     # disposable goes and the session makes a new one (making one asks nobody).
     if ($opened -match 'first with take_machine') {
         $old = $Ctx.Machine
-        Stop-VM -Name $old -TurnOff -Force -ErrorAction SilentlyContinue
+        Invoke-GpuVMPower -Name $old -Action TurnOff -ErrorAction SilentlyContinue | Out-Null
         try { Remove-GpuVMDisposable -Name $old -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null } catch { }
         $Ctx.Machine = $null
         return Use-Machine $Ctx
