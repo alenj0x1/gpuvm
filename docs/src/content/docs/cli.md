@@ -98,11 +98,11 @@ Checks the Windows version, administrator rights, virtualization, Virtual Machin
 
 ```powershell
 gpuvm call Get-GpuVMTemplate
-gpuvm call Set-GpuVMAgentSettings -ApprovalTimeoutSec 60
-gpuvm call Set-GpuVMAgentSettings '{"ApprovalTimeoutSec":60}'
+gpuvm call Set-GpuVMStreamingClient -Name win11 -Fps 60
+gpuvm call Set-GpuVMStreamingClient '{"Name":"win11","Fps":60}'
 ```
 
-Only names of GpuVM commands are sent; the service refuses any command it doesn't run.
+Only names of GpuVM commands are sent; the service refuses any command it doesn't run. What only the person decides is refused from the console and stays in the app: answering agents' requests and offered files (`Resolve-GpuVMAgentRequest`, `Resolve-GpuVMAgentOffer`), answering administrator prompts (`Resolve-GpuVMAdminPrompt`), the agents' settings and history, stopping or pausing agent sessions, and which machines agents use (`Set-GpuVMUse`, `Set-GpuVMAgentUser`). See [The app and the console](/docs/architecture/#between-the-app-and-the-service).
 
 ## Examples
 
@@ -134,7 +134,7 @@ Besides the commands above, the service runs these, used mainly by the app. Run 
 | `Set-GpuVMStreamingClient` | Changes how the VM's picture opens. Doesn't need the VM off. See [below](#set-gpuvmstreamingclient). |
 | `Connect-GpuVM` | `-Name`, `-Pair`, `-Monitor`, `-MemoryGB`. Gets a machine ready for GpuVM's viewer (driver, start, Windows, session, display, pairing) and returns the stream arguments (`viewerLaunch`); the app opens the viewer itself. See [Streaming](/docs/streaming/#from-powershell). |
 | `Get-GpuVMAdminPrompt` | The Windows administrator prompts open in running GpuVM machines: `name`, `id`, `app`, `publisher`. Asks GpuVM's agent in each machine; the app polls it every second. |
-| `Resolve-GpuVMAdminPrompt` | `-Name`, `-Answer` `Allow` or `Deny`, `-PromptId` (the `id` from `Get-GpuVMAdminPrompt`). Presses Yes or No in the VM through GpuVM's agent, only if that prompt is still the one open; otherwise it fails and presses nothing. See [Administrator prompts](/docs/streaming/#administrator-prompts). |
+| `Resolve-GpuVMAdminPrompt` | `-Name`, `-Answer` `Allow` or `Deny`, `-PromptId` (the `id` from `Get-GpuVMAdminPrompt`). Presses Yes or No in the VM through GpuVM's agent, only if that prompt is still the one open; otherwise it fails and presses nothing. Only from the app. See [Administrator prompts](/docs/streaming/#administrator-prompts). |
 | `Update-GpuVMSettings` | Applies processor, memory or GPU even if the VM is running: validates, shuts it down, applies and starts it again; restores the previous settings if it can't start. |
 | `Get-GpuVMHome` | What the app's Home shows: the last machine opened, which machines fit in memory and what needs attention. |
 | `Stop-GpuVMAll` | Shuts down every running GpuVM machine cleanly, all at once. |
