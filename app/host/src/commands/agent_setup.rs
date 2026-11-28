@@ -633,6 +633,25 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_is_never_installed_into_a_machine_that_is_off() {
+        let root = std::env::temp_dir().join(format!("gpuvm-install-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("m1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = machine::Machine { name: "m1".into(), dir, memory_mb: 4096, cpus: 2, mac: "00-15-5D-01-02-03".into(), gpu: None, services: Vec::new(), isolated: true,
+            ip: None, endpoint: None, vm_id: None, system: Some(format!("gpuvm-m1-{:08x}", std::process::id())), disks: Vec::new(), repair_off: false };
+        m.save().unwrap();
+        state::save(&root, "m1", &json!({ "name": "m1", "guest": { "user": "gpuvm" } })).unwrap();
+        let id = json!(1);
+        let mut out = Vec::new();
+        let e = install(&root, "m1", "agent", &mut Ctx::new(&id, &mut out)).unwrap_err();
+        assert!(e.contains("Start 'm1' first"), "{e}");
+        assert!(state::load(&root, "m1").unwrap().get("agent").is_none(), "nothing recorded");
+        assert!(install(&root, "m2", "agent", &mut Ctx::new(&id, &mut out)).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_stream_mode_is_the_viewer_resolution_at_its_rate() {
         let id = json!(1);
         let mut out = Vec::new();

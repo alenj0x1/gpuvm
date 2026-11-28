@@ -125,7 +125,9 @@ pub fn send_file(name: &str, source: &std::path::Path, dest: &str) -> Result<(),
 }
 
 // An empty file still goes as one empty piece, so the machine gets the file.
-fn send_in_pieces(source: &std::path::Path, write: &mut dyn FnMut(u64, &[u8]) -> Result<(), String>) -> Result<(), String> {
+type Writer<'a> = dyn FnMut(u64, &[u8]) -> Result<(), String> + 'a;
+
+fn send_in_pieces(source: &std::path::Path, write: &mut Writer) -> Result<(), String> {
     use std::io::Read;
     let mut f = std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
     let length = f.metadata().map(|m| m.len()).unwrap_or(0);
