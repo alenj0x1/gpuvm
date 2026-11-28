@@ -288,11 +288,11 @@ pub fn install_app(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
 pub fn uninstall_app(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "App", "Confirm", "WhatIf"])?;
-    if whatif(args) {
-        return Err(PASS.into());
-    }
     let name = name_arg(args, "Name")?;
     let apps = apps_arg(args)?;
+    if whatif(args) {
+        return Ok(Vec::new());
+    }
     let root = paths::default_root()?;
     start_for_app(&root, name, ctx)?;
     uninstall_apps(&root, name, &apps, ctx)

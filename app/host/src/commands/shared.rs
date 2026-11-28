@@ -12,7 +12,7 @@ use super::power::power_state;
 use crate::core::volume::{self, Part};
 use crate::core::{acl, gb, json as js, paths, round, state, time};
 use crate::hcs::{disk, machine};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 struct Shared {
     name: String,
@@ -73,7 +73,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("There's already a shared disk called '{name}'."));
     }
     if args.get("WhatIf").is_some_and(js::truthy) {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     acl::init_root(&root)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -266,7 +266,7 @@ pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("The disk '{}' is connected to '{}'; disconnect it first.", disk.name, m.name));
     }
     if args.get("WhatIf").is_some_and(js::truthy) {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     let _ = std::fs::remove_file(&disk.path);
     let _ = std::fs::remove_file(disk.path.with_extension("json"));

@@ -8,7 +8,7 @@ use super::lifecycle;
 use super::power::{self, power_state};
 use crate::core::{gb, json as js, paths, profile, round, state, sys, time};
 use crate::hcs::{cli, disk, machine, ops};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 fn gpu_choice(config: &Value) -> &'static str {
     let m = config["gpu"]["match"].as_str().unwrap_or_default().to_lowercase();
@@ -110,7 +110,7 @@ pub fn set(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let (_, mut saved) = load(&root, name)?;
     let config = resolve(&saved, profile_name, args.get("Override").filter(|o| o.is_object()))?;
     if args.get("WhatIf").is_some_and(js::truthy) {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     apply(&root, name, &config, ctx)?;
     saved["profile"] = config["name"].clone();

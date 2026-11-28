@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use super::machines::{self, Vm};
 use super::power::power_state;
 use crate::core::{broker, gb, json as js, paths, round, state, sys};
-use crate::hcs::machine;
-use crate::worker::{only, Args, Ctx, PASS};
+use crate::hcs::{disk, machine};
+use crate::worker::{only, Args, Ctx};
 
 fn name_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str, String> {
     args.get(key).and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| format!("Cannot bind argument to parameter '{key}' because it is an empty string."))
@@ -95,15 +95,15 @@ fn whatif(args: &Args) -> bool {
 
 pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "DeleteDisk", "Confirm", "WhatIf"])?;
-    if whatif(args) {
-        return Err(PASS.into());
-    }
     let name = name_arg(args, "Name")?;
     let root = paths::default_root()?;
     if !paths::valid_name(name) || machine::load(&root, name).is_err() {
         return Err(format!("GpuVM was unable to find a virtual machine with name \"{name}\"."));
     }
     state::load(&root, name)?;
+    if whatif(args) {
+        return Ok(Vec::new());
+    }
     remove_machine(&root, name, args.get("DeleteDisk").is_some_and(js::truthy), ctx)?;
     Ok(Vec::new())
 }
@@ -152,9 +152,6 @@ pub fn rename(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if !paths::valid_name(new_name) {
         return Err(format!("Cannot validate argument on parameter 'NewName'. The argument \"{new_name}\" does not match the \"^[\\w-]{{1,40}}$\" pattern. Supply an argument that matches \"^[\\w-]{{1,40}}$\" and try the command again."));
     }
-    if whatif(args) {
-        return Err(PASS.into());
-    }
     let root = paths::default_root()?;
     let m = machine::load(&root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
     let mut saved = state::load(&root, name)?;
@@ -169,6 +166,9 @@ pub fn rename(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     if !new_name.eq_ignore_ascii_case(name) && root.join(new_name).exists() {
         return Err(format!("The folder {} already exists. Choose another name or delete it.", root.join(new_name).display()));
+    }
+    if whatif(args) {
+        return Ok(Vec::new());
     }
     ctx.progress(&format!("Renaming the machine to '{new_name}'"));
     machine::rename(&root, name, new_name)?;
@@ -191,9 +191,7 @@ const MARGIN_GB: f64 = 20.0;
 
 pub fn remove_disposables(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Confirm", "WhatIf"])?;
-    if whatif(args) {
-        return Err(PASS.into());
-    }
+    let dry = whatif(args);
     let root = paths::default_root()?;
     if let Some(name) = args.get("Name").and_then(Value::as_str) {
         if !paths::valid_name(name) {
@@ -207,14 +205,18 @@ pub fn remove_disposables(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, Stri
         if now != "Off" {
             return Err(format!("'{name}' is {}: turn it off first.", now.to_lowercase()));
         }
+        if dry {
+            return Ok(Vec::new());
+        }
         ctx.progress(&format!("Deleting the disposable machine '{name}'"));
         remove_machine(&root, name, true, ctx)?;
         return Ok(vec![json!(name)]);
     }
-    let vms = machines::vms(&root);
-    if machines::orphan_disposable(&root, &vms) {
-        return Err(PASS.into());
+    // A dry run asks before every step of the sweep, so nothing happens and nothing is listed.
+    if dry {
+        return Ok(Vec::new());
     }
+    let vms = machines::vms(&root);
     if sys::drive_free_gb(&root) < MARGIN_GB {
         for vm in vms.iter().filter(|v| v.running && !v.paused && v.state.as_ref().is_some_and(|s| s["disposable"].is_object())) {
             ctx.warning(&format!("{} is running out of space: the disposable machine '{}' shuts down and is deleted.", sys::drive_of(&root), vm.m.name));
@@ -235,7 +237,34 @@ pub fn remove_disposables(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, Stri
             Err(e) => ctx.warning(&format!("Couldn't delete the disposable machine '{}': {e}", vm.m.name)),
         }
     }
+    for dir in machines::orphan_disposables(&root, &vms) {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        ctx.progress(&format!("Deleting what was left of the disposable machine '{name}'"));
+        for vhdx in disks_under(&dir) {
+            disk::detach(&vhdx);
+        }
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => removed.push(json!(name)),
+            Err(e) => ctx.warning(&format!("Couldn't delete {}: {e}", dir.display())),
+        }
+    }
     Ok(removed)
+}
+
+// The .vhdx files in a folder and its subfolders, without following links.
+fn disks_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    for e in entries.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        let p = e.path();
+        if kind.is_dir() {
+            out.extend(disks_under(&p));
+        } else if kind.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vhdx")) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use super::power::{self, power_state};
 use crate::core::{acl, gb, json as js, paths, round, state, sys, time};
 use crate::hcs::{disk, machine};
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 const MAX_POINTS: usize = 10;
 const POINT_FREE_GB: f64 = 10.0;
@@ -333,7 +333,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let (m, mut saved) = load(&root, args.get("Name").and_then(Value::as_str).unwrap_or_default())?;
     not_disposable(&saved, "keep restore points")?;
     if flag(args, "WhatIf") {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     let restart = stop_for_disk(&root, &m, flag(args, "ShutdownIfRunning"), "create a restore point", ctx)?;
     let point = new_core(&m, &mut saved, label, ctx);
@@ -351,7 +351,7 @@ pub fn restore(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let (m, mut saved) = load(&root, name)?;
     not_disposable(&saved, "go back to a restore point")?;
     if flag(args, "WhatIf") {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     let restart = stop_for_disk(&root, &m, flag(args, "ShutdownIfRunning"), "go back to a restore point", ctx)?;
     let result = (|| {
@@ -374,7 +374,7 @@ pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let (m, mut saved) = load(&root, name)?;
     not_disposable(&saved, "change its restore points")?;
     if flag(args, "WhatIf") {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     let point_file = point_path(&saved, &id)?;
     let restart = if point_file.exists() && !children(&saved, &point_file).is_empty() {

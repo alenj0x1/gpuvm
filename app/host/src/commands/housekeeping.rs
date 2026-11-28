@@ -11,7 +11,7 @@ use super::power::{self, power_state};
 use super::templates;
 use crate::core::{broker, json as js, paths, state, time};
 use crate::hcs::machine;
-use crate::worker::{only, pattern_error, Args, Ctx, PASS};
+use crate::worker::{only, pattern_error, Args, Ctx};
 
 fn name(args: &Args, key: &str) -> Result<String, String> {
     let n = args.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -52,7 +52,7 @@ pub fn remove_template(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String>
         return Err(format!("The template '{n}' is being updated; try again when it is done."));
     }
     if whatif(args) {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     for layer in &t.layers {
         clear_read_only(layer);
@@ -82,7 +82,7 @@ pub fn remove_disk(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("{} is a link; it won't be deleted.", dir.display()));
     }
     if whatif(args) {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(Vec::new())
@@ -121,11 +121,11 @@ pub fn remove_base(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if !vhd.exists() {
         return Err("That prepared Windows no longer exists.".into());
     }
-    if whatif(args) {
-        return Err(PASS.into());
-    }
     if std::fs::OpenOptions::new().read(true).write(true).open(&vhd).is_err_and(|e| e.raw_os_error() == Some(32)) {
         return Err("It's being used to create a machine; wait for it to finish.".into());
+    }
+    if whatif(args) {
+        return Ok(Vec::new());
     }
     clear_read_only(&vhd);
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -167,7 +167,7 @@ pub fn keep_disposable(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String>
         return Ok(vec![json!({ "name": n, "disposable": false })]);
     }
     if whatif(args) {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     let map = saved.as_object_mut().ok_or("The machine's state isn't an object.")?;
     map.shift_remove("disposable");

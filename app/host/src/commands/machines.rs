@@ -461,15 +461,23 @@ fn plain_dir(path: &Path) -> bool {
 }
 
 // What a disposable machine left behind: a folder with its state and no machine record.
-pub fn orphan_disposable(root: &Path, vms: &[Vm]) -> bool {
-    let Ok(entries) = std::fs::read_dir(root) else { return false };
-    entries.flatten().map(|e| e.path()).any(|dir| {
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if name.starts_with('.') || vms.iter().any(|v| v.m.name.eq_ignore_ascii_case(&name)) || !plain_dir(&dir) {
-            return false;
-        }
-        js::read(&dir.join("gpuvm.json")).is_ok_and(|s| s["disposable"].is_object() && s["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name)))
-    })
+// Folders of disposable machines left behind: no machine record names them, and their state says so. By name, as
+// Get-ChildItem lists them.
+pub fn orphan_disposables(root: &Path, vms: &[Vm]) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|dir| {
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if name.starts_with('.') || vms.iter().any(|v| v.m.name.eq_ignore_ascii_case(&name)) || !plain_dir(dir) {
+                return false;
+            }
+            js::read(&dir.join("gpuvm.json")).is_ok_and(|s| s["disposable"].is_object() && s["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&name)))
+        })
+        .collect();
+    dirs.sort_by_key(|d| d.file_name().map(|n| n.to_string_lossy().to_uppercase()));
+    dirs
 }
 
 // Only the check runs here: when a machine made with Hyper-V is left, the module moves it.

@@ -68,6 +68,17 @@ fn create_from(path: &Path, size_bytes: u64, parent: Option<&Path>, source: Opti
     Ok(())
 }
 
+/// Takes a disk off this PC if something left it attached (Dismount-VHD); a disk that isn't attached stays as it is.
+pub fn detach(path: &Path) {
+    let path_w = wide_path(path);
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_DETACH, OPEN_VIRTUAL_DISK_FLAG_NONE, std::ptr::null(), &mut handle) };
+    if code == ERROR_SUCCESS {
+        let h = Handle(handle);
+        unsafe { DetachVirtualDisk(h.0, DETACH_VIRTUAL_DISK_FLAG_NONE, 0) };
+    }
+}
+
 /// A new dynamically expanding VHDX of `size_bytes` (it only takes what is written).
 pub fn create_dynamic(path: &Path, size_bytes: u64) -> Result<(), String> {
     create(path, size_bytes, None)

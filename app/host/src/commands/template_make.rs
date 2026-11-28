@@ -126,7 +126,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("There's no room for the template: about {need} GB are needed and {free} GB are free."));
     }
     if flag(args, "WhatIf") {
-        return Err(PASS.into());
+        return Ok(Vec::new());
     }
     if was_running {
         ctx.progress("Shutting down");
