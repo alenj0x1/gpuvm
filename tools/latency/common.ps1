@@ -1,5 +1,7 @@
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-Import-Module (Join-Path $PSScriptRoot '..\..\src\GpuVM\GpuVM.psd1') -Force -DisableNameChecking
+# Historical: these helpers drove machines through the PowerShell module (Hyper-V, PowerShell Direct, Moonlight),
+# which GpuVM no longer has. The results they gave stay in labs 004 and 020. The scripts that don't load this file
+# (target.ps1, input-target.ps1, motion-target.ps1, the meters) still work on their own.
+throw "tools/latency needs the removed GpuVM PowerShell module and Hyper-V machines; it is kept only as the record of labs 004 and 020."
 
 function Get-LatencyVM {
     param([Parameter(Mandatory)][string]$Name)
