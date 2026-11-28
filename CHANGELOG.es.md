@@ -50,6 +50,15 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - **Borrar una máquina también la quita del visor** (su equipo guardado y su certificado), y los visores abiertos a la vez ya no deshacen los emparejamientos de los otros: cada uno guarda sus equipos mezclados con lo que escribieron los demás (visor de GpuVM compilado desde gpuvm-viewer `v6.2.0+gpuvm`, con `forget`).
 - Abrir una máquina ya no falla mientras el Explorador de Windows se reinicia: GpuVM lo espera un momento y, si no vuelve, abre el visor con una tarea programada de un solo uso, "Limitada", a tu nombre.
 
+### Seguridad
+- **El trabajo de administrador de GpuVM ya no toma las carpetas de Windows de tu entorno.** Un programa sin permisos de administrador podía poner `SystemRoot` o `ProgramData` en tus variables de usuario y mandar el trabajo de administrador de GpuVM a sus propias carpetas. Las carpetas de Windows ahora vienen de Windows, el worker recibe las variables propias de Windows y cada programa de Windows que ejecuta se inicia por su ruta completa.
+- **La carpeta de datos se protege antes de usarla.** `%ProgramData%\GpuVM` se crea solo para administradores; una carpeta que un usuario creó ahí antes, o un enlace, se mueve aparte y nunca se lee. Las descargas solo las nombra la lista instalada con GpuVM, así una lista plantada no puede escribir un archivo en cualquier lugar.
+- **La consola no puede responder por ti.** `gpuvm call` ya no puede responder las solicitudes de los agentes ni los archivos que ofrecen, ni los avisos de administrador, cambiar los ajustes de los agentes ni elegir qué máquinas usan: eso queda en la app.
+- **La confirmación de administrador muestra lo que borra** (la máquina, disco, plantilla o punto de restauración) y solo aprueba cuando dices Sí.
+- `-Profile` solo acepta nombres de perfiles y `-Override` no puede mover dónde viven las máquinas ni nombrar un ISO.
+- Mover las máquinas hechas con Hyper-V ejecuta Windows PowerShell solo con los módulos de Windows.
+- El certificado de Sunshine de cada máquina se comprueba antes de que GpuVM envíe su acceso, los paquetes de Microsoft deben terminar en las raíces de Microsoft (con revocación comprobada), las opciones de transmisión del visor y las imágenes nuevas de Windows se revisan para que nada escape, la carpeta del ejecutor en el invitado es solo para administradores y las contraseñas generadas son uniformes.
+
 ## [1.1.0] - 2026-11-24
 
 ### Agregado

@@ -50,6 +50,15 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - **Deleting a machine removes it from the viewer too** (its saved host and pinned certificate), and viewers open at the same time no longer undo each other's pairings: each one saves its hosts merged with what the others wrote (GpuVM viewer built from gpuvm-viewer `v6.2.0+gpuvm`, with `forget`).
 - Opening a machine no longer fails while Windows' Explorer restarts: GpuVM waits for it a moment and otherwise starts the viewer through a one-off "Limited" scheduled task for you.
 
+### Security
+- **GpuVM's elevated work no longer takes Windows' folders from your environment.** A program without administrator rights could set `SystemRoot` or `ProgramData` in your user variables and send GpuVM's administrator work to its own folders. Windows' folders now come from Windows, the worker gets Windows' own variables, and every Windows program it runs is started by its full path.
+- **The data folder is protected before it is used.** `%ProgramData%\GpuVM` is made for administrators only; a folder a user made there first, or a link, is moved aside and never read. Downloads are named only by the list installed with GpuVM, so a planted list can't write a file anywhere.
+- **The console can't answer for you.** `gpuvm call` can no longer answer agents' requests and offered files, administrator prompts, change the agents' settings or choose which machines agents use: those stay in the app.
+- **The administrator confirmation shows what it deletes** (the machine, disk, template or restore point) and approves only when you say Yes.
+- `-Profile` takes only profile names and `-Override` can't move where machines live or name an ISO.
+- Moving machines made with Hyper-V runs Windows PowerShell with only Windows' modules.
+- Each machine's Sunshine certificate is checked before GpuVM sends its login, Microsoft's packages must chain to Microsoft's roots (revocation checked), the viewer's stream options and new Windows images are checked for anything that could escape, the guest runner's folder is for administrators only, and generated passwords are uniform.
+
 ## [1.1.0] - 2026-11-24
 
 ### Added
