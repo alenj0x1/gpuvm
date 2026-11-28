@@ -530,4 +530,25 @@ mod agent_templates {
         assert_eq!(agent_use(&json!({ "use": "agent" })), (json!("agent"), json!("agent")));
         assert_eq!(agent_use(&json!({ "use": "games" })), (Value::Null, Value::Null));
     }
+
+    #[test]
+    fn the_stamp_is_read_from_a_mounted_windows_without_following_a_planted_link() {
+        let root = std::env::temp_dir().join(format!("gpuvm-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vol = root.join("vol");
+        std::fs::create_dir_all(vol.join(r"Program Files\GpuVM Agent")).unwrap();
+        std::fs::write(vol.join(r"Program Files\GpuVM Agent\gpuvm-agent.exe"), b"abc").unwrap();
+        let keys = vec![r"Program Files\GpuVM Agent\gpuvm-agent.exe".to_string(), r"Program Files\Sunshine\sunshine.exe".to_string()];
+        let stamp = guest_stamp(&vol, &keys).unwrap();
+        assert_eq!(stamp[&keys[0]], json!("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
+        assert!(stamp[&keys[1]].is_null(), "a file that isn't there");
+
+        let host = root.join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::write(host.join("sunshine.exe"), b"host file").unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(vol.join(r"Program Files\Sunshine")).arg(&host).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made, "the test could not create a junction");
+        assert!(guest_stamp(&vol, &keys).unwrap_err().contains("has a link"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -878,3 +878,40 @@ mod tests {
         assert!(!xml.contains("{{"));
     }
 }
+
+#[cfg(test)]
+mod copies {
+    use super::*;
+
+    fn junction(link: &Path, target: &Path) {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made, "the test could not create a junction");
+    }
+
+    #[test]
+    fn a_copy_gets_its_own_sunshine_identity_and_never_follows_a_planted_link() {
+        let root = std::env::temp_dir().join(format!("gpuvm-copy-identity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vol = root.join("vol");
+        let config = vol.join(r"Program Files\Sunshine\config");
+        std::fs::create_dir_all(config.join("credentials")).unwrap();
+        std::fs::write(config.join("sunshine_state.json"), r#"{"root":{"uniqueid":"T"},"username":"gpuvm"}"#).unwrap();
+        for pem in ["cacert.pem", "cakey.pem"] {
+            std::fs::write(config.join("credentials").join(pem), b"pem").unwrap();
+        }
+        reset_cloned_identity(&vol).unwrap();
+        let state = js::read(&config.join("sunshine_state.json")).unwrap();
+        assert!(state.get("root").is_none() && state["username"] == json!("gpuvm"), "the web credentials stay");
+        assert!(!config.join(r"credentials\cakey.pem").exists() && !config.join(r"credentials\cacert.pem").exists());
+
+        // The guest replaced its config folder with a link towards the host.
+        let outside = root.join("host");
+        std::fs::create_dir_all(outside.join("credentials")).unwrap();
+        std::fs::write(outside.join(r"credentials\cakey.pem"), b"host key").unwrap();
+        std::fs::remove_dir_all(&config).unwrap();
+        junction(&config, &outside);
+        assert!(reset_cloned_identity(&vol).unwrap_err().contains("has a link"));
+        assert_eq!(std::fs::read(outside.join(r"credentials\cakey.pem")).unwrap(), b"host key");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

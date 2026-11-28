@@ -179,3 +179,40 @@ pub fn init_root(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn elevated() -> bool {
+        std::process::Command::new("net").arg("session").output().is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn the_root_folder_is_taken_back_for_administrators_and_a_link_is_refused() {
+        let base = std::env::temp_dir().join(format!("gpuvm-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("GpuVM");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!root_acl_ok(&root), "a folder anyone in the profile may write to isn't GpuVM's");
+        if elevated() {
+            init_root(&root).unwrap();
+            assert!(root_acl_ok(&root));
+            // Someone adds write access for Users: it is taken back.
+            let granted = std::process::Command::new("icacls.exe").arg(&root).args(["/grant", "*S-1-5-32-545:(OI)(CI)M", "/Q"]).output().is_ok_and(|o| o.status.success());
+            assert!(granted && !root_acl_ok(&root));
+            init_root(&root).unwrap();
+            assert!(root_acl_ok(&root));
+        } else {
+            assert!(init_root(&root).is_err(), "without administrator rights it can't be made safe, and says so");
+        }
+        let link = base.join("Linked");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&root).output().is_ok_and(|o| o.status.success());
+        assert!(made, "the test could not create a junction");
+        assert!(init_root(&link).unwrap_err().contains("is a link"));
+        assert!(protect_shared(&link).unwrap_err().contains("is a link"));
+        let _ = std::process::Command::new("cmd").args(["/c", "rmdir"]).arg(&link).output();
+        let _ = std::process::Command::new("icacls.exe").arg(&root).args(["/reset", "/Q"]).output();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
