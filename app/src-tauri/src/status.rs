@@ -9,6 +9,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPA
 pub const LABEL: &str = "status-notch";
 const NOTICES: &[&str] = &["shot", "recording", "replay", "replay-off", "disk-full", "error"];
 const NOTICE_MS: u64 = 2500;
+const RECORDING_NOTICE_WAIT_MS: u64 = 1200;
+/// When each machine's viewer last closed or lost its stream.
+static CLOSED: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 const DOCK_DEFAULT: (f64, f64) = (540.0, 60.0);
 
 struct State {
@@ -75,13 +78,25 @@ pub fn on_viewer(app: &AppHandle, vm: &str, msg: &Value) {
             set(app, vm, "recording", on.then(|| json!({ "kind": "recording", "since": now_ms() })));
         }
         "notice" => {
-            let key = msg["key"].as_str().unwrap_or("");
-            if !(key == "recording" && crate::agent::is_agent_recording(vm)) {
-                flash(app, vm, key);
+            let key = msg["key"].as_str().unwrap_or("").to_string();
+            if key != "recording" {
+                return flash(app, vm, &key);
             }
+            // A recording that ends because the machine went away (an agent shut it down) is saved as the viewer
+            // closes: shown then, the notice flashed for a moment. It waits a little and is dropped if the viewer
+            // closed meanwhile.
+            let (app, vm, at) = (app.clone(), vm.to_string(), Instant::now());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(RECORDING_NOTICE_WAIT_MS));
+                let closed = CLOSED.lock().unwrap_or_else(|e| e.into_inner()).get(&vm).is_some_and(|t| *t >= at);
+                if !closed {
+                    flash(&app, &vm, &key);
+                }
+            });
         }
         "window" | "panel" => refresh(app),
         "closed" | "ended" => {
+            CLOSED.lock().unwrap_or_else(|e| e.into_inner()).insert(vm.to_string(), Instant::now());
             with(|s| { s.items.remove(vm); });
             refresh(app);
         }
