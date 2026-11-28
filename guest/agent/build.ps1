@@ -3,7 +3,11 @@ Push-Location $PSScriptRoot
 try {
     # Only dist\ goes into guest\: the installer ships guest\ as is.
     $target = Join-Path $PSScriptRoot '..\..\app\guest-agent-target'
-    cargo build --release --target-dir $target
+    # Windows PowerShell turns cargo's progress on stderr into a stopping error when the output is redirected.
+    & {
+        $ErrorActionPreference = 'Continue'
+        cargo build --release --target-dir $target 2>&1 | ForEach-Object { "$_" }
+    }
     if ($LASTEXITCODE) { throw 'cargo build failed' }
     $dist = Join-Path $PSScriptRoot 'dist'
     New-Item -ItemType Directory -Force $dist | Out-Null
