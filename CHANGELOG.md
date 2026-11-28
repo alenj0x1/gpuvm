@@ -59,7 +59,24 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - A component whose published hash is written in capitals is no longer downloaded again every time.
 - A machine without a display whose power cycle failed unexpectedly no longer stays "being repaired" for good.
 - A command GpuVM runs inside a machine that prints more than 1 MB no longer waits until its time runs out, and its answer still comes back after a lot of other output (GpuVM's agent 0.5.1).
+<<<<<<< HEAD
 - The app's id no longer carries a personal name; saved preferences are copied over the first time.
+=======
+- **A machine no longer stays frozen after being turned off.** After two power-offs soon after Windows started, Windows' boot manager started its automatic repair (Windows RE) instead of Windows, and it waited at a screen GpuVM doesn't show: one start in three looked frozen until turned off again. GpuVM now turns automatic repair off in each machine's boot configuration (checked again after every power-off), so every start boots Windows; starts take 1-4 s again instead of waiting for the agent.
+- **A GPU machine no longer waits two minutes to boot.** While Windows held its GPU (often with another GPU machine running), a machine's start sat for about two minutes before Windows booted. GpuVM now sees that the machine hasn't run after 5 seconds and starts it again; the worst start measured took 12 seconds.
+- Making a machine an agent machine no longer stops halfway: the installer inside it no longer restarts the agent it is talking through.
+- Folders GpuVM writes into a machine's Windows before it starts are owned by its Administrators (the agent's installer refused them).
+- The app's **Restart now** (after turning on Virtual Machine Platform) works: its module command wasn't exported.
+- An isolated machine whose name is longer than nine letters didn't start ("no host adapter"): Windows cuts the adapter's name at 15 characters.
+- When an agent shut its machine down, the "Recording saved" notice flashed for a moment as the viewer closed; it no longer shows when the viewer closes with it.
+- **A new machine opens the first time even when a deleted one had its address.** Isolated machines reuse addresses, and the viewer took a saved host that once had the address for the new machine: pairing failed with "The viewer didn't ask to pair in time" and opening with "has not been paired". GpuVM now gives the viewer the id of the machine's Sunshine, the viewer only takes the host that answers with that id, and GpuVM pairs again when the viewer lost a machine's pairing.
+- Opening a machine for the first time no longer fails with "request failed (WinHTTP error 12152)" when Sunshine drops the connection while pairing: the pairing starts over.
+- **Deleting a machine removes it from the viewer too** (its saved host and pinned certificate), and viewers open at the same time no longer undo each other's pairings: each one saves its hosts merged with what the others wrote (GpuVM viewer built from gpuvm-viewer `v6.2.0+gpuvm`, with `forget`).
+- Opening a machine no longer fails while Windows' Explorer restarts: GpuVM waits for it a moment and otherwise starts the viewer through a one-off "Limited" scheduled task for you.
+- **GpuVM's Sunshine no longer crashes every time it stops** (event 1000, 0xc0000409, and a Windows error report each time Sunshine restarted or the machine shut down): in a GPU-P machine the NVIDIA driver refuses to save Sunshine's settings, and Sunshine retried that restore while closing, after its log was gone (gpuvm-sunshine `2c235528`).
+- The first open of a new machine no longer fails when Sunshine's web server, in its first seconds, closes a connection without an answer: GpuVM asks again, and errors name the request that failed.
+- The viewer and Sunshine GpuVM bundles are pinned in `streaming/forks.json` (version and SHA-256 of each file); building the app stops with a clear message when the copies in `viewer\` or `sunshine\` aren't those builds. Each fork's `gpuvm\publish.ps1` updates its entry.
+>>>>>>> 37b1230 (build: pin the bundled viewer and Sunshine builds in streaming/forks.json)
 
 ### Removed
 - The Hyper-V backend, the Hyper-V console, the Default Switch and the port rules.

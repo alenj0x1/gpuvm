@@ -1,8 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkForks } from "./forks.mjs";
 
 const app = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+try {
+  checkForks(join(app, ".."));
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}
 const windowsPowerShell = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0");
 
 // Its own modules only: a PowerShell 7 that started the build leaves modules Windows PowerShell can't load.
