@@ -14,6 +14,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub type Args = Map<String, Value>;
 pub type Native = fn(&Args, &mut Ctx) -> Result<Vec<Value>, String>;
 
+// A ported command returns this when the request needs work only bridge.ps1 does yet: it goes there unchanged.
+pub const PASS: &str = "\u{0}pass";
+
 pub struct Ctx<'a> {
     id: &'a Value,
     out: &'a mut dyn Write,
@@ -50,6 +53,8 @@ fn result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) 
 }
 
 pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Option<Native>, fallback: &mut dyn Fallback) {
+    let mut forwarded = std::collections::HashSet::new();
+    let empty = Map::new();
     for line in input.lines() {
         let Ok(line) = line else { return };
         if line.trim().is_empty() {
@@ -64,26 +69,32 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
             result(out, &id, Err("Invalid request.".into()));
             continue;
         };
-        let Some(native) = lookup(cmd) else {
-            if let Err(e) = fallback.call(&line, &id, out) {
+        let args = match &request["args"] {
+            Value::Object(m) => Some(m),
+            Value::Null => Some(&empty),
+            _ => None,
+        };
+        let outcome = match (lookup(cmd), args) {
+            (None, _) => Err(PASS.to_string()),
+            (Some(_), None) => Err("Invalid request.".into()),
+            (Some(native), Some(args)) => catch_unwind(AssertUnwindSafe(|| native(args, &mut Ctx { id: &id, out: &mut *out })))
+                .unwrap_or_else(|_| Err(format!("{cmd} failed unexpectedly."))),
+        };
+        match outcome {
+            Err(e) if e == PASS => {
+                if forwarded.insert(cmd.to_string()) {
+                    crate::server::log(&format!("worker: {cmd} runs in PowerShell"));
+                }
+                if let Err(e) = fallback.call(&line, &id, out) {
+                    result(out, &id, Err(e));
+                }
+            }
+            Err(e) => {
+                crate::server::log(&format!("worker: {cmd}: {e}"));
                 result(out, &id, Err(e));
             }
-            continue;
-        };
-        let args = match &request["args"] {
-            Value::Object(m) => m.clone(),
-            Value::Null => Map::new(),
-            _ => {
-                result(out, &id, Err("Invalid request.".into()));
-                continue;
-            }
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| native(&args, &mut Ctx { id: &id, out: &mut *out })))
-            .unwrap_or_else(|_| Err(format!("{cmd} failed unexpectedly.")));
-        if let Err(e) = &outcome {
-            crate::server::log(&format!("worker: {cmd}: {e}"));
+            ok => result(out, &id, ok),
         }
-        result(out, &id, outcome);
     }
 }
 
@@ -186,6 +197,7 @@ mod tests {
         match cmd {
             "Get-Hello" => Some(hello),
             "Get-Boom" => Some(boom),
+            "Get-Pass" => Some(|_, _| Err(PASS.to_string())),
             _ => None,
         }
     }
@@ -209,6 +221,14 @@ mod tests {
     #[test]
     fn other_commands_go_to_powershell_unchanged() {
         let line = "{\"id\":2,\"cmd\":\"New-GpuVM\",\"args\":{\"Name\":\"x\"}}";
+        let (events, forwarded) = run(&format!("{line}\n"));
+        assert_eq!(forwarded, vec![line.to_string()]);
+        assert_eq!(events[1]["data"], json!(["pwsh"]));
+    }
+
+    #[test]
+    fn a_native_command_can_hand_the_request_to_powershell() {
+        let line = "{\"id\":6,\"cmd\":\"Get-Pass\",\"args\":{}}";
         let (events, forwarded) = run(&format!("{line}\n"));
         assert_eq!(forwarded, vec![line.to_string()]);
         assert_eq!(events[1]["data"], json!(["pwsh"]));

@@ -40,9 +40,67 @@ pub fn local_iso(t: SystemTime) -> String {
     )
 }
 
+fn digits(s: &str) -> Option<i64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+// Days from 0001-01-01 to the given date (proleptic Gregorian), for ordering times written in different offsets.
+fn days(y: i64, m: i64, d: i64) -> i64 {
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d
+}
+
+// An ISO 8601 time (2026-11-27T21:21:18.4332526-05:00, or ending in Z) as UTC ticks; without an offset, as written.
+pub fn utc_ticks(s: &str) -> Option<i64> {
+    let (date, rest) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let (y, mo, da) = (digits(d.next()?)?, digits(d.next()?)?, digits(d.next()?)?);
+    let (clock, offset) = if let Some(c) = rest.strip_suffix('Z') {
+        (c, 0)
+    } else if let Some(i) = rest.rfind(['+', '-']) {
+        let (c, o) = rest.split_at(i);
+        let (h, m) = o[1..].split_once(':')?;
+        let minutes = digits(h)? * 60 + digits(m)?;
+        (c, if o.starts_with('-') { -minutes } else { minutes })
+    } else {
+        (rest, 0)
+    };
+    let (hms, frac) = clock.split_once('.').unwrap_or((clock, ""));
+    let mut t = hms.split(':');
+    let (h, mi, se) = (digits(t.next()?)?, digits(t.next()?)?, digits(t.next()?)?);
+    let frac_ticks = if frac.is_empty() { 0 } else { digits(&format!("{frac:0<7}")[..7])? };
+    let secs = days(y, mo, da) * 86_400 + h * 3600 + mi * 60 + se - offset * 60;
+    Some(secs * 10_000_000 + frac_ticks)
+}
+
+pub fn now_ticks() -> i64 {
+    let unix = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos() as i64 / 100).unwrap_or(0);
+    days(1970, 1, 1) * 86_400 * 10_000_000 + unix
+}
+
+pub const MINUTE: i64 = 600_000_000;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn now_is_on_the_same_scale() {
+        let ticks = utc_ticks("2026-01-01T00:00:00Z").unwrap();
+        assert!(now_ticks() > ticks);
+    }
+
+    #[test]
+    fn orders_times_in_any_offset() {
+        let a = utc_ticks("2026-11-27T21:21:18.4332526-05:00").unwrap();
+        let b = utc_ticks("2026-11-28T02:21:18.4332526Z").unwrap();
+        assert_eq!(a, b);
+        assert!(utc_ticks("2026-11-28T02:21:19Z").unwrap() > b);
+        assert!(utc_ticks("yesterday").is_none());
+    }
 
     #[test]
     fn keeps_every_tick() {

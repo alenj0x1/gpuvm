@@ -1,0 +1,260 @@
+// The saved templates, and whether each one still carries the agent and Sunshine this GpuVM ships.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use serde_json::{json, Map, Value};
+
+use super::machines;
+use crate::core::{gb, json as js, paths, round, time};
+use crate::hcs::disk;
+use crate::worker::{only, Args, Ctx};
+
+const WINGET_KEY: &str = r"ProgramData\GpuVM\Agent\winget";
+const WINGET_COMPONENTS: &[&str] = &["winget", "winget-dependencies", "winget-license"];
+const WINGET_POLICY_VERSION: u32 = 1;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
+}
+
+static HASHES: Mutex<Vec<(PathBuf, u64, Option<SystemTime>, String)>> = Mutex::new(Vec::new());
+
+// A file's SHA-256 as Get-FileHash writes it, kept until the file changes.
+fn file_hash(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let (len, modified) = (meta.len(), meta.modified().ok());
+    let mut cache = HASHES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, _, h)) = cache.iter().find(|(p, l, m, _)| p == path && *l == len && *m == modified) {
+        return Some(h.clone());
+    }
+    let h = hex(&crate::wire::sha256(&std::fs::read(path).ok()?));
+    cache.retain(|(p, _, _, _)| p != path);
+    cache.push((path.to_path_buf(), len, modified, h.clone()));
+    Some(h)
+}
+
+fn component_manifest() -> Value {
+    let data = paths::data_root().join("streaming").join("components.json");
+    let shipped = paths::repo_root().join("streaming").join("components.json");
+    let mut manifest = js::read(if data.exists() { &data } else { &shipped }).unwrap_or(json!({}));
+    if data.exists() && data != shipped {
+        if let (Some(m), Ok(Value::Object(base))) = (manifest.as_object_mut(), js::read(&shipped)) {
+            for (k, v) in base {
+                m.entry(k).or_insert(v);
+            }
+        }
+    }
+    manifest
+}
+
+fn winget_stamp() -> Option<String> {
+    let manifest = component_manifest();
+    if WINGET_COMPONENTS.iter().any(|c| manifest.get(*c).is_none()) {
+        return None;
+    }
+    let mut parts: Vec<String> = WINGET_COMPONENTS
+        .iter()
+        .map(|c| {
+            let sha = match &manifest[*c]["sha256"] {
+                Value::String(s) => s.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            format!("{c}={sha}")
+        })
+        .collect();
+    parts.push(format!("policy={WINGET_POLICY_VERSION}"));
+    Some(hex(&crate::wire::sha256(parts.join(";").as_bytes())))
+}
+
+// What this GpuVM puts in a template, by the file's place in the guest's Windows.
+fn bundled_stamp() -> Map<String, Value> {
+    let repo = paths::repo_root();
+    let mut stamp = Map::new();
+    let agent_dir = repo.join("guest").join("agent");
+    let agent = if agent_dir.join("install.ps1").exists() { file_hash(&agent_dir.join("dist").join("gpuvm-agent.exe")) } else { None };
+    if let Some(h) = &agent {
+        stamp.insert(r"Program Files\GpuVM Agent\gpuvm-agent.exe".into(), json!(h));
+    }
+    for key in ["sunshine.exe", r"tools\sunshine_wgc_capture.exe"] {
+        match file_hash(&repo.join("sunshine").join(key)) {
+            Some(h) => stamp.insert(format!(r"Program Files\Sunshine\{key}"), json!(h)),
+            None => break,
+        };
+    }
+    if agent.is_some() {
+        if let Some(w) = winget_stamp() {
+            stamp.insert(WINGET_KEY.into(), json!(w));
+        }
+    }
+    stamp
+}
+
+fn stale(template: &Value, bundled: &Map<String, Value>) -> bool {
+    let agent = template["use"].as_str() == Some("agent");
+    let streams = template["streaming"].is_object() && template["streaming"]["provider"].as_str() == Some("sunshine");
+    let keys: Vec<&String> = bundled
+        .keys()
+        .filter(|k| (agent && (k.ends_with(r"\gpuvm-agent.exe") || k.as_str() == WINGET_KEY)) || (streams && k.starts_with(r"Program Files\Sunshine\")))
+        .collect();
+    if keys.is_empty() {
+        return false;
+    }
+    let Some(have) = template["components"].as_object() else { return true };
+    let text = |v: Option<&Value>| match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    if keys.iter().any(|k| !text(have.get(*k)).eq_ignore_ascii_case(&text(bundled.get(*k)))) {
+        return true;
+    }
+    keys.iter().any(|k| k.starts_with(r"Program Files\Sunshine\")) && !js::truthy(&template["gamepad"])
+}
+
+fn updating(dir: &Path) -> bool {
+    let Ok(marker) = js::read(&dir.join("updating.json")) else { return false };
+    let Some(started) = marker["startedAt"].as_str().and_then(time::utc_ticks) else { return false };
+    if time::now_ticks() - started > 60 * time::MINUTE {
+        return false;
+    }
+    marker["pid"].as_u64().is_some_and(|pid| crate::core::procs::alive(pid as u32))
+}
+
+fn valid_layer(name: &str) -> bool {
+    let stem_ok = name.len() <= 85 && name.to_lowercase().ends_with(".vhdx") && !name.contains("..");
+    let body = &name[..name.len().saturating_sub(5)];
+    stem_ok && (1..=80).contains(&body.chars().count()) && body.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '-')
+}
+
+pub struct Template {
+    pub name: String,
+    pub dir: PathBuf,
+    pub meta: Value,
+    pub layers: Vec<PathBuf>,
+}
+
+pub fn read(root: &Path, name: &str) -> Result<Template, String> {
+    let dir = root.join(".templates").join(name);
+    let meta_path = dir.join("template.json");
+    if !meta_path.exists() {
+        return Err(format!("The template '{name}' doesn't exist."));
+    }
+    let meta = js::read(&meta_path)?;
+    let names: Vec<String> = match meta["layers"].as_array().filter(|a| !a.is_empty()) {
+        Some(a) => a.iter().map(|l| match l { Value::String(s) => s.clone(), other => other.to_string() }).collect(),
+        None => vec![format!("{name}.vhdx")],
+    };
+    if let Some(bad) = names.iter().find(|l| !valid_layer(l)) {
+        return Err(format!("The template '{name}' names a disk GpuVM doesn't use ({bad})."));
+    }
+    let layers: Vec<PathBuf> = names.iter().map(|l| dir.join(l)).collect();
+    if let Some(missing) = layers.iter().find(|p| !p.exists()) {
+        return Err(format!("The template '{name}' is missing its disk ({}).", missing.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    Ok(Template { name: name.to_string(), dir, meta, layers })
+}
+
+// The machines whose disk sits on one of these layers, with the old Hyper-V folders' disks too.
+fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> Vec<String> {
+    let wanted: Vec<String> = layers.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
+    let mut disks: Vec<(PathBuf, String)> = vms.iter().flat_map(|v| v.disk_paths().into_iter().map(|d| (d, v.m.name.clone()))).collect();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
+        for dir in dirs {
+            let owner = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if owner.starts_with('.') {
+                continue;
+            }
+            let Ok(files) = std::fs::read_dir(dir.join("Virtual Hard Disks")) else { continue };
+            for f in files.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vhdx"))) {
+                if !disks.iter().any(|(p, _)| p.to_string_lossy().eq_ignore_ascii_case(&f.to_string_lossy())) {
+                    disks.push((f, owner.clone()));
+                }
+            }
+        }
+    }
+    let mut users: Vec<String> = Vec::new();
+    for (path, owner) in disks {
+        let mut current = path;
+        for _ in 0..16 {
+            let Ok(Some(parent)) = disk::parent_of(&current) else { break };
+            if wanted.contains(&parent.to_string_lossy().to_lowercase()) {
+                if !users.contains(&owner) {
+                    users.push(owner.clone());
+                }
+                break;
+            }
+            current = parent;
+        }
+    }
+    users
+}
+
+pub fn list(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &[])?;
+    let root = paths::default_root()?;
+    let Ok(entries) = std::fs::read_dir(root.join(".templates")) else { return Ok(Vec::new()) };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| paths::valid_name(n))
+        .collect();
+    names.sort_by_key(|n| n.to_uppercase());
+    let vms = machines::vms(&root);
+    let bundled = bundled_stamp();
+    let mut out = Vec::new();
+    for name in names {
+        let Ok(t) = read(&root, &name) else { continue };
+        let guest = &t.meta["config"]["guest"];
+        let file_bytes: u64 = t.layers.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
+        out.push(json!({
+            "name": t.name,
+            "fromVM": t.meta["fromVM"],
+            "createdAt": t.meta["createdAt"],
+            "edition": t.meta["edition"],
+            "sizeGB": t.meta["sizeGB"],
+            "fileGB": round(gb(file_bytes), 1),
+            "cleanup": if js::truthy(&guest["cleanup"]) { guest["cleanup"].clone() } else { json!("none") },
+            "usedBy": children(&root, &t.layers, &vms),
+            "layers": t.layers.len(),
+            "updatedAt": t.meta["updatedAt"],
+            "stale": stale(&t.meta, &bundled),
+            "updating": updating(&t.dir),
+        }));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_names_are_checked() {
+        assert!(valid_layer("agent-tpl.vhdx"));
+        assert!(valid_layer("agent-tpl.3.vhdx"));
+        assert!(!valid_layer("..\\x.vhdx"));
+        assert!(!valid_layer("a..b.vhdx"));
+        assert!(!valid_layer("x.vhd"));
+    }
+
+    #[test]
+    fn a_template_is_stale_when_its_agent_differs() {
+        let mut bundled = Map::new();
+        bundled.insert(r"Program Files\GpuVM Agent\gpuvm-agent.exe".into(), json!("AA"));
+        bundled.insert(r"Program Files\Sunshine\sunshine.exe".into(), json!("BB"));
+        let agent = json!({ "use": "agent", "components": { r"Program Files\GpuVM Agent\gpuvm-agent.exe": "aa" } });
+        assert!(!stale(&agent, &bundled));
+        let old = json!({ "use": "agent", "components": { r"Program Files\GpuVM Agent\gpuvm-agent.exe": "CC" } });
+        assert!(stale(&old, &bundled));
+        let streams = json!({ "streaming": { "provider": "sunshine" }, "components": { r"Program Files\Sunshine\sunshine.exe": "BB" } });
+        assert!(stale(&streams, &bundled));
+        assert!(!stale(&json!({ "streaming": { "provider": "sunshine" }, "gamepad": true, "components": { r"Program Files\Sunshine\sunshine.exe": "BB" } }), &bundled));
+        assert!(!stale(&json!({}), &bundled));
+    }
+}

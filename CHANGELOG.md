@@ -15,6 +15,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Profiles no longer have the options only Hyper-V used (CPU reserve and weight, threads per core, switch, TPM, MMIO).
 - The **GPU for the VM** percentage is gone from the app and from profiles (`gpu.allocationPercent`): every machine shares the whole GPU with your PC, and the share had no effect.
 - The app's id no longer carries a personal name; saved preferences are copied over the first time.
+- **The app opens without starting PowerShell.** GpuVM's service answers the app's queries itself (the machines and their usage, the home screen, profiles, templates, disks, ISOs, monitors, administrator prompts): 1–15 ms each instead of 5–1100 ms, without the 1.4 s PowerShell took to start. PowerShell, about 190 MB, now starts only for actions that still need it.
 
 ### Added
 - Every machine now has restore points, renaming, pausing, shared disks, sending files and compacted disks when exporting or making templates (they were Hyper-V only).
