@@ -2,6 +2,7 @@
 
 pub mod acl;
 pub mod broker;
+pub mod guest;
 pub mod json;
 pub mod paths;
 pub mod power;

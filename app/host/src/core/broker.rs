@@ -42,10 +42,28 @@ pub fn call(cmd: &str, args: Value) -> Result<Vec<Value>, String> {
 
 // A machine's agent: the method's result, or the agent's error.
 pub fn agent(name: &str, method: &str, params: Value, timeout_sec: u64) -> Result<Value, String> {
-    let replies = call("Invoke-GpuVMAgent", json!({ "Name": name, "Method": method, "Params": params, "TimeoutSec": timeout_sec }))?;
+    agent_blob(name, method, params, None, timeout_sec).map(|(result, _)| result)
+}
+
+// The same with bytes both ways (at most 16 MiB each): the agent's blob comes back saved, read here and deleted.
+pub fn agent_blob(name: &str, method: &str, params: Value, blob: Option<&[u8]>, timeout_sec: u64) -> Result<(Value, Option<Vec<u8>>), String> {
+    let mut args = json!({ "Name": name, "Method": method, "Params": params, "TimeoutSec": timeout_sec });
+    if let Some(b) = blob {
+        args["Blob"] = json!(crate::wire::base64(b));
+    }
+    let replies = call("Invoke-GpuVMAgent", args)?;
     let reply = replies.into_iter().next().ok_or_else(|| format!("No answer from the agent on '{name}'."))?;
     if reply["ok"] != json!(true) {
         return Err(reply["error"]["message"].as_str().unwrap_or("The agent failed.").to_string());
     }
-    Ok(reply["result"].clone())
+    let bytes = if let Some(b64) = reply["blob"].as_str() {
+        Some(crate::wire::unbase64(b64).ok_or("The agent's answer isn't valid.")?)
+    } else if let Some(saved) = reply["blobPath"].as_str() {
+        let bytes = std::fs::read(saved).map_err(|e| format!("{saved}: {e}"))?;
+        let _ = std::fs::remove_file(saved);
+        Some(bytes)
+    } else {
+        None
+    };
+    Ok((reply["result"].clone(), bytes))
 }

@@ -1,0 +1,155 @@
+// Windows PowerShell inside a machine, through its agent: a guest script (text embedded with include_str!) runs as
+// SYSTEM with its arguments, and what it outputs comes back as JSON. The module's Invoke-Guest, without CliXml.
+
+use serde_json::{json, Value};
+
+use super::broker;
+
+const DIR: &str = r"C:\GpuVM\hcs-run";
+const MARK: &str = "@@gpuvm:";
+const MARK_FILE: &str = "@@gpuvm-file";
+
+// JSON objects arrive as ordered hashtables and lists as arrays, so scripts index them as they did with CliXml.
+const RUNNER: &str = r#"$ProgressPreference = 'SilentlyContinue'
+$dir = 'C:\GpuVM\hcs-run'
+$id = '@ID@'
+function ConvertTo-GpuVMGuestValue($v) {
+    if ($v -is [Collections.Generic.IDictionary[string, object]]) {
+        $h = [ordered]@{}
+        foreach ($k in $v.Keys) { $h[$k] = ConvertTo-GpuVMGuestValue $v[$k] }
+        return $h
+    }
+    if ($v -is [object[]]) {
+        $l = [Collections.Generic.List[object]]::new()
+        foreach ($x in $v) { $l.Add((ConvertTo-GpuVMGuestValue $x)) }
+        return , $l.ToArray()
+    }
+    $v
+}
+Add-Type -AssemblyName System.Web.Extensions
+$js = [Web.Script.Serialization.JavaScriptSerializer]::new()
+$js.MaxJsonLength = [int]::MaxValue
+$js.RecursionLimit = 100
+$in = Join-Path $dir "$id.in.json"
+$out = try {
+    $request = $js.DeserializeObject([IO.File]::ReadAllText($in, [Text.Encoding]::UTF8))
+    Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue
+    $list = [Collections.Generic.List[object]]::new()
+    foreach ($x in @($request['args'])) { $list.Add((ConvertTo-GpuVMGuestValue $x)) }
+    $a = $list.ToArray()
+    $sb = [scriptblock]::Create([string]$request['script'])
+    $items = @(& $sb @a | ForEach-Object { if ($_ -is [string]) { [string]::new($_.ToCharArray()) } else { $_ } })
+    [ordered]@{ ok = $true; output = $items }
+}
+catch { [ordered]@{ ok = $false; error = "$_" } }
+Remove-Item -LiteralPath $in -Force -ErrorAction SilentlyContinue
+$bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $out -Depth 12 -Compress))
+if ($bytes.Length -gt 700KB) {
+    [IO.File]::WriteAllBytes((Join-Path $dir "$id.out.json"), $bytes)
+    [Console]::Out.Write("`n@@gpuvm-file")
+}
+else { [Console]::Out.Write("`n@@gpuvm:" + [Convert]::ToBase64String($bytes)) }
+"#;
+
+fn encoded(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    crate::wire::base64(&bytes)
+}
+
+fn envelope(name: &str, text: &str) -> Result<Vec<Value>, String> {
+    let reply: Value = serde_json::from_str(text).map_err(|_| format!("The answer from '{name}' is missing or too large."))?;
+    if reply["ok"] != json!(true) {
+        return Err(reply["error"].as_str().unwrap_or_default().to_string());
+    }
+    Ok(match &reply["output"] {
+        Value::Array(items) => items.clone(),
+        Value::Null => Vec::new(),
+        one => vec![one.clone()],
+    })
+}
+
+/// Runs `script` in machine `name` as SYSTEM with positional `args`, waiting at most `timeout_sec` (1-585); returns its output items.
+pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result<Vec<Value>, String> {
+    let timeout = timeout_sec.clamp(1, 585);
+    let id = crate::wire::hex(&crate::wire::random::<16>());
+    let input = serde_json::to_vec(&json!({ "script": script, "args": args })).map_err(|e| e.to_string())?;
+    broker::agent_blob(name, "sys.write", json!({ "path": format!(r"{DIR}\{id}.in.json") }), Some(&input), 60)?;
+    let run = broker::agent(name, "sys.exec", json!({
+        "file": r"WindowsPowerShell\v1.0\powershell.exe",
+        "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded(&RUNNER.replace("@ID@", &id))],
+        "timeoutMs": timeout * 1000,
+    }), timeout + 15)?;
+    if run["timedOut"] == json!(true) {
+        let _ = broker::agent(name, "sys.exec", json!({ "file": "cmd.exe", "args": ["/c", "del", "/q", format!(r"{DIR}\{id}.in.json")] }), 30);
+        return Err(format!("The command in '{name}' didn't finish in {timeout} s."));
+    }
+    let stdout = run["stdout"].as_str().unwrap_or_default();
+    let last = stdout.lines().rev().map(str::trim).find(|l| l.starts_with(MARK) || *l == MARK_FILE).unwrap_or_default();
+    if let Some(b64) = last.strip_prefix(MARK) {
+        let bytes = crate::wire::unbase64(b64).ok_or_else(|| format!("The answer from '{name}' is missing or too large."))?;
+        return envelope(name, &String::from_utf8_lossy(&bytes));
+    }
+    if last == MARK_FILE {
+        let path = format!(r"{DIR}\{id}.out.json");
+        let back = broker::agent_blob(name, "sys.read", json!({ "path": path }), None, 60);
+        let _ = broker::agent(name, "sys.exec", json!({ "file": "cmd.exe", "args": ["/c", "del", "/q", path] }), 30);
+        let bytes = back?.1.ok_or_else(|| format!("The answer from '{name}' is missing or too large."))?;
+        return envelope(name, &String::from_utf8_lossy(&bytes));
+    }
+    let err: String = run["stderr"].as_str().unwrap_or_default().trim().chars().take(300).collect();
+    Err(if err.is_empty() { format!("The answer from '{name}' is missing or too large.") } else { err })
+}
+
+// The module's ConvertTo-GuestString: a bounded text without control characters, from a value the guest sent.
+pub fn text(v: &Value, max: usize) -> String {
+    let s = match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => if *b { "True".into() } else { "False".into() },
+        _ => return String::new(),
+    };
+    s.chars().map(|c| if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}') { ' ' } else { c }).take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_runner_goes_as_utf16_base64() {
+        let e = encoded("a€");
+        assert_eq!(crate::wire::unbase64(&e).unwrap(), vec![0x61, 0, 0xac, 0x20]);
+        assert!(RUNNER.contains("'@ID@'") && !RUNNER.replace("@ID@", "x").contains("@ID@"));
+    }
+
+    #[test]
+    fn reads_the_guest_envelope() {
+        assert_eq!(envelope("vm", r#"{"ok":true,"output":[1,"a"]}"#).unwrap(), vec![json!(1), json!("a")]);
+        assert_eq!(envelope("vm", r#"{"ok":true,"output":[]}"#).unwrap(), Vec::<Value>::new());
+        assert_eq!(envelope("vm", r#"{"ok":false,"error":"boom"}"#).unwrap_err(), "boom");
+        assert!(envelope("vm", "nope").is_err());
+    }
+
+    // Needs the GpuVM service and a running machine with its agent: GPUVM_TEST_VM=<name> cargo test -- --ignored live
+    #[test]
+    #[ignore]
+    fn live_runs_a_script_in_the_machine() {
+        let Ok(vm) = std::env::var("GPUVM_TEST_VM") else { return };
+        let script = "param($m, $list, $text)\n$m['n'] + 1\n$m.Contains('n')\n$list.Count\n$text\n[pscustomobject]@{ who = [Security.Principal.WindowsIdentity]::GetCurrent().Name }";
+        let out = run(&vm, script, &[json!({ "n": 41 }), json!(["a", "b"]), json!("añ€")], 60).unwrap();
+        assert_eq!(out[..4], [json!(42), json!(true), json!(2), json!("añ€")]);
+        assert_eq!(out[4]["who"], "NT AUTHORITY\\SYSTEM");
+        assert_eq!(run(&vm, "throw 'boom'", &[], 60).unwrap_err(), "boom");
+        let big = run(&vm, "'x' * 1MB", &[], 60).unwrap();
+        assert_eq!(big[0].as_str().unwrap().len(), 1 << 20);
+        assert!(run(&vm, "Start-Sleep 5", &[], 2).unwrap_err().contains("didn't finish in 2 s"));
+    }
+
+    #[test]
+    fn guest_text_is_bounded_and_plain() {
+        assert_eq!(text(&json!("a\u{7}b\u{200b}c"), 200), "a b c");
+        assert_eq!(text(&json!("abcdef"), 3), "abc");
+        assert_eq!(text(&json!(5), 10), "5");
+        assert_eq!(text(&json!({ "x": 1 }), 10), "");
+    }
+}
