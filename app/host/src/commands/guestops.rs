@@ -69,13 +69,20 @@ fn announce(ctx: &mut Ctx, last: &mut Option<String>, message: &str) {
 
 // Wait-GuestSignIn: someone signed in with a desktop; a Windows that restarts meanwhile is waited for again.
 pub fn wait_sign_in(root: &Path, name: &str, ctx: &mut Ctx, timeout_sec: u64) -> Result<bool, String> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let status = || match run(name, SIGN_IN, &[]) {
+        Ok(out) => ps_string(&last(&out)),
+        Err(_) => "restarting".to_string(),
+    };
+    let restarted = |ctx: &mut Ctx, left: u64| inside::wait_ready(root, name, ctx, left, "Windows is restarting");
+    sign_in_loop(ctx, Duration::from_secs(timeout_sec), Duration::from_secs(2), status, restarted)
+}
+
+// The sign-in wait apart from the machine: `status` is the guest's answer, `restarted` waits for Windows again.
+fn sign_in_loop(ctx: &mut Ctx, timeout: Duration, tick: Duration, mut status: impl FnMut() -> String, mut restarted: impl FnMut(&mut Ctx, u64) -> Result<(), String>) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
     let mut announced: Option<String> = None;
     while Instant::now() < deadline {
-        let status = match run(name, SIGN_IN, &[]) {
-            Ok(out) => ps_string(&last(&out)),
-            Err(_) => "restarting".to_string(),
-        };
+        let status = status();
         if status == "ready" {
             return Ok(true);
         }
@@ -86,13 +93,13 @@ pub fn wait_sign_in(root: &Path, name: &str, ctx: &mut Ctx, timeout_sec: u64) ->
         };
         announce(ctx, &mut announced, message);
         if status == "restarting" {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(tick + tick / 2);
             let left = deadline.saturating_duration_since(Instant::now()).as_secs().max(30);
-            inside::wait_ready(root, name, ctx, left, "Windows is restarting")?;
+            restarted(ctx, left)?;
             announced = None;
             continue;
         }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(tick);
     }
     ctx.warning("Windows didn't sign in on the VM in time; the display and sound might not be ready.");
     Ok(false)
@@ -548,6 +555,36 @@ mod tests {
         assert_eq!(parse_mode("1920x1080"), None);
         assert_eq!(parse_mode("x1080@60"), None);
         assert_eq!(parse_mode("1920x1080@6a"), None);
+    }
+
+    fn sign_in(answers: &[&'static str], timeout: Duration) -> (Result<bool, String>, Vec<String>, usize) {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let mut left = answers.iter();
+        let mut restarts = 0;
+        let r = sign_in_loop(&mut Ctx::new(&id, &mut out), timeout, Duration::from_millis(2), || left.next().copied().unwrap_or("signing-in").to_string(), |_, _| {
+            restarts += 1;
+            Ok(())
+        });
+        let events = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["message"].as_str().unwrap_or_default().to_string()).collect();
+        (r, events, restarts)
+    }
+
+    #[test]
+    fn the_sign_in_wait_says_what_windows_does_and_waits_through_a_restart() {
+        let (r, events, restarts) = sign_in(&["updating", "updating", "restarting", "signing-in", "ready"], Duration::from_secs(30));
+        assert_eq!(r, Ok(true));
+        assert_eq!(restarts, 1);
+        assert_eq!(events, vec!["Finishing updates", "Windows is restarting", "Signing in to Windows"], "each said once");
+    }
+
+    #[test]
+    fn the_sign_in_wait_gives_up_with_a_warning_instead_of_hanging() {
+        let t = Instant::now();
+        let (r, events, _) = sign_in(&[], Duration::from_millis(100));
+        assert_eq!(r, Ok(false));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(events.last().unwrap().contains("didn't sign in on the VM in time"));
     }
 
     #[test]

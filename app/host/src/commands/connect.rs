@@ -266,6 +266,23 @@ pub struct Endpoint {
     pub host_address: String,
 }
 
+// The first address the machine reports on the host's network with it; an address elsewhere is refused.
+fn choose_endpoint(name: &str, ipv4: Vec<String>, networks: &[(Ipv4Addr, u8)]) -> Result<Option<Endpoint>, String> {
+    let reported: Vec<String> = ipv4.into_iter().filter(|ip| plain_ipv4(ip) && !ip.starts_with("169.254.")).collect();
+    for ip in &reported {
+        for (host, prefix) in networks {
+            if in_host_subnet(ip, &host.to_string(), *prefix) {
+                return Ok(Some(Endpoint { address: ip.clone(), host_address: host.to_string() }));
+            }
+        }
+    }
+    if !reported.is_empty() {
+        let subnets = networks.iter().map(|(h, p)| format!("{h}/{p}")).collect::<Vec<_>>().join(", ");
+        return Err(format!("The VM '{name}' reports the IP {}, which isn't on the host's network with the VM ({subnets}). For safety it won't connect: check the VM's network adapter.", guestops_text(&reported.join(", "))));
+    }
+    Ok(None)
+}
+
 // Get-GpuVMEndpoint: the IP the machine reports, accepted only on the host's network with it.
 pub fn endpoint(root: &Path, name: &str, timeout_sec: u64, ctx: &mut Ctx) -> Result<Endpoint, String> {
     let m = load_vm(root, name)?;
@@ -282,17 +299,8 @@ pub fn endpoint(root: &Path, name: &str, timeout_sec: u64, ctx: &mut Ctx) -> Res
         let m = load_vm(root, name)?;
         let running = power_state(&m);
         let info = if running == "Off" { None } else { broker::agent(name, "sys.info", json!({}), 10).ok() };
-        let reported: Vec<String> = info.as_ref().map(|i| inside::strings(i.get("ipv4"))).unwrap_or_default().into_iter().filter(|ip| plain_ipv4(ip) && !ip.starts_with("169.254.")).collect();
-        for ip in &reported {
-            for (host, prefix) in &networks {
-                if in_host_subnet(ip, &host.to_string(), *prefix) {
-                    return Ok(Endpoint { address: ip.clone(), host_address: host.to_string() });
-                }
-            }
-        }
-        if !reported.is_empty() {
-            let subnets = networks.iter().map(|(h, p)| format!("{h}/{p}")).collect::<Vec<_>>().join(", ");
-            return Err(format!("The VM '{name}' reports the IP {}, which isn't on the host's network with the VM ({subnets}). For safety it won't connect: check the VM's network adapter.", guestops_text(&reported.join(", "))));
+        if let Some(found) = choose_endpoint(name, info.as_ref().map(|i| inside::strings(i.get("ipv4"))).unwrap_or_default(), &networks)? {
+            return Ok(found);
         }
         match running {
             "Off" => return Err(format!("The VM '{name}' is off. Open it from GpuVM to turn it on.")),
@@ -760,6 +768,10 @@ fn wait_agent(root: &Path, name: &str, timeout_sec: u64) -> Result<(), String> {
     }
     Err(format!("GpuVM's agent on '{name}' didn't answer in {timeout_sec} s."))
 }
+
+#[cfg(test)]
+#[path = "connect_tests.rs"]
+mod waits;
 
 #[cfg(test)]
 mod tests {
