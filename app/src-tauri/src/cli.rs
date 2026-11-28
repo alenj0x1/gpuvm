@@ -36,7 +36,7 @@ const COMMANDS: &[Command] = &[
 ];
 
 pub fn is_command(arg: &str) -> bool {
-    matches!(arg, "help" | "--help" | "-h" | "/?") || COMMANDS.iter().any(|c| c.name == arg)
+    matches!(arg, "help" | "--help" | "-h" | "/?" | "call") || COMMANDS.iter().any(|c| c.name == arg)
 }
 
 fn value(text: &str) -> Result<Value, String> {
@@ -86,6 +86,7 @@ fn usage() -> String {
     for c in COMMANDS {
         text.push_str(&format!("  {:<12} {}\n", c.name, c.help));
     }
+    text.push_str(&format!("  {:<12} {}\n", "call", "Runs any command the app sends: call Get-GpuVMTemplate, call Set-GpuVMAgentSettings '{\"ApprovalTimeoutSec\":60}'"));
     text.push_str("\nValues: true/false for switches, JSON for -Override and -Credential. Add -Json for the raw answer.\n");
     text
 }
@@ -129,12 +130,9 @@ fn call(conn: &mut crate::backend::Conn, request: &Value, err: &mut impl Write) 
     })
 }
 
-fn execute(command: &Command, mut args: Map<String, Value>, err: &mut impl Write) -> Result<Value, String> {
-    if let Some(action) = command.action {
-        args.insert("Action".into(), json!(action));
-    }
+fn execute(cmd: &str, args: Map<String, Value>, err: &mut impl Write) -> Result<Value, String> {
     let mut conn = crate::backend::connect()?;
-    let request = json!({ "id": "cli", "cmd": command.cmd, "args": args });
+    let request = json!({ "id": "cli", "cmd": cmd, "args": args });
     let result = call(&mut conn, &request, err)?;
     let Some(code) = result["consent"].as_str().map(str::to_string) else { return crate::into_data(result) };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -147,26 +145,55 @@ fn execute(command: &Command, mut args: Map<String, Value>, err: &mut impl Write
     crate::into_data(call(&mut conn, &again, err)?)
 }
 
+type Request = Option<(String, Map<String, Value>, bool)>;
+
+fn named_request(name: &str, rest: &[String]) -> Result<Request, String> {
+    let Some(command) = COMMANDS.iter().find(|c| c.name == name) else { return Ok(None) };
+    let mut args = parse(rest)?;
+    let raw = args.remove("Json").is_some();
+    if let Some(action) = command.action {
+        args.insert("Action".into(), json!(action));
+    }
+    Ok(Some((command.cmd.to_string(), args, command.name == "check" && !raw)))
+}
+
+// call <Command> [-Parameter value ...] or call <Command> '<JSON object>': any command the service runs, as the app sends it.
+fn raw_request(rest: &[String]) -> Result<Request, String> {
+    let Some(cmd) = rest.first() else { return Err("call needs a command, like Get-GpuVM.".into()) };
+    let (verb, noun) = cmd.split_once('-').unwrap_or_default();
+    if verb.is_empty() || !noun.starts_with("GpuVM") || !cmd.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+        return Err(format!("Not a GpuVM command: {cmd}"));
+    }
+    let args = match rest.get(1) {
+        Some(json) if rest.len() == 2 && json.starts_with('{') => match value(json)? {
+            Value::Object(map) => map,
+            _ => return Err(format!("Not a JSON object: {json}")),
+        },
+        _ => parse(&rest[1..])?,
+    };
+    Ok(Some((cmd.clone(), args, false)))
+}
+
 pub fn run(argv: &[String]) -> i32 {
     attach_console();
     let mut out = std::io::stdout().lock();
     let mut err = std::io::stderr().lock();
     let name = argv.first().map(String::as_str).unwrap_or("help");
-    let Some(command) = COMMANDS.iter().find(|c| c.name == name) else {
-        let _ = write!(out, "{}", usage());
-        return 0;
-    };
-    let mut args = match parse(&argv[1..]) {
-        Ok(a) => a,
+    let request = if name == "call" { raw_request(&argv[1..]) } else { named_request(name, &argv[1..]) };
+    let (cmd, args, table_view) = match request {
+        Ok(Some(r)) => r,
+        Ok(None) => {
+            let _ = write!(out, "{}", usage());
+            return 0;
+        }
         Err(e) => {
             let _ = writeln!(err, "{e}\n\n{}", usage());
             return 2;
         }
     };
-    let raw = args.remove("Json").is_some();
-    match execute(command, args, &mut err) {
+    match execute(&cmd, args, &mut err) {
         Ok(data) => {
-            let text = if command.name == "check" && !raw { table(&data) } else { serde_json::to_string_pretty(&data).unwrap_or_default() + "\n" };
+            let text = if table_view { table(&data) } else { serde_json::to_string_pretty(&data).unwrap_or_default() + "\n" };
             let _ = write!(out, "{text}");
             0
         }
@@ -204,6 +231,21 @@ mod tests {
         for c in COMMANDS {
             assert!(c.cmd.contains("-GpuVM"), "{}", c.name);
         }
+    }
+
+    #[test]
+    fn call_sends_any_gpuvm_command_with_flags_or_a_json_object() {
+        let (cmd, args, table) = raw_request(&tokens(&["Set-GpuVMAgentSettings", r#"{"ApprovalTimeoutSec":60}"#])).unwrap().unwrap();
+        assert_eq!((cmd.as_str(), Value::Object(args), table), ("Set-GpuVMAgentSettings", json!({ "ApprovalTimeoutSec": 60 }), false));
+        let (_, args, _) = raw_request(&tokens(&["Remove-GpuVM", "-Name", "a", "-DeleteDisk"])).unwrap().unwrap();
+        assert_eq!(Value::Object(args), json!({ "Name": "a", "DeleteDisk": true }));
+        for bad in ["Get-Process", "Get-GpuVM;x", "GpuVM", "-GpuVM"] {
+            assert!(raw_request(&tokens(&[bad])).is_err(), "{bad}");
+        }
+        assert!(raw_request(&[]).is_err());
+        let (cmd, args, _) = named_request("turn-off", &tokens(&["win11"])).unwrap().unwrap();
+        assert_eq!((cmd.as_str(), Value::Object(args)), ("Invoke-GpuVMPower", json!({ "Name": "win11", "Action": "TurnOff" })));
+        assert!(named_request("nope", &[]).unwrap().is_none());
     }
 
     #[test]
