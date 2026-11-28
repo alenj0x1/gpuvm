@@ -22,6 +22,8 @@ pub struct MachineSpec {
     pub memory_mb: u64,
     pub cpus: u32,
     pub disk: PathBuf,
+    /// More disks by SCSI slot (1..63).
+    pub extra_disks: Vec<(u32, PathBuf)>,
     pub guest_state: PathBuf,
     pub runtime_state: PathBuf,
     pub secure_boot: bool,
@@ -58,6 +60,9 @@ impl MachineSpec {
             "Keyboard": {},
             "Mouse": {}
         });
+        for (slot, path) in &self.extra_disks {
+            devices["Scsi"]["Primary"]["Attachments"][slot.to_string()] = json!({ "Type": "VirtualDisk", "Path": path });
+        }
         if let Some(nic) = &self.nic {
             devices["NetworkAdapters"] = json!({ "Default": { "EndpointId": nic.endpoint, "MacAddress": nic.mac } });
         }
@@ -105,6 +110,7 @@ mod tests {
             memory_mb: 4096,
             cpus: 4,
             disk: PathBuf::from(r"C:\GpuVM\m1\disk.vhdx"),
+            extra_disks: vec![],
             guest_state: PathBuf::from(r"C:\GpuVM\m1\vm.vmgs"),
             runtime_state: PathBuf::from(r"C:\GpuVM\m1\vm.vmrs"),
             secure_boot: true,

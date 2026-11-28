@@ -1,4 +1,4 @@
-// Only SYSTEM and elevated administrators may open it: they can already drive any VM through Hyper-V, so it grants nothing new.
+// Only SYSTEM and elevated administrators may open it: they can already drive any machine, so it grants nothing new.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};

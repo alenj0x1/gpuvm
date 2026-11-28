@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::{disk, machine, ops};
 
-const USAGE: &str = "usage: gpuvm-host hcs create <root> <name> <template-layer> <memoryMB> <cpus> [--gpu nvidia|intel|default|none] [--service <guid>]...
+const USAGE: &str = "usage: gpuvm-host hcs create <root> <name> <template-layer>|--in-place <memoryMB> <cpus> [--gpu nvidia|intel|default|none] [--service <guid>]...
        gpuvm-host hcs start|state|off|delete <root> <name>
        gpuvm-host hcs write <root> <name> <path-in-guest> <host-file>
        gpuvm-host hcs list <root>
@@ -17,6 +17,10 @@ const USAGE: &str = "usage: gpuvm-host hcs create <root> <name> <template-layer>
        gpuvm-host hcs vhd-new <path> --size-gb <n> | --parent <path>
        gpuvm-host hcs vhd-resize <path> <bytes> | vhd-info <path>
        gpuvm-host hcs vhd-convert <source.vhdx> <dest.vhdx>
+       gpuvm-host hcs vhd-merge <child.vhdx> | vhd-set-parent <child.vhdx> <parent.vhdx> | vhd-compact <path>
+       gpuvm-host hcs pause|resume <root> <name>
+       gpuvm-host hcs rename <root> <name> <new-name>
+       gpuvm-host hcs disk-add|disk-remove <root> <name> <path.vhdx>
        gpuvm-host hcs gpus | network-delete";
 
 /// Sends one command to the host service's administrative pipe (SYSTEM and administrators only) and reads the reply.
@@ -115,6 +119,20 @@ fn run(args: &[String]) -> Result<Value, String> {
         disk::flatten(&source, &dest)?;
         return Ok(json!({ "created": dest }));
     }
+    if action == "vhd-merge" {
+        let into = disk::merge_into_parent(Path::new(arg(args, 1)?))?;
+        return Ok(json!({ "mergedInto": into }));
+    }
+    if action == "vhd-set-parent" {
+        disk::set_parent(Path::new(arg(args, 1)?), Path::new(arg(args, 2)?))?;
+        return Ok(json!({ "parent": arg(args, 2)? }));
+    }
+    if action == "vhd-compact" {
+        let path = PathBuf::from(arg(args, 1)?);
+        let before = disk::size_of(&path)?.1;
+        disk::compact(&path)?;
+        return Ok(json!({ "before": before, "after": disk::size_of(&path)?.1 }));
+    }
     if action == "endpoint-info" {
         return super::net::endpoint_properties(arg(args, 1)?);
     }
@@ -136,7 +154,9 @@ fn run(args: &[String]) -> Result<Value, String> {
     if action == "list" {
         return Ok(json!({ "machines": machine::list(&root).iter().map(|m| {
             let mut v = m.to_json();
-            v["running"] = json!(machine::running(m).is_some());
+            let state = machine::running(m).and_then(|s| s.state().ok().flatten());
+            v["running"] = json!(state.is_some());
+            v["paused"] = json!(state.as_deref() == Some("Paused"));
             v
         }).collect::<Vec<_>>() }));
     }
@@ -156,7 +176,14 @@ fn run(args: &[String]) -> Result<Value, String> {
                     _ => return Err(USAGE.into()),
                 }
             }
-            let source = if own { machine::DiskSource::Own(&layer) } else { machine::DiskSource::Template(&layer) };
+            // "--in-place" instead of a layer: the disk.vhdx already in the machine's folder.
+            let source = if layer.as_os_str() == "--in-place" {
+                machine::DiskSource::InPlace
+            } else if own {
+                machine::DiskSource::Own(&layer)
+            } else {
+                machine::DiskSource::Template(&layer)
+            };
             let m = machine::create_from(&root, name, source, memory, cpus, gpu, services)?;
             Ok(m.to_json())
         }
@@ -203,6 +230,25 @@ fn run(args: &[String]) -> Result<Value, String> {
             let mut m = machine::load(&root, name)?;
             machine::power_off(&mut m)?;
             Ok(json!({ "off": true }))
+        }
+        "pause" | "resume" => {
+            let m = machine::load(&root, name)?;
+            machine::pause(&m, action == "pause")?;
+            Ok(json!({ "paused": action == "pause" }))
+        }
+        "rename" => {
+            let m = machine::rename(&root, name, arg(args, 3)?)?;
+            Ok(m.to_json())
+        }
+        "disk-add" => {
+            let mut m = machine::load(&root, name)?;
+            let slot = machine::attach_disk(&mut m, Path::new(arg(args, 3)?))?;
+            Ok(json!({ "slot": slot }))
+        }
+        "disk-remove" => {
+            let mut m = machine::load(&root, name)?;
+            machine::detach_disk(&mut m, Path::new(arg(args, 3)?))?;
+            Ok(json!({ "removed": true }))
         }
         "install-agent" => {
             let mut m = machine::load(&root, name)?;

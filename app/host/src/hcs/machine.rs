@@ -32,6 +32,25 @@ pub struct Machine {
     pub endpoint: Option<String>,
     /// The id the host sees for the machine (its compute system's RuntimeId), once GpuVM's agent is installed.
     pub vm_id: Option<String>,
+    /// The compute system's id. HCS derives the RuntimeId (the agent's machine id) from it, so it stays the same when
+    /// the machine is renamed. Records made before it existed use `gpuvm-<name>`.
+    pub system: Option<String>,
+    /// Other disks on the machine's SCSI controller (shared disks), each at its own slot.
+    pub disks: Vec<ExtraDisk>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtraDisk {
+    pub path: PathBuf,
+    pub slot: u32,
+}
+
+const MAX_SLOT: u32 = 63;
+
+fn valid_extra_disk(path: &Path) -> bool {
+    path.is_absolute()
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vhdx"))
+        && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 impl Machine {
@@ -46,11 +65,12 @@ impl Machine {
     }
     /// The compute system's id: prefixed so GpuVM never touches systems it did not make (WSL, Sandbox...).
     pub fn system_id(&self) -> String {
-        system_id(&self.name)
+        self.system.clone().unwrap_or_else(|| system_id(&self.name))
     }
 
     pub fn to_json(&self) -> Value {
-        json!({ "name": self.name, "memoryMB": self.memory_mb, "cpus": self.cpus, "mac": self.mac, "gpu": self.gpu, "services": self.services, "endpoint": self.endpoint, "vmId": self.vm_id, "isolated": self.isolated, "ip": self.ip })
+        json!({ "name": self.name, "memoryMB": self.memory_mb, "cpus": self.cpus, "mac": self.mac, "gpu": self.gpu, "services": self.services, "endpoint": self.endpoint, "vmId": self.vm_id, "isolated": self.isolated, "ip": self.ip,
+            "systemId": self.system, "disks": self.disks.iter().map(|d| json!({ "path": d.path, "slot": d.slot })).collect::<Vec<_>>() })
     }
 
     pub fn from_json(dir: &Path, v: &Value) -> Result<Self, String> {
@@ -74,6 +94,23 @@ impl Machine {
             ip: v["ip"].as_str().filter(|i| i.parse::<std::net::Ipv4Addr>().is_ok()).map(String::from),
             endpoint: v["endpoint"].as_str().filter(|e| net::parse_guid(e).is_some()).map(String::from),
             vm_id: v["vmId"].as_str().filter(|e| net::parse_guid(e).is_some()).map(String::from),
+            system: match v["systemId"].as_str() {
+                Some(id) if valid_system_id(id) => Some(id.to_string()),
+                Some(bad) => return Err(format!("{RECORD}: not a GpuVM system id: {bad}")),
+                None => None,
+            },
+            disks: {
+                let mut disks: Vec<ExtraDisk> = Vec::new();
+                for d in v["disks"].as_array().into_iter().flatten() {
+                    let path = PathBuf::from(d["path"].as_str().unwrap_or_default());
+                    let slot = d["slot"].as_u64().unwrap_or(0) as u32;
+                    if !valid_extra_disk(&path) || !(1..=MAX_SLOT).contains(&slot) || disks.iter().any(|x| x.slot == slot) {
+                        return Err(format!("{RECORD}: bad extra disk {d}"));
+                    }
+                    disks.push(ExtraDisk { path, slot });
+                }
+                disks
+            },
         })
     }
 
@@ -83,6 +120,7 @@ impl Machine {
             memory_mb: self.memory_mb,
             cpus: self.cpus,
             disk: self.disk(),
+            extra_disks: self.disks.iter().map(|d| (d.slot, d.path.clone())).collect(),
             guest_state: self.guest_state(),
             runtime_state: self.runtime_state(),
             secure_boot: true,
@@ -104,6 +142,11 @@ impl Machine {
 
 pub fn system_id(name: &str) -> String {
     format!("gpuvm-{name}")
+}
+
+/// Ids GpuVM gives compute systems: always prefixed, so it never touches systems it did not make.
+fn valid_system_id(id: &str) -> bool {
+    id.strip_prefix("gpuvm-").is_some_and(|rest| !rest.is_empty() && rest.len() <= 80 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
 pub fn valid_name(name: &str) -> Result<(), String> {
@@ -159,11 +202,12 @@ pub fn disk_chain(disk_path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(chain)
 }
 
-/// A machine copied from a template layer: its own differencing disk, guest state files and record.
-/// Where a new machine's disk comes from: a copy of a template layer, or a disk made for it (moved into its folder).
+/// Where a new machine's disk comes from: a copy of a template layer, a disk made for it (moved into its folder), or
+/// the disk already in its folder (`disk.vhdx`: a machine removed keeping its disk, or one moved from Hyper-V).
 pub enum DiskSource<'a> {
     Template(&'a Path),
     Own(&'a Path),
+    InPlace,
 }
 
 pub fn create(root: &Path, name: &str, template_layer: &Path, memory_mb: u64, cpus: u32, gpu: Option<String>, services: Vec<String>) -> Result<Machine, String> {
@@ -173,24 +217,52 @@ pub fn create(root: &Path, name: &str, template_layer: &Path, memory_mb: u64, cp
 pub fn create_from(root: &Path, name: &str, source: DiskSource, memory_mb: u64, cpus: u32, gpu: Option<String>, services: Vec<String>) -> Result<Machine, String> {
     valid_name(name)?;
     let dir = root.join(name);
-    if dir.exists() {
-        return Err(format!("{} already exists", dir.display()));
+    let in_place = matches!(source, DiskSource::InPlace);
+    if in_place {
+        let meta = fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(format!("{} is not a plain folder", dir.display()));
+        }
+        if dir.join(RECORD).exists() {
+            return Err(format!("{name} is already a machine"));
+        }
+        if !fs::symlink_metadata(dir.join("disk.vhdx")).is_ok_and(|m| m.is_file()) {
+            return Err(format!("{} has no disk.vhdx", dir.display()));
+        }
+    } else {
+        if dir.exists() {
+            return Err(format!("{} already exists", dir.display()));
+        }
+        fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
-    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     // The service writes logs here as SYSTEM: nobody but SYSTEM and administrators may plant links in it.
     super::safe::protect_folder(&dir, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
-    let m = Machine { name: name.into(), dir: dir.clone(), memory_mb, cpus, mac: net::new_mac(), gpu, services, isolated: true, ip: None, endpoint: None, vm_id: None };
+    // A system id of its own, not only its name: a renamed machine keeps it, and a new machine with the old name gets
+    // another one.
+    let system = Some(format!("gpuvm-{name}-{}", &crate::win::random_hex()[..8]));
+    let m = Machine { name: name.into(), dir: dir.clone(), memory_mb, cpus, mac: net::new_mac(), gpu, services, isolated: true, ip: None, endpoint: None, vm_id: None, system, disks: Vec::new() };
     let made = (|| {
         match source {
             DiskSource::Template(layer) => disk::create_differencing(&m.disk(), layer)?,
             DiskSource::Own(file) => fs::rename(file, m.disk()).map_err(|e| format!("move {} into the machine: {e}", file.display()))?,
+            DiskSource::InPlace => {}
+        }
+        for f in [m.guest_state(), m.runtime_state()] {
+            let _ = fs::remove_file(&f);
         }
         ops::create_guest_state_file(&m.guest_state()).map_err(|e| e.to_string())?;
         ops::create_runtime_state_file(&m.runtime_state()).map_err(|e| e.to_string())?;
         m.save()
     })();
     if let Err(e) = made {
-        let _ = fs::remove_dir_all(&dir);
+        if in_place {
+            // The disk and everything else in the folder stay: only what was made here goes.
+            for f in [m.guest_state(), m.runtime_state(), dir.join(RECORD)] {
+                let _ = fs::remove_file(f);
+            }
+        } else {
+            let _ = fs::remove_dir_all(&dir);
+        }
         return Err(e);
     }
     Ok(m)
@@ -198,6 +270,9 @@ pub fn create_from(root: &Path, name: &str, source: DiskSource, memory_mb: u64, 
 
 fn grant_all(m: &Machine) -> Result<Vec<PathBuf>, String> {
     let mut files = disk_chain(&m.disk())?;
+    for d in &m.disks {
+        files.extend(disk_chain(&d.path)?);
+    }
     files.push(m.guest_state());
     files.push(m.runtime_state());
     for f in &files {
@@ -208,6 +283,9 @@ fn grant_all(m: &Machine) -> Result<Vec<PathBuf>, String> {
 
 fn revoke_all(m: &Machine) {
     let mut files = disk_chain(&m.disk()).unwrap_or_else(|_| vec![m.disk()]);
+    for d in &m.disks {
+        files.extend(disk_chain(&d.path).unwrap_or_else(|_| vec![d.path.clone()]));
+    }
     files.push(m.guest_state());
     files.push(m.runtime_state());
     for f in &files {
@@ -362,6 +440,140 @@ pub fn write_offline(volume: &Path, relative: &Path, bytes: &[u8]) -> Result<(),
     super::safe::write_file(volume, relative, bytes)
 }
 
+/// Pauses a running machine (its memory stays; nothing runs) or lets it go on.
+pub fn pause(m: &Machine, pause: bool) -> Result<(), String> {
+    let sys = ops::System::open(&m.system_id()).map_err(|_| format!("{} is off", m.name))?;
+    let r = if pause { sys.pause() } else { sys.resume() };
+    r.map_err(|e| e.to_string())
+}
+
+fn attachment_path(slot: u32) -> String {
+    format!("VirtualMachine/Devices/Scsi/Primary/Attachments/{slot}")
+}
+
+/// Adds a disk to the machine: at its next start, and right away when it runs.
+pub fn attach_disk(m: &mut Machine, path: &Path) -> Result<u32, String> {
+    if !valid_extra_disk(path) {
+        return Err(format!("{} is not a full path to a .vhdx", path.display()));
+    }
+    if path == m.disk() || m.disks.iter().any(|d| d.path == path) {
+        return Err(format!("{} is already on {}", path.display(), m.name));
+    }
+    let slot = (1..=MAX_SLOT).find(|s| !m.disks.iter().any(|d| d.slot == *s)).ok_or("no free disk slot")?;
+    if let Some(sys) = running(m) {
+        for f in disk_chain(path)? {
+            ops::grant_access(&m.system_id(), &f).map_err(|e| format!("{}: {e}", f.display()))?;
+        }
+        sys.modify(&json!({ "ResourcePath": attachment_path(slot), "RequestType": "Add", "Settings": { "Type": "VirtualDisk", "Path": path } }))
+            .map_err(|e| e.to_string())?;
+    }
+    m.disks.push(ExtraDisk { path: path.to_path_buf(), slot });
+    m.save()?;
+    Ok(slot)
+}
+
+/// Takes a disk off the machine (right away when it runs) and the machine's access to it.
+pub fn detach_disk(m: &mut Machine, path: &Path) -> Result<(), String> {
+    let Some(i) = m.disks.iter().position(|d| d.path == path) else { return Err(format!("{} is not on {}", path.display(), m.name)) };
+    if let Some(sys) = running(m) {
+        sys.modify(&json!({ "ResourcePath": attachment_path(m.disks[i].slot), "RequestType": "Remove" })).map_err(|e| e.to_string())?;
+    }
+    let gone = m.disks.remove(i);
+    m.save()?;
+    for f in disk_chain(&gone.path).unwrap_or_else(|_| vec![gone.path.clone()]) {
+        let _ = ops::revoke_access(&m.system_id(), &f);
+    }
+    Ok(())
+}
+
+/// Gives a stopped machine another name: its folder moves, its compute system id and agent stay, and the disks in its
+/// folder (restore points) are pointed at their new place.
+pub fn rename(root: &Path, old: &str, new: &str) -> Result<Machine, String> {
+    valid_name(new)?;
+    let mut m = load(root, old)?;
+    if ops::System::open(&m.system_id()).is_ok() {
+        return Err(format!("{old} is running; it is renamed with it off"));
+    }
+    let to = root.join(new);
+    if to.exists() {
+        return Err(format!("{} already exists", to.display()));
+    }
+    let from = m.dir.clone();
+    // The disks in the folder whose parents are in it too, read before anything moves.
+    let mut links = Vec::new();
+    for disk in folder_disks(&from) {
+        if let Some(parent) = disk::parent_of(&disk)? {
+            if let Some(rest) = strip_folder(&parent, &from) {
+                links.push((disk.strip_prefix(&from).unwrap().to_path_buf(), rest));
+            }
+        }
+    }
+    m.system = Some(m.system_id());
+    fs::rename(&from, &to).map_err(|e| format!("move {} to {}: {e}", from.display(), to.display()))?;
+    m.dir = to.clone();
+    m.name = new.into();
+    let moved = (|| {
+        relink(&to, &links)?;
+        m.save()?;
+        if let Some(id) = &m.vm_id {
+            crate::agent::rename_registration(id, new, &to)?;
+        }
+        Ok::<(), String>(())
+    })();
+    if let Err(e) = moved {
+        // Back as it was: the folder, its links and its record.
+        let _ = fs::rename(&to, &from);
+        let _ = relink(&from, &links);
+        if let Ok(mut back) = load(root, old) {
+            back.system = m.system.clone();
+            let _ = back.save();
+        }
+        return Err(e);
+    }
+    Ok(m)
+}
+
+/// `path` relative to `folder`, comparing without case (the parent a disk records may differ in case or form).
+fn strip_folder(path: &Path, folder: &Path) -> Option<PathBuf> {
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (p, f) = (canon(path), canon(folder));
+    let (ps, fs_) = (p.to_string_lossy().to_lowercase(), f.to_string_lossy().to_lowercase());
+    let rest = ps.strip_prefix(&fs_)?.strip_prefix('\\')?;
+    if rest.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(&p.to_string_lossy()[p.to_string_lossy().len() - rest.len()..]))
+}
+
+fn relink(dir: &Path, links: &[(PathBuf, PathBuf)]) -> Result<(), String> {
+    for (disk, parent) in links {
+        let path = dir.join(disk);
+        let read_only = fs::metadata(&path).map(|md| md.permissions().readonly()).unwrap_or(false);
+        set_read_only(&path, false);
+        let r = disk::set_parent(&path, &dir.join(parent));
+        set_read_only(&path, read_only);
+        r?;
+    }
+    Ok(())
+}
+
+fn set_read_only(path: &Path, value: bool) {
+    if let Ok(md) = fs::metadata(path) {
+        let mut p = md.permissions();
+        p.set_readonly(value);
+        let _ = fs::set_permissions(path, p);
+    }
+}
+
+/// The .vhdx files in a machine's folder and its `points` folder.
+fn folder_disks(dir: &Path) -> Vec<PathBuf> {
+    [dir.to_path_buf(), dir.join("points")].iter()
+        .filter_map(|d| fs::read_dir(d).ok())
+        .flat_map(|e| e.flatten().map(|f| f.path()))
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vhdx")) && p.is_file())
+        .collect()
+}
+
 /// Changes what a stopped machine gets at its next start.
 pub fn set(m: &mut Machine, memory_mb: Option<u64>, cpus: Option<u32>, gpu: Option<Option<String>>, isolated: Option<bool>) -> Result<(), String> {
     if let Some(i) = isolated {
@@ -463,7 +675,8 @@ mod tests {
 
     fn sample(dir: &Path) -> Machine {
         Machine { name: "m1".into(), dir: dir.into(), memory_mb: 4096, cpus: 4, mac: "00-15-5D-01-02-03".into(), gpu: Some(r"\\?\PCI#x".into()),
-            services: vec!["0651ab67-7c1e-4b0a-9a65-065065065067".into()], isolated: true, ip: None, endpoint: Some("833a570d-b7d1-42d7-b1bf-516561468fd4".into()), vm_id: Some("c4db4891-b8bd-52a3-8e0f-c1831f1a6050".into()) }
+            services: vec!["0651ab67-7c1e-4b0a-9a65-065065065067".into()], isolated: true, ip: None, endpoint: Some("833a570d-b7d1-42d7-b1bf-516561468fd4".into()), vm_id: Some("c4db4891-b8bd-52a3-8e0f-c1831f1a6050".into()),
+            system: Some("gpuvm-m1-0a1b2c3d".into()), disks: vec![ExtraDisk { path: PathBuf::from(r"C:\GpuVM\.shared\data.vhdx"), slot: 1 }] }
     }
 
     #[test]
@@ -517,7 +730,37 @@ mod tests {
         let d = m.spec(None).document();
         assert_eq!(d["VirtualMachine"]["Devices"]["Scsi"]["Primary"]["Attachments"]["0"]["Path"], json!(r"C:\GpuVM\m1\disk.vhdx"));
         assert_eq!(d["VirtualMachine"]["GuestState"]["GuestStateFilePath"], json!(r"C:\GpuVM\m1\vm.vmgs"));
-        assert_eq!(m.system_id(), "gpuvm-m1");
+        assert_eq!(m.system_id(), "gpuvm-m1-0a1b2c3d");
+        assert_eq!(d["VirtualMachine"]["Devices"]["Scsi"]["Primary"]["Attachments"]["1"]["Path"], json!(r"C:\GpuVM\.shared\data.vhdx"));
+        let mut legacy = m.clone();
+        legacy.system = None;
+        assert_eq!(legacy.system_id(), "gpuvm-m1");
+    }
+
+    #[test]
+    fn records_refuse_foreign_system_ids_and_bad_disks() {
+        let base = json!({ "name": "m1", "memoryMB": 1, "cpus": 1, "mac": "m" });
+        let with = |k: &str, v: Value| {
+            let mut x = base.clone();
+            x[k] = v;
+            Machine::from_json(Path::new("x"), &x)
+        };
+        assert!(with("systemId", json!("wsl-1234")).is_err());
+        assert!(with("systemId", json!("gpuvm-m1-abc")).is_ok());
+        assert!(with("disks", json!([{ "path": r"C:\GpuVM\..\x.vhdx", "slot": 1 }])).is_err());
+        assert!(with("disks", json!([{ "path": r"x.vhdx", "slot": 1 }])).is_err());
+        assert!(with("disks", json!([{ "path": r"C:\x.vhdx", "slot": 0 }])).is_err());
+        assert!(with("disks", json!([{ "path": r"C:\x.vhdx", "slot": 1 }, { "path": r"C:\y.vhdx", "slot": 1 }])).is_err());
+        assert!(with("disks", json!([{ "path": r"C:\x.txt", "slot": 1 }])).is_err());
+        assert_eq!(with("disks", json!([{ "path": r"C:\x.vhdx", "slot": 2 }])).unwrap().disks[0].slot, 2);
+    }
+
+    #[test]
+    fn strip_folder_ignores_case() {
+        let f = Path::new(r"C:\GpuVM\m1");
+        assert_eq!(strip_folder(Path::new(r"c:\gpuvm\M1\points\a.vhdx"), f), Some(PathBuf::from(r"points\a.vhdx")));
+        assert_eq!(strip_folder(Path::new(r"C:\GpuVM\m10\disk.vhdx"), f), None);
+        assert_eq!(strip_folder(Path::new(r"C:\GpuVM\.templates\t\l.vhdx"), f), None);
     }
 
     #[test]

@@ -144,6 +144,126 @@ pub fn resize(path: &Path, new_size: u64) -> Result<(), String> {
     win32(code, "resize", path)
 }
 
+/// Writes everything a differencing disk holds into its parent and deletes the differencing disk, like Merge-VHD.
+pub fn merge_into_parent(child: &Path) -> Result<PathBuf, String> {
+    let parent = parent_of(child)?.ok_or_else(|| format!("{} has no parent to merge into", child.display()))?;
+    {
+        let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+        open_params.Version = OPEN_VIRTUAL_DISK_VERSION_1;
+        // The child and its parent are written to.
+        open_params.Anonymous.Version1.RWDepth = 2;
+        let path_w = wide_path(child);
+        let mut handle: HANDLE = std::ptr::null_mut();
+        let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_METAOPS | VIRTUAL_DISK_ACCESS_GET_INFO, OPEN_VIRTUAL_DISK_FLAG_NONE, &open_params, &mut handle) };
+        win32(code, "open for merge", child)?;
+        let disk = Handle(handle);
+        let mut params: MERGE_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+        params.Version = MERGE_VIRTUAL_DISK_VERSION_1;
+        params.Anonymous.Version1.MergeDepth = MERGE_VIRTUAL_DISK_DEFAULT_MERGE_DEPTH;
+        let code = unsafe { MergeVirtualDisk(disk.0, MERGE_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
+        win32(code, "merge", child)?;
+    }
+    std::fs::remove_file(child).map_err(|e| format!("delete {} after merging it: {e}", child.display()))?;
+    Ok(parent)
+}
+
+/// The DataWriteGuid in a VHDX's current header: the id a child records to know its parent is unchanged.
+fn data_write_guid(path: &Path) -> Result<GUID, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut best: Option<(u64, [u8; 16])> = None;
+    for offset in [64 * 1024u64, 128 * 1024] {
+        let mut h = [0u8; 48];
+        f.seek(SeekFrom::Start(offset)).and_then(|_| f.read_exact(&mut h)).map_err(|e| format!("read {}: {e}", path.display()))?;
+        if &h[0..4] != b"head" {
+            continue;
+        }
+        let seq = u64::from_le_bytes(h[8..16].try_into().unwrap());
+        if best.is_none_or(|(s, _)| seq > s) {
+            best = Some((seq, h[32..48].try_into().unwrap()));
+        }
+    }
+    let (_, g) = best.ok_or_else(|| format!("{} is not a VHDX", path.display()))?;
+    Ok(GUID {
+        data1: u32::from_le_bytes(g[0..4].try_into().unwrap()),
+        data2: u16::from_le_bytes(g[4..6].try_into().unwrap()),
+        data3: u16::from_le_bytes(g[6..8].try_into().unwrap()),
+        data4: g[8..16].try_into().unwrap(),
+    })
+}
+
+/// Points a differencing disk at another parent with the same content (a point merged into the next one, a renamed
+/// folder): the link is rewritten to the new file and its current id, like Set-VHD -ParentPath -IgnoreIdMismatch.
+pub fn set_parent(child: &Path, parent: &Path) -> Result<(), String> {
+    let linkage = data_write_guid(parent)?;
+    let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    open_params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
+    let path_w = wide_path(child);
+    let mut handle: HANDLE = std::ptr::null_mut();
+    let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_NONE, OPEN_VIRTUAL_DISK_FLAG_NO_PARENTS, &open_params, &mut handle) };
+    win32(code, "open to set the parent of", child)?;
+    let disk = Handle(handle);
+    // The locator takes the parent relative to the child's folder; the absolute path is then set on its own (that call
+    // checks the id, which now matches).
+    let full = std::fs::canonicalize(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let child_dir = std::fs::canonicalize(child).map_err(|e| format!("{}: {e}", child.display()))?.parent().map(Path::to_path_buf).unwrap_or_default();
+    let relative = relative_to(&child_dir, &full).ok_or_else(|| format!("{} and {} are on different volumes", child.display(), parent.display()))?;
+    let relative_w = wide_path(&relative);
+    let mut info: SET_VIRTUAL_DISK_INFO = unsafe { std::mem::zeroed() };
+    info.Version = SET_VIRTUAL_DISK_INFO_PARENT_LOCATOR;
+    info.Anonymous.ParentLocator = SET_VIRTUAL_DISK_INFO_0_0 { LinkageId: linkage, ParentFilePath: relative_w.as_ptr() };
+    win32(unsafe { SetVirtualDiskInformation(disk.0, &info) }, "set the parent of", child)?;
+    let plain = full.to_string_lossy();
+    let absolute_w = wide(plain.strip_prefix(r"\\?\").unwrap_or(&plain));
+    let mut info: SET_VIRTUAL_DISK_INFO = unsafe { std::mem::zeroed() };
+    info.Version = SET_VIRTUAL_DISK_INFO_PARENT_PATH;
+    info.Anonymous.ParentFilePath = absolute_w.as_ptr();
+    win32(unsafe { SetVirtualDiskInformation(disk.0, &info) }, "set the parent path of", child)
+}
+
+/// `target` relative to the folder `from` (both canonical), as `.\x` or `..\..\x`; None across volumes.
+fn relative_to(from: &Path, target: &Path) -> Option<PathBuf> {
+    let a: Vec<_> = from.components().collect();
+    let b: Vec<_> = target.components().collect();
+    if a.first() != b.first() {
+        return None;
+    }
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out = PathBuf::new();
+    if common == a.len() {
+        out.push(".");
+    }
+    for _ in common..a.len() {
+        out.push("..");
+    }
+    for c in &b[common..] {
+        out.push(c.as_os_str());
+    }
+    Some(out)
+}
+
+fn compact_once(path: &Path) -> Result<(), String> {
+    let disk = open(path, VIRTUAL_DISK_ACCESS_METAOPS, OPEN_VIRTUAL_DISK_FLAG_NONE)?;
+    let mut params: COMPACT_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    params.Version = COMPACT_VIRTUAL_DISK_VERSION_1;
+    let code = unsafe { CompactVirtualDisk(disk.0, COMPACT_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
+    win32(code, "compact", path)
+}
+
+/// Gives back the blocks Windows inside no longer uses, like Optimize-VHD: attached read-only the compaction reads
+/// NTFS's free space, then detached it returns the emptied blocks to the host.
+pub fn compact(path: &Path) -> Result<(), String> {
+    {
+        let attached = attach_with(path, true, VIRTUAL_DISK_ACCESS_METAOPS)?;
+        let _ = attached.volumes(Duration::from_secs(10));
+        let mut params: COMPACT_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+        params.Version = COMPACT_VIRTUAL_DISK_VERSION_1;
+        let code = unsafe { CompactVirtualDisk(attached.disk.0, COMPACT_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
+        win32(code, "compact (attached)", path)?;
+    }
+    compact_once(path)
+}
+
 /// A disk attached to this PC without a drive letter, detached when dropped.
 pub struct Attached {
     disk: Handle,
@@ -187,8 +307,12 @@ impl Drop for Attached {
 }
 
 pub fn attach(path: &Path, read_only: bool) -> Result<Attached, String> {
+    attach_with(path, read_only, 0)
+}
+
+fn attach_with(path: &Path, read_only: bool, extra: VIRTUAL_DISK_ACCESS_MASK) -> Result<Attached, String> {
     let access = if read_only {
-        VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO
+        VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO | extra
     } else {
         VIRTUAL_DISK_ACCESS_ALL
     };
@@ -312,6 +436,31 @@ mod live {
         assert_eq!(size_of(&base).unwrap().0, 64 << 20);
         resize(&base, 128 << 20).unwrap();
         assert_eq!(size_of(&base).unwrap().0, 128 << 20);
+    }
+
+    // A restore point deleted in the middle of a chain: base <- p1 <- p2 <- top; p2 merges into p1, p1 takes p2's
+    // name, and top is pointed at it again. The chain must still open.
+    #[test]
+    #[ignore]
+    fn hcs_disks_merge_and_reparent() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-disk-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _gone = Gone(dir.clone());
+        let [base, p1, p2, top] = ["base", "p1", "p2", "top"].map(|n| dir.join(format!("{n}.vhdx")));
+        create_dynamic(&base, 64 << 20).unwrap();
+        create_differencing(&p1, &base).unwrap();
+        create_differencing(&p2, &p1).unwrap();
+        create_differencing(&top, &p2).unwrap();
+        let into = merge_into_parent(&p2).unwrap();
+        assert_eq!(std::fs::canonicalize(&into).unwrap(), std::fs::canonicalize(&p1).unwrap());
+        assert!(!p2.exists(), "the merged disk is deleted");
+        assert!(attach(&top, true).is_err(), "top's parent is gone");
+        std::fs::rename(&p1, &p2).unwrap();
+        set_parent(&top, &p2).unwrap();
+        let now = parent_of(&top).unwrap().unwrap();
+        assert_eq!(std::fs::canonicalize(&now).unwrap_or_else(|e| panic!("{now:?}: {e}")), std::fs::canonicalize(&p2).unwrap());
+        drop(attach(&top, true).expect("the chain opens again"));
+        compact(&base).expect("a blank disk compacts");
     }
 
     // GPUVM_TEST_LAYER = the newest layer of a GpuVM template; a throwaway child is attached, never the layer itself.

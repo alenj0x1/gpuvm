@@ -201,7 +201,7 @@ fn install() -> Result<(), String> {
             ScHandle(h)
         }
     };
-    let mut description = wide("Does the Hyper-V work for the GpuVM app, which opens without administrator rights.");
+    let mut description = wide("Runs the virtual machines for the GpuVM app, which opens without administrator rights.");
     let info = SERVICE_DESCRIPTIONW { lpDescription: description.as_mut_ptr() };
     unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, &info as *const _ as *const c_void) };
     let mut actions = [

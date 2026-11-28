@@ -78,7 +78,7 @@ impl Sock {
         Ok(s)
     }
 
-    // The peer's VmId is filled in by Hyper-V, never by the guest.
+    // The peer's VmId is filled in by the hypervisor, never by the guest.
     pub fn accept(&self) -> Result<(Sock, u128), i32> {
         let mut peer: SockaddrHv = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<SockaddrHv>() as i32;

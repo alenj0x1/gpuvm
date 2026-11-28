@@ -130,6 +130,14 @@ impl System {
         Operation::run("terminate", |op| unsafe { HcsTerminateComputeSystem(self.0, op, std::ptr::null()) }, 60_000).map(drop)
     }
 
+    pub fn pause(&self) -> Result<()> {
+        Operation::run("pause", |op| unsafe { HcsPauseComputeSystem(self.0, op, std::ptr::null()) }, 60_000).map(drop)
+    }
+
+    pub fn resume(&self) -> Result<()> {
+        Operation::run("resume", |op| unsafe { HcsResumeComputeSystem(self.0, op, std::ptr::null()) }, 60_000).map(drop)
+    }
+
     pub fn modify(&self, request: &Value) -> Result<()> {
         let doc = wide(&request.to_string());
         Operation::run("modify", |op| unsafe { HcsModifyComputeSystem(self.0, op, doc.as_ptr(), std::ptr::null_mut()) }, 60_000).map(drop)

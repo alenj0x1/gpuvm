@@ -194,6 +194,20 @@ pub fn register_installed(vm_id: &str, name: &str, folder: &Path, secret: &[u8])
     std::fs::write(agents_dir().join(&vm_id).join("agent.json"), reg.to_string()).map_err(|e| format!("agent.json: {e}"))
 }
 
+/// A renamed HCS machine keeps its agent: only the name and folder it is registered under change.
+pub fn rename_registration(vm_id: &str, name: &str, folder: &Path) -> Result<(), String> {
+    let vm_id = vm_id.to_ascii_lowercase();
+    if crate::hcs::net::parse_guid(&vm_id).is_none() {
+        return Err(format!("not a machine id: {vm_id}"));
+    }
+    let file = agents_dir().join(&vm_id).join("agent.json");
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("agent.json: {e}"))?;
+    let mut reg: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("agent.json: {e}"))?;
+    reg["name"] = json!(name);
+    reg["folder"] = json!(folder.display().to_string());
+    std::fs::write(&file, reg.to_string()).map_err(|e| format!("agent.json: {e}"))
+}
+
 pub fn unregister(vm_id: &str) -> Result<bool, String> {
     remove_registration(&vm_id.to_ascii_lowercase())
 }
@@ -218,7 +232,7 @@ fn load_secret(vm_id: &str) -> Result<[u8; 32], String> {
 }
 
 pub fn register_service_id() -> Result<(), String> {
-    // Older builds registered the name with braces; Hyper-V's own entries have none.
+    // Older builds registered the name with braces.
     unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wide(LEGACY_SERVICE_KEY).as_ptr()) };
     let mut key: HKEY = std::ptr::null_mut();
     let status = unsafe {
@@ -508,49 +522,17 @@ pub fn start() {
 
 const SWEEP_MIN_AGE: Duration = Duration::from_secs(600);
 
-fn hyperv_vm_ids() -> Option<Vec<String>> {
-    let local = crate::server::install_dir().join("pwsh").join("pwsh.exe");
-    let installed = PathBuf::from(std::env::var("ProgramFiles").unwrap_or(r"C:\Program Files".into())).join("GpuVM").join("pwsh").join("pwsh.exe");
-    let pwsh = [local, installed].into_iter().find(|p| p.is_file())?;
-    let script = "$ErrorActionPreference='Stop'; Import-Module Hyper-V; $ids = @(Get-VM).Id.Guid; 'OK:' + ($ids -join ',')";
-    let output = std::process::Command::new(pwsh)
-        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_vm_ids(&String::from_utf8_lossy(&output.stdout))
-}
-
-// The name reaches PowerShell as an environment variable, never as code.
-fn hyperv_id_of(name: &str) -> Option<Option<String>> {
+/// The id of the machine called `name`, from the agents GpuVM installed (every machine gets its agent when it is made).
+fn machine_id_of(name: &str) -> Option<Option<String>> {
     if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Some(None);
     }
     #[cfg(test)]
     {
-        return Some(tests::TEST_HV.lock().unwrap_or_else(|e| e.into_inner()).get(&name.to_lowercase()).cloned());
+        return Some(tests::TEST_IDS.lock().unwrap_or_else(|e| e.into_inner()).get(&name.to_lowercase()).cloned());
     }
     #[allow(unreachable_code)]
-    {
-        let local = crate::server::install_dir().join("pwsh").join("pwsh.exe");
-        let installed = PathBuf::from(std::env::var("ProgramFiles").unwrap_or(r"C:\Program Files".into())).join("GpuVM").join("pwsh").join("pwsh.exe");
-        let pwsh = [local, installed].into_iter().find(|p| p.is_file())?;
-        let script = "$ErrorActionPreference='Stop'; Import-Module Hyper-V; $vm = Get-VM | Where-Object Name -eq $env:GPUVM_VM_NAME | Select-Object -First 1; 'OK:' + $(if ($vm) { $vm.Id.Guid } else { '' })";
-        let output = std::process::Command::new(pwsh)
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-            .env("GPUVM_VM_NAME", name)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let ids = parse_vm_ids(&String::from_utf8_lossy(&output.stdout))?;
-        Some(ids.into_iter().next())
-    }
+    Some(reg_by_name(name).map(|r| r.vm_id))
 }
 
 fn remove_registration(vm_id: &str) -> Result<bool, String> {
@@ -564,16 +546,6 @@ fn remove_registration(vm_id: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-fn parse_vm_ids(text: &str) -> Option<Vec<String>> {
-    let line = text.lines().rev().find(|l| !l.trim().is_empty())?.trim();
-    let list = line.strip_prefix("OK:")?;
-    let mut ids = Vec::new();
-    for part in list.split(',').filter(|p| !p.is_empty()) {
-        ids.push(hv::fmt_guid(hv::parse_guid(part)?));
-    }
-    Some(ids)
-}
-
 fn orphans(folders: &[(String, Duration)], existing: &[String]) -> Vec<String> {
     folders.iter()
         .filter(|(name, age)| hv::parse_guid(name).is_some() && *age >= SWEEP_MIN_AGE && !existing.contains(&name.to_lowercase()))
@@ -582,31 +554,22 @@ fn orphans(folders: &[(String, Duration)], existing: &[String]) -> Vec<String> {
 }
 
 pub fn sweep_registrations() -> Vec<String> {
-    // HCS machines aren't Hyper-V's: their registrations stay while their machine record does.
-    let hcs_live: Vec<String> = registrations().into_iter()
+    // A registration stays while its machine's record does. Registrations of machines GpuVM made with Hyper-V (before
+    // 1.2) go too: moving such a machine installs its agent again.
+    let existing: Vec<String> = registrations().into_iter()
         .filter(|r| is_hcs_registration(&r.vm_id) && crate::hcs::machine::owner(&r.folder, &r.vm_id).is_some())
         .map(|r| r.vm_id)
         .collect();
-    let hyperv = hyperv_vm_ids();
-    if hyperv.is_none() {
-        log("agent: Hyper-V's machines couldn't be listed; only HCS registrations are checked");
-    }
-    let mut existing = hyperv.clone().unwrap_or_default();
-    existing.extend(hcs_live);
     let Ok(entries) = std::fs::read_dir(agents_dir()) else { return Vec::new() };
     let folders: Vec<(String, Duration)> = entries.flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        // Without Hyper-V's list a Hyper-V registration can't be judged: only HCS ones are.
-        .filter(|e| hyperv.is_some() || is_hcs_registration(&e.file_name().to_string_lossy().to_lowercase()))
         .map(|e| {
             let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
             (e.file_name().to_string_lossy().to_string(), age)
         })
         .collect();
     let mut removed = Vec::new();
-    if hyperv.is_some() {
-        prune_made(&existing);
-    }
+    prune_made(&existing);
     for name in orphans(&folders, &existing) {
         match std::fs::remove_dir_all(agents_dir().join(&name)) {
             Ok(()) => {
@@ -1872,13 +1835,13 @@ pub fn forget_name(name: &str) {
     }
 }
 
-// Only while Hyper-V still has that very VM under that name: a machine re-created with the same name has another id and is nobody's.
+// Only while that very machine still has that name: a machine re-created with the same name has another id and is nobody's.
 fn id_of_name(name: &str) -> Option<String> {
     if let Some(r) = reg_by_name(name) {
         return Some(r.vm_id);
     }
     let made = lock(&broker().names).get(&name.to_lowercase()).cloned()?;
-    match hyperv_id_of(name) {
+    match machine_id_of(name) {
         Some(Some(now)) if now == made => Some(made),
         Some(_) => {
             forget_name(name);
@@ -2645,7 +2608,7 @@ pub(crate) mod tests {
 
     pub static TEST_AGENTS: OnceLock<PathBuf> = OnceLock::new();
     pub static TEST_CYCLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    pub static TEST_HV: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+    pub static TEST_IDS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
 
     fn code(r: Result<Value, CmdError>) -> String {
         match r {
@@ -2732,7 +2695,7 @@ pub(crate) mod tests {
         assert!(r["args"].get("Connection").is_none());
         assert_eq!(r["args"]["ForAgent"], true);
         assert_eq!(gate_code("Install-GpuVMAgent", json!({ "Name": "Copy1" }), 100), "not_taken");
-        TEST_HV.lock().unwrap().insert("copy1".into(), "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d".into());
+        TEST_IDS.lock().unwrap().insert("copy1".into(), "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d".into());
         c.succeeded(&json!([{ "name": "Copy1", "vmId": "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d" }]));
         assert_eq!(gate_code("Install-GpuVMAgent", json!({ "Name": "Copy1" }), 100), "ok");
         assert_eq!(gate_code("Install-GpuVMAgent", json!({ "Name": "Copy1" }), 200), "taken");
@@ -2840,10 +2803,10 @@ pub(crate) mod tests {
         gate(&mut r, 100, false).unwrap().succeeded(&json!([{ "name": "Copy2" }]));
         assert_eq!(gate_code("Remove-GpuVMDisposable", json!({ "Name": "Copy2" }), 100), "denied");
         assert_eq!(gate_code("Remove-GpuVMDisposable", json!({ "Name": "copy1" }), 100), "ok");
-        TEST_HV.lock().unwrap().insert("copy1".into(), "99999999-7e8f-4a1b-9c2d-3e4f5a6b7c8d".into());
+        TEST_IDS.lock().unwrap().insert("copy1".into(), "99999999-7e8f-4a1b-9c2d-3e4f5a6b7c8d".into());
         assert_eq!(gate_code("Remove-GpuVMDisposable", json!({ "Name": "Copy1" }), 100), "denied");
         assert_eq!(gate_code("Install-GpuVMAgent", json!({ "Name": "Copy1" }), 100), "not_taken");
-        TEST_HV.lock().unwrap().insert("copy1".into(), "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d".into());
+        TEST_IDS.lock().unwrap().insert("copy1".into(), "3a4b5c6d-7e8f-4a1b-9c2d-3e4f5a6b7c8d".into());
         assert_eq!(gate_code("Remove-GpuVMDisposable", json!({ "Name": "Copy1" }), 100), "denied");
         forget_name("Copy1");
         assert_eq!(gate_code("Remove-GpuVMDisposable", json!({ "Name": "Copy1" }), 100), "denied");
@@ -2986,11 +2949,6 @@ pub(crate) mod tests {
     fn sweep_choices() {
         let a = "0b5d1f53-1e33-4b7e-9f0a-2c4d6e8f0a1b";
         let b = "4e9fa79e-58b4-4638-a98b-c7a0e3e78256";
-        assert_eq!(parse_vm_ids("WARNING: x\nOK:0B5D1F53-1E33-4B7E-9F0A-2C4D6E8F0A1B\n"), Some(vec![a.to_string()]));
-        assert_eq!(parse_vm_ids("OK:"), Some(vec![]));
-        assert_eq!(parse_vm_ids(""), None);
-        assert_eq!(parse_vm_ids("Get-VM: access denied"), None);
-        assert_eq!(parse_vm_ids("OK:not-a-guid"), None);
         let old = Duration::from_secs(3600);
         let folders = vec![(a.to_string(), old), (b.to_string(), old), (b.to_uppercase(), Duration::from_secs(5)), ("blobs".to_string(), old)];
         assert_eq!(orphans(&folders, &[a.to_string()]), vec![b.to_string()]);
