@@ -222,6 +222,16 @@ html:not([data-world="blocks"]) [data-seg="time"] { display: none; }
 .metric { padding: 26px; display: flex; flex-direction: column; gap: 8px; }
 .metric b { font-size: 44px; font-weight: 800; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; }
 .metric > span { color: var(--muted); font-size: 15px; }
+/* Before and now: each row the time it took, struck through, the time now, and the bar of how much is left. */
+.speedup { margin-top: 16px; padding: 10px 28px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 56px; }
+.sp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 10px 16px; padding: 18px 0; box-shadow: inset 0 1px 0 var(--line); }
+.sp-row:nth-child(-n + 2) { box-shadow: none; }
+.sp-label { font-size: 15px; font-weight: 500; }
+.sp-vals { display: flex; align-items: baseline; gap: 12px; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sp-vals s { color: var(--faint); text-decoration-thickness: 1px; }
+.sp-vals b { font-weight: 700; }
+.sp-bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.sp-bar i { display: block; height: 100%; width: max(4px, calc(var(--k) * 100%)); border-radius: inherit; background: var(--accent); }
 
 /* Install */
 /* One card: the steps and the download on the left, what you need on the right. */
@@ -330,6 +340,8 @@ html:not([data-world="blocks"]) [data-seg="time"] { display: none; }
   .app-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 10px; }
   .sec-grid, .metrics, .bento { grid-template-columns: minmax(0, 1fr); }
   .sec.wide { grid-template-columns: minmax(0, 1fr); }
+  .speedup { grid-template-columns: minmax(0, 1fr); padding: 6px 22px; }
+  .sp-row:nth-child(2) { box-shadow: inset 0 1px 0 var(--line); }
   .news.wide, .news.wide.right { grid-template-columns: minmax(0, 1fr); padding: 10px 10px 22px; }
   .news-pair { flex-direction: column; }
   .news.wide .news-thumb { min-height: 0; aspect-ratio: 16 / 10; }

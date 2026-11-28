@@ -82,8 +82,8 @@
         <a class="btn" href="https://github.com/alenj0x1/gpuvm"><i data-ic="github"></i><span data-l="es">Ver en GitHub</span><span data-l="en">View on GitHub</span></a>
       </div>
       <p class="hero-note">
-        <span data-l="es">Gratis y de código abierto · Windows 10 y 11, todas las ediciones · Licencia MIT</span>
-        <span data-l="en">Free and open source · Windows 10 and 11, every edition · MIT license</span>
+        <span data-l="es">Gratis y de código abierto · Windows 10 y 11, todas las ediciones, sin Hyper-V · Licencia MIT</span>
+        <span data-l="en">Free and open source · Windows 10 and 11, every edition, no Hyper-V · MIT license</span>
       </p>
 
       <div class="stage">
@@ -178,7 +178,7 @@
         <p class="lead-p"><span data-l="es">La máquina se abre dentro de GpuVM, en su propio visor. Elige para qué la usas y GpuVM ajusta los cuadros, la sincronización y el mouse.</span><span data-l="en">The machine opens inside GpuVM, in its own viewer. Choose what you use it for and GpuVM sets the frame rate, sync and mouse.</span></p>
         <div class="stats">
           <div class="stat"><b><span data-count="16.6" data-dec="1">16,6</span><small>ms</small></b><span><span data-l="es">de una tecla a la imagen, a 120 FPS</span><span data-l="en">from a key to the picture, at 120 FPS</span></span></div>
-          <div class="stat"><b>7–10<small>s</small></b><span><span data-l="es">para abrir una máquina encendida</span><span data-l="en">to open a running machine</span></span></div>
+          <div class="stat"><b><span data-count="2.6" data-dec="1">2,6</span><small>s</small></b><span><span data-l="es">de conectar a ver la imagen, también en pantalla completa</span><span data-l="en">from connecting to the picture, fullscreen games too</span></span></div>
         </div>
         <ul class="points">
           <li><i data-ic="gauge"></i><span><span data-l="es">Transmite al ritmo de tu monitor: la sincronización vertical no agrega espera.</span><span data-l="en">Streams at your monitor's rate: V-Sync adds no delay.</span></span></li>
@@ -263,7 +263,7 @@
         <h2><span data-l="es">Una máquina nueva <em>en segundos</em></span><span data-l="en">A new machine <em>in seconds</em></span></h2>
         <p class="lead-p"><span data-l="es">La Biblioteca guarda tus perfiles, plantillas, discos compartidos e ISOs, y cuánto ocupa cada cosa.</span><span data-l="en">The Library keeps your profiles, templates, shared disks and ISOs, and how much room each takes.</span></p>
         <div class="stats">
-          <div class="stat"><b><span data-count="7.3" data-dec="1">7,3</span><small>s</small></b><span><span data-l="es">para crear una copia de una plantilla</span><span data-l="en">to create a copy of a template</span></span></div>
+          <div class="stat"><b><span data-count="0.7" data-dec="1">0,7</span><small>s</small></b><span><span data-l="es">para crear una copia de una plantilla</span><span data-l="en">to create a copy of a template</span></span></div>
           <div class="stat"><b><span data-count="78">78</span><small>MB</small></b><span><span data-l="es">ocupa la copia recién creada</span><span data-l="en">taken by the new copy</span></span></div>
         </div>
         <ul class="points">
@@ -342,13 +342,13 @@
           <div class="sec-text">
             <span class="ic"><i data-ic="lock"></i></span>
             <h3><span data-l="es">Cada permiso, en tus manos</span><span data-l="en">Every permission, in your hands</span></h3>
-            <p><span data-l="es">Cuando Windows en la máquina pide permiso de administrador, lo respondes en su imagen. Si no la estás mirando, GpuVM te muestra el programa y su editor en una tarjeta. Solo tú respondes, nunca un agente.</span><span data-l="en">When Windows in the machine asks for administrator rights, you answer it in its picture. When you aren't looking at it, GpuVM shows the program and its publisher on a card. Only you answer, never an agent.</span></p>
+            <p><span data-l="es">Cuando Windows en la máquina pide permiso de administrador, lo respondes ahí mismo, en su imagen. Si no la estás mirando, GpuVM te muestra el programa y su editor en una tarjeta. Solo tú respondes, desde la app: ni un agente ni la consola pueden.</span><span data-l="en">When Windows in the machine asks for administrator rights, you answer it right there, in its picture. When you aren't looking at it, GpuVM shows the program and its publisher on a card. Only you answer, from the app: neither an agent nor the console can.</span></p>
           </div>
           <div class="demo prompt-stage" data-demo="prompt" aria-label="Aviso de administrador de GpuVM, la app real con datos de ejemplo"></div>
         </div>
         <div class="card sec reveal"><span class="ic"><i data-ic="network"></i></span><h3><span data-l="es">Sin acceso a tu red</span><span data-l="en">No access to your network</span></h3><p><span data-l="es">Sale a internet, pero no llega a tu equipo ni a tu red local. Las reglas viven fuera de la máquina, en tu equipo.</span><span data-l="en">It reaches the internet, but not your PC or your local network. The rules live outside the machine, on your PC.</span></p></div>
-        <div class="card sec reveal"><span class="ic"><i data-ic="signature"></i></span><h3><span data-l="es">Todo verificado</span><span data-l="en">Everything verified</span></h3><p><span data-l="es">Componentes fijados por SHA-256 y apps solo con la firma de su empresa.</span><span data-l="en">Components pinned by SHA-256 and apps only with their publisher's signature.</span></p></div>
-        <div class="card sec reveal"><span class="ic"><i data-ic="key"></i></span><h3><span data-l="es">Sin permisos de más</span><span data-l="en">No extra rights</span></h3><p><span data-l="es">La app se abre sin administrador y su visor, además, aislado con integridad baja. Un servicio que solo atiende a GpuVM maneja las máquinas.</span><span data-l="en">The app runs without administrator rights and its viewer is also isolated at Low integrity. A service that only answers GpuVM runs the machines.</span></p></div>
+        <div class="card sec reveal"><span class="ic"><i data-ic="signature"></i></span><h3><span data-l="es">Todo verificado</span><span data-l="en">Everything verified</span></h3><p><span data-l="es">Componentes fijados por SHA-256, apps solo con la firma de su empresa, paquetes de Microsoft comprobados hasta su raíz y el certificado de Sunshine fijado por máquina.</span><span data-l="en">Components pinned by SHA-256, apps only with their publisher's signature, Microsoft packages checked up to Microsoft's root and Sunshine's certificate pinned per machine.</span></p></div>
+        <div class="card sec reveal"><span class="ic"><i data-ic="key"></i></span><h3><span data-l="es">Sin permisos de más</span><span data-l="en">No extra rights</span></h3><p><span data-l="es">La app se abre sin administrador y su visor, además, aislado con integridad baja. Un servicio que solo atiende a GpuVM maneja las máquinas, y cada borrado te muestra qué se va a borrar.</span><span data-l="en">The app runs without administrator rights and its viewer is also isolated at Low integrity. A service that only answers GpuVM runs the machines, and every deletion shows you what goes.</span></p></div>
         <div class="card sec reveal"><span class="ic"><i data-ic="clipboard"></i></span><h3><span data-l="es">Nada sale sin tu permiso</span><span data-l="en">Nothing leaves without you</span></h3><p><span data-l="es">El portapapeles y los archivos que sueltas van de tu equipo a la máquina. Un archivo solo sale de ella si un agente te lo ofrece y lo aceptas.</span><span data-l="en">The clipboard and the files you drop go from your PC to the machine. A file only leaves it when an agent offers it and you accept.</span></p></div>
       </div>
     </div>
@@ -358,14 +358,24 @@
   <section class="section" id="rendimiento">
     <div class="wrap">
       <div class="center">
-        <h2 class="reveal"><span data-l="es">Rápida, <em>como tu propio equipo</em></span><span data-l="en">Fast, <em>like your own PC</em></span></h2>
-        <p class="lead-p reveal"><span data-l="es">A 120 FPS o más, con una GeForce RTX 4060.</span><span data-l="en">At 120 FPS or more, on a GeForce RTX 4060.</span></p>
+        <h2 class="reveal"><span data-l="es">Sin Hyper-V, <em>mucho más rápida</em></span><span data-l="en">No Hyper-V, <em>much faster</em></span></h2>
+        <p class="lead-p reveal"><span data-l="es">Las máquinas corren directo en el Host Compute Service de Windows y el servicio de GpuVM hace todo el trabajo, sin PowerShell. Medido en un equipo con una GeForce RTX 4060.</span><span data-l="en">Machines run straight on Windows' Host Compute Service and GpuVM's service does all the work, without PowerShell. Measured on a PC with a GeForce RTX 4060.</span></p>
       </div>
       <div class="metrics">
-        <div class="card metric reveal"><b><span data-count="16.6" data-dec="1">16,6</span><small>ms</small></b><span data-l="es">de una tecla, un clic o el control a la imagen</span><span data-l="en">from a key, a click or the gamepad to the picture</span></div>
-        <div class="card metric reveal"><b><span data-count="11">11</span><small>ms</small></b><span data-l="es">más que jugar en tu propio equipo</span><span data-l="en">more than playing on your own PC</span></div>
-        <div class="card metric reveal"><b><span data-count="2.6" data-dec="1">2,6</span><small>s</small></b><span data-l="es">de conectar a ver la imagen, también en pantalla completa</span><span data-l="en">from connecting to the picture, fullscreen games too</span></div>
-        <div class="card metric reveal"><b><span data-count="55">55</span><small>s</small></b><span data-l="es">de apagada a ver la imagen, con el arranque de Windows</span><span data-l="en">from off to the picture, Windows boot included</span></div>
+        <div class="card metric reveal"><b><span data-count="16.6" data-dec="1">16,6</span><small>ms</small></b><span data-l="es">de una tecla, un clic o el control a la imagen, a 120 FPS</span><span data-l="en">from a key, a click or the gamepad to the picture, at 120 FPS</span></div>
+        <div class="card metric reveal"><b><span data-count="0.8" data-dec="1">0,8</span><small>s</small></b><span data-l="es">para encender una máquina, en la mediana</span><span data-l="en">to turn a machine on, the median start</span></div>
+        <div class="card metric reveal"><b><span data-count="3">3</span><small>s</small></b><span data-l="es">para volver a abrir una máquina encendida</span><span data-l="en">to open a running machine again</span></div>
+        <div class="card metric reveal"><b><span data-count="47.8" data-dec="1">47,8</span><small>MB</small></b><span data-l="es">pesa el instalador, sin PowerShell adentro</span><span data-l="en">for the installer, with no PowerShell inside</span></div>
+      </div>
+      <div class="card speedup reveal">
+        <div class="sp-row" style="--k: .001"><span class="sp-label"><span data-l="es">Una consulta de la app</span><span data-l="en">A query from the app</span></span><span class="sp-vals"><s data-l="es">1,1 s</s><s data-l="en">1.1 s</s><b>1 ms</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .132"><span class="sp-label"><span data-l="es">Una copia de una plantilla</span><span data-l="en">A copy of a template</span></span><span class="sp-vals"><s data-l="es">5,3 s</s><s data-l="en">5.3 s</s><b data-l="es">0,7 s</b><b data-l="en">0.7 s</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .103"><span class="sp-label"><span data-l="es">Un disco compartido nuevo de 20 GB</span><span data-l="en">A new 20 GB shared disk</span></span><span class="sp-vals"><s data-l="es">7,3 s</s><s data-l="en">7.3 s</s><b data-l="es">0,75 s</b><b data-l="en">0.75 s</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .48"><span class="sp-label"><span data-l="es">Instalar una app (7-Zip)</span><span data-l="en">Installing an app (7-Zip)</span></span><span class="sp-vals"><s>10 s</s><b data-l="es">4,8 s</b><b data-l="en">4.8 s</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .633"><span class="sp-label"><span data-l="es">Emparejar el visor</span><span data-l="en">Pairing the viewer</span></span><span class="sp-vals"><s data-l="es">7,9 s</s><s data-l="en">7.9 s</s><b>5 s</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .691"><span class="sp-label"><span data-l="es">Enviar 300 MB a la máquina</span><span data-l="en">Sending 300 MB into the machine</span></span><span class="sp-vals"><s data-l="es">27,8 s</s><s data-l="en">27.8 s</s><b data-l="es">19,2 s</b><b data-l="en">19.2 s</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .797"><span class="sp-label"><span data-l="es">Abrir una máquina encendida</span><span data-l="en">Opening a running machine</span></span><span class="sp-vals"><s data-l="es">17,2 s</s><s data-l="en">17.2 s</s><b data-l="es">13,7 s</b><b data-l="en">13.7 s</b></span><span class="sp-bar"><i></i></span></div>
+        <div class="sp-row" style="--k: .891"><span class="sp-label"><span data-l="es">Abrir una máquina apagada</span><span data-l="en">Opening a machine that is off</span></span><span class="sp-vals"><s data-l="es">65,7 s</s><s data-l="en">65.7 s</s><b data-l="es">58,5 s</b><b data-l="en">58.5 s</b></span><span class="sp-bar"><i></i></span></div>
       </div>
     </div>
   </section>
@@ -387,7 +397,8 @@
           <h3><span data-l="es">Necesitas</span><span data-l="en">You need</span></h3>
           <ul class="checks">
             <li><span data-l="es">Windows 10 u 11, cualquier edición, Home incluida</span><span data-l="en">Windows 10 or 11, any edition, Home included</span></li>
-            <li><span data-l="es">Una GPU con GPU partitioning (probado con NVIDIA)</span><span data-l="en">A GPU with GPU partitioning (tested with NVIDIA)</span></li>
+            <li><span data-l="es">Virtualización activada en la BIOS; GpuVM activa la Plataforma de máquina virtual</span><span data-l="en">Virtualization on in the BIOS; GpuVM turns on Virtual Machine Platform</span></li>
+            <li><span data-l="es">Una GPU que Windows pueda compartir con máquinas virtuales (probado con NVIDIA)</span><span data-l="en">A GPU Windows can share with virtual machines (tested with NVIDIA)</span></li>
             <li><span data-l="es">Una cuenta de administrador en el equipo</span><span data-l="en">An administrator account on the PC</span></li>
             <li><span data-l="es">Una ISO oficial de Windows 10 u 11</span><span data-l="en">An official Windows 10 or 11 ISO</span></li>
           </ul>
@@ -415,7 +426,8 @@
       <h2 class="center reveal"><span data-l="es">Preguntas <em>frecuentes</em></span><span data-l="en">Common <em>questions</em></span></h2>
       <div class="faq">
         <details class="reveal"><summary><span data-l="es">¿Necesito Steam o una cuenta?</span><span data-l="en">Do I need Steam or an account?</span><i data-ic="chevron"></i></summary><p><span data-l="es">No. GpuVM usa Sunshine dentro de la máquina y su propio visor, basado en Moonlight, en tu equipo, y trae su propio altavoz virtual para el sonido.</span><span data-l="en">No. GpuVM uses Sunshine inside the machine and its own viewer, built on Moonlight, on your PC, and brings its own virtual speaker for sound.</span></p></details>
-        <details class="reveal"><summary><span data-l="es">¿La máquina se lleva toda mi GPU?</span><span data-l="en">Does the machine take my whole GPU?</span><i data-ic="chevron"></i></summary><p><span data-l="es">No: la GPU se comparte. Tu equipo la sigue usando y tú decides qué parte recibe cada máquina.</span><span data-l="en">No: the GPU is shared. Your PC keeps using it and you decide each machine's share.</span></p></details>
+        <details class="reveal"><summary><span data-l="es">¿La máquina se lleva toda mi GPU?</span><span data-l="en">Does the machine take my whole GPU?</span><i data-ic="chevron"></i></summary><p><span data-l="es">No: la GPU se comparte. Tu equipo la sigue usando mientras cada máquina dibuja con ella, con el mismo driver que tu equipo.</span><span data-l="en">No: the GPU is shared. Your PC keeps using it while each machine draws with it, on the same driver as your PC.</span></p></details>
+        <details class="reveal"><summary><span data-l="es">¿Necesito Hyper-V o PowerShell?</span><span data-l="en">Do I need Hyper-V or PowerShell?</span><i data-ic="chevron"></i></summary><p><span data-l="es">No. Las máquinas corren en la Plataforma de máquina virtual de Windows, la misma que usa WSL 2, que GpuVM activa por ti en cualquier edición, Home incluida. Y GpuVM no instala ni usa PowerShell.</span><span data-l="en">No. Machines run on Windows' Virtual Machine Platform, the same one WSL 2 uses, which GpuVM turns on for you on any edition, Home included. And GpuVM doesn't install or use PowerShell.</span></p></details>
         <details class="reveal"><summary><span data-l="es">¿Qué pasa si una máquina se infecta?</span><span data-l="en">What if a machine gets infected?</span><i data-ic="chevron"></i></summary><p><span data-l="es">Sale a internet pero no llega a tu equipo ni a tu red, y ningún archivo pasa de ella a tu equipo sin que lo aceptes. Vuelve a un punto de restauración en un segundo, o bórrala y crea otra desde tu plantilla en segundos.</span><span data-l="en">It reaches the internet but not your PC or your network, and no file comes from it to your PC unless you accept it. Go back to a restore point in about a second, or delete it and create another from your template in seconds.</span></p></details>
         <details class="reveal"><summary><span data-l="es">¿Cuánto espacio necesito?</span><span data-l="en">How much space do I need?</span><i data-ic="chevron"></i></summary><p><span data-l="es">Unos 40 GB por máquina con disco dinámico. GpuVM cuenta el espacio prometido a las demás máquinas, así que nunca les das más de lo que cabe en el disco.</span><span data-l="en">About 40 GB per machine with a dynamic disk. GpuVM counts the room promised to the other machines, so you never give them more than the drive holds.</span></p></details>
         <details class="reveal"><summary><span data-l="es">¿Está en inglés?</span><span data-l="en">Is it in Spanish too?</span><i data-ic="chevron"></i></summary><p><span data-l="es">Sí, en español y en inglés. Sigue el idioma de Windows o eliges uno en Ajustes.</span><span data-l="en">Yes, in English and Spanish. It follows Windows' language, or you pick one in Settings.</span></p></details>
