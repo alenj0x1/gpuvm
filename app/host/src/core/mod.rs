@@ -13,6 +13,7 @@ pub mod secure;
 pub mod state;
 pub mod sys;
 pub mod time;
+pub mod volume;
 pub mod zip;
 
 // PowerShell's [math]::Round: halves go to the even neighbour.
