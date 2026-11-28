@@ -120,6 +120,29 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
+    // A turned-off machine's real boot store, copied out and read: GPUVM_TEST_DISK=<disk.vhdx> cargo test -- --ignored machine_boot_store
+    #[test]
+    #[ignore]
+    fn machine_boot_store_reads() {
+        let Ok(path) = std::env::var("GPUVM_TEST_DISK") else { return };
+        let out = std::env::temp_dir().join("gpuvm-machine-bcd");
+        fs_reset(&out);
+        {
+            let attached = super::super::disk::attach(Path::new(&path), true).unwrap();
+            let volume = attached.volume_with(Path::new(BCD), std::time::Duration::from_secs(5)).unwrap();
+            for ext in ["", ".LOG1", ".LOG2"] {
+                let from = Path::new(&volume).join(format!("{BCD}{ext}"));
+                if from.exists() {
+                    std::fs::copy(&from, out.join(format!("BCD{ext}"))).unwrap();
+                }
+            }
+        }
+        let read = |ext: &str| std::fs::read(out.join(format!("BCD{ext}"))).ok();
+        let h = Hive::open(read("").unwrap(), &[read(".LOG1"), read(".LOG2")]);
+        assert!(h.is_ok(), "{:?} (copies in {})", h.err(), out.display());
+        assert!(boot_without_repair(&out, Path::new("BCD")).is_ok());
+    }
+
     // Needs an elevated shell (bcdedit); run with `cargo test -- --ignored boot_store`.
     // A store made by bcdedit, with automatic repair on as Windows sets it up, is changed here and read by bcdedit.
     #[test]

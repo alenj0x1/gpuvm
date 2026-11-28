@@ -136,6 +136,71 @@ pub fn enable_privilege(name: &str) -> Result<(), String> {
     }
 }
 
+// The person's own unelevated token in this session: their shell's (the one a "Limited" scheduled task would get).
+fn shell_token() -> Result<Handle, String> {
+    let me = unsafe { GetCurrentProcessId() };
+    let session = session_of(me);
+    let my_sid = {
+        let own = Handle(unsafe { GetCurrentProcess() });
+        let t = process_token(own.0)?;
+        std::mem::forget(own);
+        token_sid(t.0)?
+    };
+    for p in crate::core::procs::list().iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe") && session_of(p.pid) == session) {
+        let Ok(process) = open_process(p.pid) else { continue };
+        let mut raw = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(process.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut raw) } == 0 {
+            continue;
+        }
+        let token = Handle(raw);
+        if token_sid(token.0).ok().as_deref() != Some(my_sid.as_str()) || token_elevated(token.0).unwrap_or(true) {
+            continue;
+        }
+        let mut primary = std::ptr::null_mut();
+        if unsafe { DuplicateTokenEx(token.0, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary) } == 0 {
+            continue;
+        }
+        return Ok(Handle(primary));
+    }
+    Err("Windows' desktop (Explorer) isn't running for your user, so the viewer can't be started without administrator rights.".into())
+}
+
+/// Starts a program as the person without elevation, in their desktop; the process handle comes back.
+pub fn spawn_unelevated(exe: &Path, args: &[String]) -> Result<Handle, String> {
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    let token = shell_token()?;
+    let mut line = wide(&format!("\"{}\" {}", exe.display(), args.join(" ")));
+    let mut desktop = wide("winsta0\\default");
+    let dir = exe.parent().map(wide_path);
+    unsafe {
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.lpDesktop = desktop.as_mut_ptr();
+        let mut env = std::ptr::null_mut();
+        if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
+            return Err(last_error("CreateEnvironmentBlock"));
+        }
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessWithTokenW(token.0, LOGON_WITH_PROFILE, wide_path(exe).as_ptr(), line.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, env,
+            dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()), &si, &mut pi);
+        DestroyEnvironmentBlock(env);
+        if ok == 0 {
+            return Err(last_error("CreateProcessWithTokenW"));
+        }
+        CloseHandle(pi.hThread);
+        Ok(Handle(pi.hProcess))
+    }
+}
+
+/// The process's exit code once it ended, or None while it runs.
+pub fn exit_code(process: &Handle) -> Option<u32> {
+    let mut code = 0u32;
+    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 || code == STILL_ACTIVE as u32 {
+        return None;
+    }
+    Some(code)
+}
+
 pub fn random_hex() -> String {
     let mut bytes = [0u8; 16];
     unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
@@ -185,4 +250,22 @@ pub fn check_access(path: &str, kind: PathAccess) -> Result<(), String> {
         return Err(format!("{path} goes through a link to another folder; choose the real location."));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Opens a program as the person, unelevated: GPUVM_TEST_SPAWN="<exe>|<arg> <arg>..." cargo test -- --ignored live_spawn
+    #[test]
+    #[ignore]
+    fn live_spawn_unelevated() {
+        let Ok(spec) = std::env::var("GPUVM_TEST_SPAWN") else { return };
+        let (exe, args) = spec.split_once('|').unwrap_or((&spec, ""));
+        let args: Vec<String> = args.split(' ').filter(|a| !a.is_empty()).map(str::to_string).collect();
+        let p = spawn_unelevated(Path::new(exe), &args).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(25));
+        assert!(exit_code(&p).is_none(), "it ended early");
+        unsafe { TerminateProcess(p.0, 0) };
+    }
 }

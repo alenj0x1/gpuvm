@@ -19,10 +19,21 @@ fn connect() -> Result<BufReader<File>, String> {
 }
 
 pub fn call(cmd: &str, args: Value) -> Result<Vec<Value>, String> {
-    let mut guard = PIPE.lock().unwrap_or_else(|e| e.into_inner());
+    // A call running on another thread (a background check in the machine) keeps the shared connection: this one
+    // gets its own for the time it takes.
+    let mut guard = match PIPE.try_lock() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return exchange(&mut Some(connect()?), cmd, args),
+    };
     if guard.is_none() {
         *guard = Some(connect()?);
     }
+    exchange(&mut guard, cmd, args)
+}
+
+fn exchange(slot: &mut Option<BufReader<File>>, cmd: &str, args: Value) -> Result<Vec<Value>, String> {
+    let guard = slot;
     let pipe = guard.as_mut().unwrap();
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = format!("w{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));

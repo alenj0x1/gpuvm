@@ -40,6 +40,13 @@ pub fn local_iso(t: SystemTime) -> String {
     )
 }
 
+// A UTC DateTime's ToString('o'): 2026-11-28T03:32:08.0360944Z.
+pub fn utc_iso(t: SystemTime) -> String {
+    let utc = ticks_of(t);
+    let s = to_system(utc);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:07}Z", s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute, s.wSecond, utc % 10_000_000)
+}
+
 fn digits(s: &str) -> Option<i64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;

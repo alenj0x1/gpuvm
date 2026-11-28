@@ -72,7 +72,14 @@ fn envelope(name: &str, text: &str) -> Result<Vec<Value>, String> {
 pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result<Vec<Value>, String> {
     let timeout = timeout_sec.clamp(1, 585);
     let id = crate::wire::hex(&crate::wire::random::<16>());
-    let input = serde_json::to_vec(&json!({ "script": script, "args": args })).map_err(|e| e.to_string())?;
+    // Script text from a file saved with a byte order mark (include_str! keeps it) arrives without it, as
+    // Get-Content -Raw gave it: [scriptblock]::Create would read "\u{feff}param" as a command.
+    let plain = |s: &str| s.strip_prefix('\u{feff}').unwrap_or(s).to_string();
+    let args: Vec<Value> = args.iter().map(|a| match a {
+        Value::String(s) => Value::String(plain(s)),
+        other => other.clone(),
+    }).collect();
+    let input = serde_json::to_vec(&json!({ "script": plain(script), "args": args })).map_err(|e| e.to_string())?;
     // In pieces of 8 MiB (the agent takes 16 MiB per call), each written at its place.
     for (i, piece) in input.chunks(8 << 20).enumerate() {
         broker::agent_blob(name, "sys.write", json!({ "path": format!(r"{DIR}\{id}.in.json"), "offset": i << 23 }), Some(piece), 120)?;
@@ -101,6 +108,30 @@ pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result
     }
     let err: String = run["stderr"].as_str().unwrap_or_default().trim().chars().take(300).collect();
     Err(if err.is_empty() { format!("The answer from '{name}' is missing or too large.") } else { err })
+}
+
+/// A file of this PC copied to `dest` in machine `name`, in pieces of 8 MiB each written at its place.
+pub fn send_file(name: &str, source: &std::path::Path, dest: &str) -> Result<(), String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let length = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut buf = vec![0u8; (8usize << 20).min(length.max(1) as usize)];
+    let mut offset = 0u64;
+    loop {
+        let mut n = 0;
+        while n < buf.len() {
+            let got = f.read(&mut buf[n..]).map_err(|e| e.to_string())?;
+            if got == 0 {
+                break;
+            }
+            n += got;
+        }
+        broker::agent_blob(name, "sys.write", json!({ "path": dest, "offset": offset }), Some(&buf[..n]), 120)?;
+        offset += n as u64;
+        if n == 0 || offset >= length {
+            return Ok(());
+        }
+    }
 }
 
 // The module's ConvertTo-GuestString: a bounded text without control characters, from a value the guest sent.
@@ -143,6 +174,8 @@ mod tests {
         assert_eq!(out[..4], [json!(42), json!(true), json!(2), json!("añ€")]);
         assert_eq!(out[4]["who"], "NT AUTHORITY\\SYSTEM");
         assert_eq!(run(&vm, "throw 'boom'", &[], 60).unwrap_err(), "boom");
+        let bom = "\u{feff}param($x) $x";
+        assert_eq!(run(&vm, "param($code) & ([scriptblock]::Create($code)) 7", &[json!(bom)], 60).unwrap(), [json!(7)]);
         let big = run(&vm, "'x' * 1MB", &[], 60).unwrap();
         assert_eq!(big[0].as_str().unwrap().len(), 1 << 20);
         assert_eq!(run(&vm, "param($s) $s.Length", &[json!("y".repeat(20 << 20))], 120).unwrap(), [json!(20 << 20)]);

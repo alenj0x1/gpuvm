@@ -100,6 +100,11 @@ fn pick_from(mut candidates: impl Iterator<Item = [u8; 3]>, host: &[(Ipv4Addr, u
 }
 
 fn host_networks() -> Vec<(Ipv4Addr, u8)> {
+    adapter_networks(None)
+}
+
+/// The host's IPv4 addresses (with their prefix), on every adapter or on the one with this name ("vEthernet (GpuVM)").
+pub fn adapter_networks(alias: Option<&str>) -> Vec<(Ipv4Addr, u8)> {
     let mut out = Vec::new();
     let mut size = 16 * 1024u32;
     for _ in 0..3 {
@@ -115,6 +120,14 @@ fn host_networks() -> Vec<(Ipv4Addr, u8)> {
         unsafe {
             let mut a = first;
             while !a.is_null() {
+                if let Some(want) = alias {
+                    let name = (*a).FriendlyName;
+                    let len = (0..).take_while(|&i| *name.add(i) != 0).count();
+                    if !String::from_utf16_lossy(std::slice::from_raw_parts(name, len)).eq_ignore_ascii_case(want) {
+                        a = (*a).Next;
+                        continue;
+                    }
+                }
                 let mut u = (*a).FirstUnicastAddress;
                 while !u.is_null() {
                     let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;

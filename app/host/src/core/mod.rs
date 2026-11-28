@@ -14,8 +14,10 @@ pub mod profile;
 pub mod safefile;
 pub mod secure;
 pub mod state;
+pub mod sunshine;
 pub mod sys;
 pub mod time;
+pub mod trust;
 pub mod volume;
 pub mod zip;
 

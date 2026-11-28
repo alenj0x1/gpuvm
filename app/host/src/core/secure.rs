@@ -19,7 +19,6 @@ pub fn protect(text: &str) -> Result<String, String> {
     Ok(hex)
 }
 
-#[cfg(test)]
 pub fn unprotect(hex: &str) -> Result<String, String> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("The saved password can't be read.".into());
