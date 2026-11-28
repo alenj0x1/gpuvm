@@ -414,7 +414,10 @@ fn attach_with(path: &Path, read_only: bool, extra: VIRTUAL_DISK_ACCESS_MASK) ->
         return Err(format!("physical path of {}: Windows error {code}", path.display()));
     }
     let physical = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
-    let number = disk_number(&physical).ok_or_else(|| format!("unexpected disk path {physical}"))?;
+    let Some(number) = disk_number(&physical) else {
+        unsafe { DetachVirtualDisk(disk.0, DETACH_VIRTUAL_DISK_FLAG_NONE, 0) };
+        return Err(format!("unexpected disk path {physical}"));
+    };
     Ok(Attached { disk, physical, number })
 }
 
