@@ -222,7 +222,7 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
 
     sync_status(app, &clients);
     crate::status::ensure(app);
-    sync_recordings(app, &clients);
+    sync_recordings(app, &clients, &machines);
     sync_copies(app, &offers);
 
     let docked = waiting.iter().find(|r| {
@@ -739,7 +739,7 @@ struct Rec {
 static RECS: Mutex<Option<HashMap<String, Rec>>> = Mutex::new(None);
 static RECORDINGS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
-fn sync_recordings(app: &AppHandle, clients: &[Value]) {
+fn sync_recordings(app: &AppHandle, clients: &[Value], machines: &[Value]) {
     let taken: HashMap<String, (String, Value)> = clients.iter()
         .filter(|c| !matches!(c["state"].as_str(), Some("stopped") | None))
         .filter_map(|c| Some((c["machine"].as_str()?.to_string(), (c["id"].as_str().unwrap_or("").to_string(), c["name"].clone()))))
@@ -768,6 +768,10 @@ fn sync_recordings(app: &AppHandle, clients: &[Value]) {
         if recs.contains_key(&vm) {
             continue;
         }
+        // Only a machine whose agent is up: one that is off, starting or being deleted has no picture to record.
+        if !machines.iter().any(|m| m["name"].as_str() == Some(vm.as_str()) && m["state"] == "ready") {
+            continue;
+        }
         recs.insert(vm.clone(), Rec { client, client_name: name, ours: false, stopping: None, opening: true, confirmed: false });
         let app = app.clone();
         tauri::async_runtime::spawn(async move { start_recording(&app, &vm).await });
@@ -790,6 +794,11 @@ async fn start_recording(app: &AppHandle, vm: &str) {
                 return Ok(false);
             }
             let mut conn = crate::backend::connect()?;
+            // Off, being deleted or gone (the session may still hold it a moment): nothing to record, nothing to report.
+            let found = conn.call(&json!({ "id": format!("agent-rec-state-{vm2}"), "cmd": "Get-GpuVM", "args": { "Name": vm2 } }), |_| {})?;
+            if !found["data"].as_array().is_some_and(|l| l.iter().any(|m| m["State"] == "Running")) {
+                return Err(String::new());
+            }
             let request = json!({ "id": format!("agent-rec-{vm2}"), "cmd": "Connect-GpuVM", "args": { "Name": vm2, "Viewer": true } });
             let result = conn.call(&request, |_| {})?;
             if result["ok"] != true {
@@ -800,7 +809,9 @@ async fn start_recording(app: &AppHandle, vm: &str) {
         }).await.map_err(|e| e.to_string()).and_then(|r| r);
         match opened {
             Err(e) => {
-                eprintln!("agent recording {vm}: couldn't open the viewer: {e}");
+                if !e.is_empty() {
+                    eprintln!("agent recording {vm}: couldn't open the viewer: {e}");
+                }
                 lock(&RECS).as_mut().map(|r| r.remove(vm));
                 return;
             }
