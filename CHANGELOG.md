@@ -6,7 +6,7 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
-## [Unreleased]
+## [1.2.0] - 2026-11-29
 
 ### Highlights
 - **GpuVM no longer uses Hyper-V.** Every machine runs on Windows' Host Compute Service, on every edition, Home included, and only needs Virtual Machine Platform (GpuVM turns it on). Network isolation is always the machine's own network with GpuVM's relay.
@@ -395,6 +395,7 @@ First version.
 - Third-party installers are pinned by SHA-256 and verified again right before copying them into the VM.
 - Streaming and guest credentials are encrypted with DPAPI.
 
+[1.2.0]: https://github.com/alenj0x1/gpuvm/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alenj0x1/gpuvm/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/alenj0x1/gpuvm/compare/v0.9.0...v1.0.0
 [0.9.0]: https://github.com/alenj0x1/gpuvm/compare/v0.8.0...v0.9.0
