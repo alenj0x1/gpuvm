@@ -809,7 +809,9 @@ async fn start_recording(app: &AppHandle, vm: &str) {
         }).await.map_err(|e| e.to_string()).and_then(|r| r);
         match opened {
             Err(e) => {
-                if !e.is_empty() {
+                // Turned off or deleted while it was opening: nothing went wrong.
+                let closed = e.is_empty() || e.ends_with("is off. Open it from GpuVM to turn it on.") || e.ends_with("no longer exists.");
+                if !closed {
                     eprintln!("agent recording {vm}: couldn't open the viewer: {e}");
                 }
                 lock(&RECS).as_mut().map(|r| r.remove(vm));
