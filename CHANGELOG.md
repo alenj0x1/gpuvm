@@ -43,6 +43,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - **Going Home from the picture shows GpuVM, and the picture stays hidden.** Ctrl+Alt+Shift+H could leave whichever program was under the picture in front instead of GpuVM, and an agent asking to show a picture that was already on screen covered it with GpuVM for a moment and brought it back half a second later, even after you had gone Home (so an administrator prompt in it never reached GpuVM's card).
 - Installing GpuVM's agent in a new machine no longer fails now and then with "Unable to remove the file to be replaced": when another program (an antivirus scan) is still reading one of GpuVM's files, GpuVM tries again for a moment instead of giving up.
 - The temporary copy a template update works in (`<template>-update`) no longer shows among your machines while the update runs.
+- An agent's `destroy` no longer answers "Not allowed" for a disposable copy that deleted itself as soon as it was turned off.
 - Opening a machine no longer fails while Windows' Explorer restarts: GpuVM waits for it a moment and otherwise starts the viewer through a one-off "Limited" scheduled task for you.
 - Making a machine an agent machine no longer stops halfway: the installer inside it no longer restarts the agent it is talking through.
 - Folders GpuVM writes into a machine's Windows before it starts are owned by its Administrators (the agent's installer refused them).

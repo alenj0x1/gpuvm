@@ -316,6 +316,10 @@ fn finish_create(run: &Run, args: &Value, name: &str, pause: &dyn Fn(Duration)) 
 }
 
 pub fn remove_disposable(run: &Run, name: &str) -> Result<()> {
+    let left = || -> Result<bool> {
+        Ok(list(run("Get-GpuVM", json!({}), false)?.0.data).iter()
+            .any(|m| [&m["Name"], &m["name"]].iter().any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))))
+    };
     let _ = run("Invoke-GpuVMPower", json!({ "Name": name, "Action": "TurnOff" }), true);
     let mut swept = false;
     if let Err(e) = run("Remove-GpuVMDisposable", json!({ "Name": name }), true) {
@@ -324,14 +328,14 @@ pub fn remove_disposable(run: &Run, name: &str) -> Result<()> {
             let _ = run("Remove-GpuVMDisposable", json!({}), true);
             swept = true;
         } else if e.message.contains("There's no machine called") {
+        } else if !left()? {
+            // Turned off, it deleted itself before the request (the service no longer knows it as this session's copy).
         } else {
             super::server::log(&format!("couldn't delete the disposable {name}: {}", e.message));
             return Err(BrokerError::new(&e.code, format!("{name} couldn't be deleted: {}", e.message)));
         }
     }
-    let left = list(run("Get-GpuVM", json!({}), false)?.0.data).iter()
-        .any(|m| [&m["Name"], &m["name"]].iter().any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))));
-    if left {
+    if left()? {
         return Err(BrokerError::new("failed", if swept {
             format!("{name} is off but still there: this GpuVM deletes it with its next sweep (within 30 minutes).")
         } else {
@@ -439,6 +443,23 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_deleted_itself_once_off_counts_as_destroyed() {
+        let (calls, run) = script(|cmd, _| match cmd {
+            "Remove-GpuVMDisposable" => Err(BrokerError::new("denied", "An agent session can only delete the disposable machines it made, and 'x5' isn't one.")),
+            "Get-GpuVM" => Ok((Reply::of(json!([{ "Name": "other" }])), vec![])),
+            _ => Ok((Reply::default(), vec![])),
+        });
+        remove_disposable(&run, "x5").unwrap();
+        assert_eq!(names(&calls), ["Invoke-GpuVMPower", "Remove-GpuVMDisposable", "Get-GpuVM", "Get-GpuVM"]);
+        let (_, run) = script(|cmd, _| match cmd {
+            "Remove-GpuVMDisposable" => Err(BrokerError::new("denied", "not yours")),
+            "Get-GpuVM" => Ok((Reply::of(json!([{ "Name": "x6" }])), vec![])),
+            _ => Ok((Reply::default(), vec![])),
+        });
+        assert_eq!(remove_disposable(&run, "x6").unwrap_err().code, "denied");
+    }
+
+    #[test]
     fn create_reads_the_structured_start_state() {
         let (calls, run) = script(|cmd, args| match cmd {
             "New-GpuVM" => Ok((Reply::of(json!({ "name": args["Name"], "started": false, "startError": "The VM needs 8.3 GB free and there are 3.6 GB.",
@@ -539,11 +560,12 @@ mod tests {
         assert!(remove_disposable(&run, "d1").unwrap_err().message.contains("still there"));
         let (calls, run) = script(|cmd, _| match cmd {
             "Remove-GpuVMDisposable" => Err(BrokerError::new("denied", "Only a disposable copy this session made.")),
+            "Get-GpuVM" => Ok((Reply::of(json!([{ "Name": "d1" }])), vec![])),
             _ => Ok((Reply::default(), vec![])),
         });
         let e = remove_disposable(&run, "d1").unwrap_err();
         assert_eq!(e.code, "denied");
-        assert!(!names(&calls).contains(&"Get-GpuVM".to_string()));
+        assert_eq!(names(&calls).last().map(String::as_str), Some("Get-GpuVM"));
         let (_, run) = script(|cmd, args| match cmd {
             "New-GpuVM" => Ok((Reply::of(json!({ "name": args["Name"], "started": false, "neededGB": 8.0, "freeGB": 2.0 })), vec![])),
             "Get-GpuVM" => Ok((Reply::of(json!([{ "Name": "x9" }])), vec![])),
