@@ -46,7 +46,7 @@ def write(path: Path, text: str) -> None:
 
 
 def current() -> str:
-    return re.search(r"ModuleVersion\s*=\s*'([^']+)'", read(VERSION_SPOTS[0][0]))[1]
+    return json.loads(read(ROOT / "app" / "src-tauri" / "tauri.conf.json"))["version"]
 
 
 def suggest() -> str:
