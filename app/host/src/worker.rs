@@ -108,7 +108,7 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
 // the log (the app shows it where it was asked).
 fn gone_on_read(cmd: &str, error: &str) -> bool {
     let gone = error.contains("unable to find a virtual machine with name") || error.contains("wasn't created with GpuVM (gpuvm.json wasn't found)");
-    let closed = cmd == "Connect-GpuVM" && (error.ends_with("is off. Open it from GpuVM to turn it on.") || error.ends_with("no longer exists."));
+    let closed = cmd == "Connect-GpuVM" && (gone || error.ends_with("is off. Open it from GpuVM to turn it on.") || error.ends_with("no longer exists."));
     (cmd.starts_with("Get-") && gone) || closed
 }
 
@@ -180,6 +180,7 @@ mod tests {
         assert!(!gone_on_read("Get-GpuVMDisk", "Access is denied. (os error 5)"));
         assert!(gone_on_read("Connect-GpuVM", "The VM 'vm' is off. Open it from GpuVM to turn it on."));
         assert!(gone_on_read("Connect-GpuVM", "The VM 'vm' no longer exists."));
+        assert!(gone_on_read("Connect-GpuVM", "GpuVM was unable to find a virtual machine with name \"vm\"."));
         assert!(!gone_on_read("Connect-GpuVM", "The viewer didn't ask to pair in time."));
     }
 

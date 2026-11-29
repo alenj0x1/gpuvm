@@ -810,7 +810,8 @@ async fn start_recording(app: &AppHandle, vm: &str) {
         match opened {
             Err(e) => {
                 // Turned off or deleted while it was opening: nothing went wrong.
-                let closed = e.is_empty() || e.ends_with("is off. Open it from GpuVM to turn it on.") || e.ends_with("no longer exists.");
+                let closed = e.is_empty() || e.ends_with("is off. Open it from GpuVM to turn it on.") || e.ends_with("no longer exists.")
+                    || e.contains("unable to find a virtual machine with name");
                 if !closed {
                     eprintln!("agent recording {vm}: couldn't open the viewer: {e}");
                 }
