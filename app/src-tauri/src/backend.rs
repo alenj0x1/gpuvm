@@ -177,6 +177,8 @@ pub fn run_elevated(file: &std::path::Path, parameters: &str, cancelled: &str) -
     }
     let mut code = 1;
     unsafe {
+        // The confirmation it shows may come to the front (this process passes on the right it has, if any).
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows_sys::Win32::System::Threading::GetProcessId(info.hProcess));
         WaitForSingleObject(info.hProcess, INFINITE);
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
@@ -229,8 +231,9 @@ fn confirm(text: &str, spanish: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let title: Vec<u16> = if spanish { "GpuVM: confirmar como administrador" } else { "GpuVM: confirm as administrator" }.encode_utf16().chain(Some(0)).collect();
     let body: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    // The box is made topmost, yet it once ended up under GpuVM's window without it (nobody saw it, the delete
-    // waited): while it is open it is put back on top whenever it lost that.
+    // The box is made topmost, yet twice in e2e runs it ended up under GpuVM's window without it (nobody saw it, the
+    // delete waited); the cause wasn't found (a controlled launch keeps it topmost and in front). While it is open it is
+    // put back on top whenever it lost that.
     let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let watch = {
         let (open, title) = (open.clone(), title.clone());
