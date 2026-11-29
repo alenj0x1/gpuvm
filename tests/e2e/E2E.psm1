@@ -389,7 +389,11 @@ function Clear-E2ELeftovers([string]$Template, [string[]]$Keep = @()) {
         Write-Host "removing leftover $($vm.Name)"
         $removed.Add($vm.Name)
         if ([string]$vm.State -ne 'Off') { Invoke-GpuVMPower -Name $vm.Name -Action TurnOff -ErrorAction SilentlyContinue 6>$null | Out-Null }
-        if ($vm.Name -like "$Template-*") { Remove-GpuVMDisposable -Name $vm.Name -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
+        if ($vm.Name -like "$Template-*") {
+            # A disposable deletes itself once off; removed here only if it is still there.
+            $gone = Wait-For { -not @(Get-GpuVM -Name $vm.Name -ErrorAction SilentlyContinue | Where-Object Name).Count } 15
+            if (-not $gone) { Remove-GpuVMDisposable -Name $vm.Name -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
+        }
         else { Remove-GpuVM -Name $vm.Name -DeleteDisk -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null }
     }
     $root = Get-GpuVMMachinesRoot
@@ -595,7 +599,8 @@ function Use-Machine($Ctx) {
     if ($opened -match 'first with take_machine') {
         $old = $Ctx.Machine
         Invoke-GpuVMPower -Name $old -Action TurnOff -ErrorAction SilentlyContinue | Out-Null
-        try { Remove-GpuVMDisposable -Name $old -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null } catch { }
+        $gone = Wait-For { -not @(Get-GpuVM -Name $old -ErrorAction SilentlyContinue | Where-Object Name).Count } 15
+        if (-not $gone) { try { Remove-GpuVMDisposable -Name $old -Confirm:$false -ErrorAction SilentlyContinue 6>$null | Out-Null } catch { } }
         $Ctx.Machine = $null
         return Use-Machine $Ctx
     }
