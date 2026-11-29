@@ -33,17 +33,28 @@ pub fn write(path: &Path, data: &Value) -> Result<(), String> {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
         drop(f);
-        let ok = unsafe {
-            if path.exists() {
-                ReplaceFileW(wide_path(path).as_ptr(), wide_path(&tmp).as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null())
-            } else {
-                MoveFileExW(wide_path(&tmp).as_ptr(), wide_path(path).as_ptr(), MOVEFILE_REPLACE_EXISTING)
+        // A reader that doesn't share deletion (an antivirus scan of the file just written) holds the old file for a
+        // moment: access denied, sharing violation or "unable to remove the file to be replaced", with both files
+        // left as they were.
+        let mut tries = 0;
+        loop {
+            let ok = unsafe {
+                if path.exists() {
+                    ReplaceFileW(wide_path(path).as_ptr(), wide_path(&tmp).as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null())
+                } else {
+                    MoveFileExW(wide_path(&tmp).as_ptr(), wide_path(path).as_ptr(), MOVEFILE_REPLACE_EXISTING)
+                }
+            };
+            if ok != 0 {
+                return Ok(());
             }
-        };
-        if ok == 0 {
-            return Err(format!("{}: {}", path.display(), std::io::Error::last_os_error()));
+            let e = std::io::Error::last_os_error();
+            tries += 1;
+            if tries >= 20 || !matches!(e.raw_os_error(), Some(5 | 32 | 1175)) {
+                return Err(format!("{}: {e}", path.display()));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        Ok(())
     })();
     let _ = std::fs::remove_file(&tmp);
     result
@@ -66,6 +77,23 @@ mod tests {
         save(&dir, "vm", &json!({ "name": "vm", "a": 2 })).unwrap();
         assert_eq!(load(&dir, "vm").unwrap()["a"], 2);
         assert_eq!(std::fs::read_dir(dir.join("vm")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reader_holding_the_file_for_a_moment_doesnt_fail_the_write() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("gpuvm-state-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save(&dir, "vm", &json!({ "name": "vm", "a": 1 })).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(path(&dir, "vm")).unwrap();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        save(&dir, "vm", &json!({ "name": "vm", "a": 2 })).unwrap();
+        reader.join().unwrap();
+        assert_eq!(load(&dir, "vm").unwrap()["a"], 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
