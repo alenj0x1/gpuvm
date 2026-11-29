@@ -321,7 +321,11 @@ function Confirm-GpuVMConsent([string]$Expect, [double]$Seconds = 20) {
                     $null = Invoke-Element $no
                     return $false
                 }
-                if (-not (Click-Element $yes 'gpuvm')) { $null = Invoke-Element $yes }
+                # A real click only on the box itself: GpuVM's main window is the same program and can cover it.
+                if (-not (Click-InWindow $yes $h)) {
+                    Write-Host '     the confirmation box is covered; answered through UI Automation'
+                    $null = Invoke-Element $yes
+                }
                 return $true
             }
         }
