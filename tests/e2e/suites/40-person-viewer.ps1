@@ -156,23 +156,27 @@ function Find-PvOpen([string]$Vm) {
     if (-not $root) { return $null }
     $buttons = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
     $walker = [Windows.Automation.TreeWalker]::ControlViewWalker
-    foreach ($b in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
-        if ($b.Current.Name -notmatch '^(Open|Abrir)$' -or $b.Current.IsOffscreen) { continue }
-        $up = $b
-        for ($i = 0; $i -lt 6; $i++) {
-            $up = $walker.GetParent($up)
-            if (-not $up) { break }
-            if ((Get-Texts $up) -match [regex]::Escape($Vm)) {
-                $n = @($up.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons) | Where-Object { $_.Current.Name -match '^(Open|Abrir)$' }).Count
-                if ($n -eq 1) { return $b }
-                break
+    # A read that throws or times out (the tree rebuilding) finds nothing this time.
+    try {
+        foreach ($b in $root.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
+            if ($b.Current.Name -notmatch '^(Open|Abrir)$' -or $b.Current.IsOffscreen) { continue }
+            $up = $b
+            for ($i = 0; $i -lt 6; $i++) {
+                $up = $walker.GetParent($up)
+                if (-not $up) { break }
+                if ((Get-Texts $up) -match [regex]::Escape($Vm)) {
+                    $n = @($up.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons) | Where-Object { $_.Current.Name -match '^(Open|Abrir)$' }).Count
+                    if ($n -eq 1) { return $b }
+                    break
+                }
             }
         }
-    }
+    } catch { }
     $null
 }
 
 function Open-PvFromApp([string]$Name, [string]$Vm, [double]$Seconds) {
+    if (-not (Restore-E2EPage)) { Write-Host "     ${Name}: GpuVM's page doesn't answer UI Automation" }
     $open = Wait-For { Find-PvOpen $Vm } 8
     if (-not $open) {
         $row = Find-Named (Get-MainElement) "^$([regex]::Escape($Vm))`$" ([Windows.Automation.ControlType]::Button)

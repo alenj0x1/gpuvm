@@ -433,6 +433,18 @@ function Test-E2EPageReadable {
     try { [bool]($m.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Document))) } catch { $false }
 }
 
+# WebView2 sometimes stops answering UI Automation (calls time out for minutes) while the page looks right; a click on
+# the window's title bar, as a person would give, wakes it. True when the page answers afterwards.
+function Restore-E2EPage {
+    if (Test-E2EPageReadable) { return $true }
+    $app = Get-App
+    if (-not $app) { return $false }
+    [E2EFront]::To($app.MainWindowHandle)
+    $r = [E2E]::Rect($app.MainWindowHandle)
+    if ([E2E]::RootAt($r[0] + [int]($r[2] / 2), $r[1] + 14) -eq $app.MainWindowHandle) { [E2E]::Click($r[0] + [int]($r[2] / 2), $r[1] + 14) }
+    [bool](Wait-For { Test-E2EPageReadable } 10)
+}
+
 function Get-Notch {
     foreach ($w in Get-AppWindows -Small) {
         $root = Get-Element $w.Handle

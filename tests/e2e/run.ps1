@@ -113,12 +113,13 @@ try {
         for ($attempt = 1; $attempt -le 2; $attempt++) {
             Write-Host "`n== $($f.BaseName)$(if ($attempt -gt 1) { ' (again)' })"
             # WebView2 sometimes stops exposing the page to UI Automation after a long run (only the window frame is
-            # left); GpuVM is started again so the suite can read it. The machines keep running.
-            if (-not (Test-E2EPageReadable)) {
+            # left); a click on its title bar usually wakes it, otherwise GpuVM is started again so the suite can read it.
+            # The machines keep running.
+            if (-not (Restore-E2EPage)) {
                 Write-Host '     the page is no longer readable through UI Automation: starting GpuVM again'
                 $restarted.Add($f.BaseName)
                 Restart-E2EApp $Exe
-                $null = Wait-For { Test-E2EPageReadable } 40
+                $null = Wait-For { Restore-E2EPage } 40
             }
             $from = (Get-E2EResults).Count
             Set-E2ESuite $f.BaseName
