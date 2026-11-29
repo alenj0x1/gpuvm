@@ -96,12 +96,16 @@ function Wait-AgentWindow($Session, [string]$Machine, [string]$Pattern, [double]
     do {
         $t = Get-ReplyText (Invoke-AgentCall $Session 'ui_tree' @{ machine = $Machine; interactiveOnly = $false; maxNodes = 5 } 30)
         if ($t -match $Pattern) { return $t }
-        # A Windows banner that took the focus is closed, as an agent would.
-        if ($t -match '(?m)^\S+ window "(Nueva notificaci|New notification)') { $null = Invoke-AgentCall $Session 'key' @{ machine = $Machine; keys = 'escape' } 30 }
-        # Windows' own apps that open by themselves in the copy (Windows Security after a notice) are closed the same way.
-        elseif ($t -match '(?m)^\S+ window "(Seguridad de Windows|Windows Security|Microsoft Store)"') {
-            Write-Host "     closing '$($Matches[1])', which Windows opened in front in $Machine"
-            $null = Invoke-AgentCall $Session 'key' @{ machine = $Machine; keys = 'alt+f4' } 30
+        # What Windows puts in front by itself is set aside, as an agent would, and the window asked for brought back. A
+        # copy can't update its antivirus, so Windows Security says the protection is out of date: a banner (Escape alone
+        # can leave it holding the focus) and, when it is pressed, the Windows Security app.
+        $banner = $t -match '(?m)^\S+ window "(Nueva notificaci|New notification)'
+        $app = $t -match '(?m)^\S+ window "(Seguridad de Windows|Windows Security|Microsoft Store)"'
+        if ($banner -or $app) {
+            Write-Host "     Windows put $(if ($app) { "'$($Matches[1])'" } else { 'a notification' }) in front in ${Machine}: set aside"
+            if ($banner) { $null = Invoke-AgentCall $Session 'key' @{ machine = $Machine; keys = 'escape' } 30 }
+            $names = ($Pattern -split '\|' | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ', '
+            $null = Invoke-AgentCall $Session 'run' @{ machine = $Machine; command = "Stop-Process -Name SecHealthUI, WinStore.App -Force -ErrorAction SilentlyContinue; `$w = New-Object -ComObject WScript.Shell; foreach (`$n in $names) { if (`$w.AppActivate(`$n)) { break } }" } 30
         }
         Start-Sleep -Milliseconds 700
     } while ((Get-Date) -lt $deadline)
