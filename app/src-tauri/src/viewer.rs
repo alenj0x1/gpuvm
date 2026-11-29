@@ -880,17 +880,22 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
     // window from this thread delivered its messages while Tauri was building a window (a panic).
     // Checked again a moment later: Windows hands the foreground on only once the picture's window is gone.
-    let (a, viewer_pid) = (app.clone(), viewer.child.pid);
+    // Never while the picture is still on screen: a full-screen picture that loses the foreground leaves full screen
+    // first, a flash of the picture shrinking.
+    let (a, viewer_pid, picture) = (app.clone(), viewer.child.pid, viewer.hwnd.load(Ordering::Relaxed));
     std::thread::spawn(move || {
-        for wait in [0, 300, 800] {
+        for wait in [0, 300, 500, 700] {
             std::thread::sleep(Duration::from_millis(wait));
             let app = a.clone();
             let _ = a.run_on_main_thread(move || {
                 use tauri::Manager;
                 let Some(main) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
-                use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE};
                 // SAFETY: plain Win32 calls on this app's own main window, from the thread that owns it.
                 unsafe {
+                    if picture != 0 && IsWindow(picture as _) != 0 && IsWindowVisible(picture as _) != 0 {
+                        return;
+                    }
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
                     let elsewhere = pid != 0 && pid != std::process::id() && pid != viewer_pid;
