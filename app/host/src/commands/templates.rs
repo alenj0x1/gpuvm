@@ -113,6 +113,17 @@ pub fn updating(dir: &Path) -> bool {
     marker["pid"].as_u64().is_some_and(|pid| crate::core::procs::alive(pid as u32))
 }
 
+// The temporary copies template updates are using right now: GpuVM's own, not machines of the person's.
+pub fn update_copies(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root.join(".templates")) else { return Vec::new() };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|d| updating(d))
+        .filter_map(|d| js::read(&d.join("updating.json")).ok()?["copy"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn valid_layer(name: &str) -> bool {
     if name.len() > 85 || name.contains("..") {
         return false;
@@ -261,6 +272,23 @@ mod tests {
         meta(json!({ "layers": ["tpl.vhdx", "tpl.2.vhdx"] }));
         assert!(read(&root, "tpl").err().unwrap().contains("missing its disk (tpl.2.vhdx)"));
         assert!(read(&root, "none").err().unwrap().contains("doesn't exist"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_the_copy_of_an_update_in_progress_is_its_own() {
+        let root = std::env::temp_dir().join(format!("gpuvm-update-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mark = |t: &str, pid: u32, copy: &str| {
+            let dir = root.join(".templates").join(t);
+            std::fs::create_dir_all(&dir).unwrap();
+            let at = time::utc_iso(std::time::SystemTime::now());
+            std::fs::write(dir.join("updating.json"), json!({ "pid": pid, "startedAt": at, "copy": copy }).to_string()).unwrap();
+        };
+        mark("live", std::process::id(), "live-update");
+        mark("dead", u32::MAX - 1, "dead-update");
+        std::fs::create_dir_all(root.join(".templates").join("idle")).unwrap();
+        assert_eq!(update_copies(&root), vec!["live-update".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

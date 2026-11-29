@@ -51,6 +51,12 @@ pub fn vms(root: &Path) -> Vec<Vm> {
         .collect()
 }
 
+// The machines the person sees: without the copies a template update is working in.
+pub fn listed(root: &Path) -> Vec<Vm> {
+    let copies = super::templates::update_copies(root);
+    vms(root).into_iter().filter(|v| !copies.iter().any(|c| c.eq_ignore_ascii_case(&v.m.name))).collect()
+}
+
 #[derive(Clone)]
 struct DiskUse {
     vm: String,
@@ -225,7 +231,7 @@ fn str_of(v: &Value) -> String {
 pub fn overview(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &[])?;
     let root = paths::default_root()?;
-    let vms = vms(&root);
+    let vms = listed(&root);
     let free_gb = gb(sys::memory().free);
     let any_running = vms.iter().any(|v| v.power() == "Running");
     let gpu_by_pid = if any_running { procs::gpu_by_process() } else { HashMap::new() };
@@ -346,7 +352,7 @@ pub fn home(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     let mut machines = Vec::new();
     let mut attention = Vec::new();
     let mut last: Option<(String, Value, i64)> = None;
-    for vm in vms(&root) {
+    for vm in listed(&root) {
         let mem_gb = gb(vm.memory());
         let need = round(mem_gb + 0.3, 1);
         machines.push(json!({

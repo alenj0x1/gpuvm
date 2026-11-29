@@ -55,7 +55,8 @@ pub fn list(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name"])?;
     let pattern = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("*");
     let root = paths::default_root()?;
-    Ok(machines::vms(&root).iter().filter(|v| like(&v.m.name, pattern)).filter_map(info).collect())
+    let vms = if pattern == "*" { machines::listed(&root) } else { machines::vms(&root) };
+    Ok(vms.iter().filter(|v| like(&v.m.name, pattern)).filter_map(info).collect())
 }
 
 fn unregister_agent(vm_id: &str, ctx: &mut Ctx) {
