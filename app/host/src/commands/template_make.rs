@@ -134,6 +134,8 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Ok(Vec::new());
     }
     if was_running {
+        // On and online now: the template starts with current definitions (an update later refreshes them).
+        let _ = update_defender(vm_name, ctx);
         ctx.progress("Shutting down");
         power::transition(&m, false, ctx, |_| power::stop_machine(&root, vm_name, false))?;
     }
@@ -224,6 +226,31 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 }
 
 const LAYER_IDENTITY: &str = include_str!("../../../../guest/run/layer-identity.ps1");
+const DEFENDER_SIGNATURES: &str = include_str!("../../../../guest/run/defender-signatures.ps1");
+
+// Microsoft Defender's definitions brought up to date in a machine that has internet, so the template's copies (often
+// isolated, unable to update) don't start out telling the person their protection is out of date. Without internet the
+// template keeps the definitions it had: a warning, never an error, and Defender is never turned off.
+fn update_defender(name: &str, ctx: &mut Ctx) -> Option<Value> {
+    ctx.progress("Updating Microsoft Defender's definitions");
+    let answer = crate::core::guest::run(name, DEFENDER_SIGNATURES, &[], 420).map(|out| out.last().cloned().unwrap_or(Value::Null));
+    match defender_outcome(answer) {
+        Ok(found) => Some(found),
+        Err(e) => {
+            ctx.warning(&format!("Microsoft Defender's definitions couldn't be updated ({e}); the template keeps the ones it had."));
+            None
+        }
+    }
+}
+
+fn defender_outcome(answer: Result<Value, String>) -> Result<Value, String> {
+    let r = answer?;
+    if r["updated"] != json!(true) {
+        let why: String = super::inside::ps_string(&r["error"]).chars().take(300).collect();
+        return Err(if why.is_empty() { "no answer".into() } else { why });
+    }
+    Ok(json!({ "version": r["version"], "updatedAt": r["lastUpdated"] }))
+}
 
 // Stop-GuestCleanly: true when Windows shut down by itself; turned off (and false) when it didn't in time.
 fn stop_cleanly(root: &Path, name: &str, ctx: &mut Ctx) -> Result<bool, String> {
@@ -366,6 +393,7 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
             super::agent_setup::restart_cold(root, &copy, ctx)?;
         }
         super::inside::wait_ready(root, &copy, ctx, 1800, "Waiting for Windows")?;
+        let defender = update_defender(&copy, ctx);
         // Read and cleaned inside the copy, not by mounting its disk on this PC.
         let keys = component_keys(&t.meta, bundled);
         let components = clear_identity(&copy, &keys, ctx)?;
@@ -407,6 +435,9 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
         data["components"] = Value::Object(components);
         if streams {
             data["gamepad"] = json!("vigembus");
+        }
+        if let Some(d) = defender {
+            data["defender"] = d;
         }
         data["updatedAt"] = json!(now());
         state::write(&meta_path, &data)?;
@@ -482,6 +513,20 @@ fn decide(n: &str, meta: &Value, dir: &Path, bundled: &Map<String, Value>, named
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defender_definitions_are_recorded_only_when_updated() {
+        let ok = defender_outcome(Ok(json!({ "updated": true, "version": "1.441.12.0", "lastUpdated": "2026-11-29T07:00:00Z", "error": null }))).unwrap();
+        assert_eq!(ok, json!({ "version": "1.441.12.0", "updatedAt": "2026-11-29T07:00:00Z" }));
+        let offline = defender_outcome(Ok(json!({ "updated": false, "error": "The update source could not be reached." }))).unwrap_err();
+        assert!(offline.contains("could not be reached"), "{offline}");
+        assert_eq!(defender_outcome(Ok(json!({ "updated": false }))).unwrap_err(), "no answer");
+        assert_eq!(defender_outcome(Err("The temporary copy didn't answer.".into())).unwrap_err(), "The temporary copy didn't answer.");
+        // The guest step only updates: nothing in it turns Defender or its protection off.
+        let script = DEFENDER_SIGNATURES.to_lowercase();
+        assert!(script.contains("update-mpsignature") && script.contains("-signatureupdate"));
+        assert!(!script.contains("set-mppreference") && !script.contains("disable"), "the guest step must never turn Defender off");
+    }
 
     fn bundled() -> Map<String, Value> {
         let mut b = Map::new();
