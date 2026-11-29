@@ -68,11 +68,14 @@ fn release_view(app: &AppHandle, clients: &[Value]) {
         }
     };
     *lock(&AGENT_VIEW_READY) = Some(name.clone());
-    // Not over a request waiting for the person: a click meant for another window must never land on it.
-    if WAITING.load(Ordering::Relaxed) == 0 {
-        crate::raise_main_quietly(app);
-    } else if let Some(w) = app.get_webview_window("main") {
-        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    // Not over a request waiting for the person: a click meant for another window must never land on it. Nor over
+    // a picture already on screen, which the page only brings forward.
+    if !crate::viewer::picture_on_screen(&name) {
+        if WAITING.load(Ordering::Relaxed) == 0 {
+            crate::raise_main_quietly(app);
+        } else if let Some(w) = app.get_webview_window("main") {
+            let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+        }
     }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.emit("agent-view", name);

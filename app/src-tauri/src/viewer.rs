@@ -874,7 +874,14 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     crate::status::refresh(&app);
     announce_cover();
     let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
-    if send_raw(&viewer, &msg) { Ok(()) } else { Err("The viewer didn't respond.".into()) }
+    let sent = send_raw(&viewer, &msg);
+    // Home is GpuVM's window, not whichever program was under the picture.
+    if let Some(main) = { use tauri::Manager; app.get_webview_window("main") } {
+        let _ = main.unminimize();
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+    if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
 #[tauri::command]
