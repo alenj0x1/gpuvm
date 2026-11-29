@@ -418,9 +418,11 @@ function Test-PiAdminPrompt($Ctx, [string]$Vm) {
         [PI35]::Press(0x1B)
         $gone = Wait-For { -not (Get-PiPromptCount $Vm) } 10
         Check 'admin prompt: Escape in the picture answers No' ($clicked -and $gone) "foreground: $front"
-        $count = Wait-For { $c = Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = '@(Get-Process consent -ErrorAction SilentlyContinue).Count' }; if ($c -match '(?m)^\s*0\s*$') { $c } } 15
-        Check 'admin prompt: after No no consent.exe runs in the machine' ([bool]$count) ''
+        # The person's click on the picture took control: the agent asks again once it has the machine back.
         $null = Return-PiAgent $Ctx $Vm
+        $script:piConsent = ''
+        $count = Wait-For { $c = Invoke-Tool $Ctx.Mcp 'run' @{ machine = $Vm; command = '@(Get-Process consent -ErrorAction SilentlyContinue).Count' }; $script:piConsent = $c; if ($c -match '(?m)^\s*0\s*$') { $c } } 15
+        Check 'admin prompt: after No no consent.exe runs in the machine' ([bool]$count) "$script:piConsent; listed: $(Get-PiPromptCount $Vm)"
 
         # With the picture hidden (Home), the prompt comes on GpuVM's card.
         $null = Use-Machine $Ctx
@@ -429,9 +431,19 @@ function Test-PiAdminPrompt($Ctx, [string]$Vm) {
         $hidden = Wait-For { $v = Get-PiViewer; -not $v -or [E2E]::ProcessNameAt($v.X + [int]($v.W / 2), $v.Y + [int]($v.H / 2)) -ne 'GpuVMViewer' } 8
         Check 'admin prompt: Ctrl+Alt+Shift+H hides the picture' ([bool]$hidden) ''
         $run = & $raise
-        $card = Wait-For { $x = Find-PiAdminCard; if ($x -and $x.Deny.Current.IsEnabled) { $x } } 30
+        $script:piSeen = ''
+        $card = Wait-For {
+            $v = Get-PiViewer
+            $now = if ($v) { "$($v.W)x$($v.H) $([E2E]::ProcessNameAt($v.X + [int]($v.W / 2), $v.Y + [int]($v.H / 2)))" } else { 'none' }
+            if ($now -ne $script:piSeen) { Write-Host "     $(Get-Date -Format HH:mm:ss.fff) viewer $now; listed $(Get-PiPromptCount $Vm)"; $script:piSeen = $now }
+            $x = Find-PiAdminCard; if ($x -and $x.Deny.Current.IsEnabled) { $x }
+        } 30
         Check 'admin prompt: with the picture hidden, GpuVM''s card asks with Allow and Deny' ([bool]$card) "run: $run"
-        if (-not $card) { Shot 'person-input-no-admin-card'; return }
+        if (-not $card) {
+            $v = Get-PiViewer
+            Write-Host "     no card: listed $(Get-PiPromptCount $Vm); viewer $(if ($v) { "$($v.X),$($v.Y),$($v.W),$($v.H) at centre: $([E2E]::ProcessNameAt($v.X + [int]($v.W / 2), $v.Y + [int]($v.H / 2)))" } else { 'none' }); foreground $([E2E]::Foreground())"
+            Shot 'person-input-no-admin-card'; return
+        }
         Shot 'person-input-admin-card'
         $pressed = Click-InWindow $card.Deny $card.Window
         $closed = Wait-For { -not (Get-PiPromptCount $Vm) -and -not (Find-PiAdminCard) } 15
