@@ -229,10 +229,36 @@ fn confirm(text: &str, spanish: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let title: Vec<u16> = if spanish { "GpuVM: confirmar como administrador" } else { "GpuVM: confirm as administrator" }.encode_utf16().chain(Some(0)).collect();
     let body: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // The box is made topmost, yet it once ended up under GpuVM's window without it (nobody saw it, the delete
+    // waited): while it is open it is put back on top whenever it lost that.
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let watch = {
+        let (open, title) = (open.clone(), title.clone());
+        std::thread::spawn(move || {
+            while open.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                // SAFETY: the title ends with a 0; the calls only read and move a window of this process.
+                unsafe {
+                    let class: Vec<u16> = "#32770".encode_utf16().chain(Some(0)).collect();
+                    let h = FindWindowW(class.as_ptr(), title.as_ptr());
+                    if h.is_null() {
+                        continue;
+                    }
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, &mut pid);
+                    if pid == std::process::id() && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+                        SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    }
+                }
+            }
+        })
+    };
     // SAFETY: both texts end with a 0 and live through the call.
     let answer = unsafe {
         MessageBoxW(std::ptr::null_mut(), body.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND)
     };
+    open.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = watch.join();
     answer == IDYES
 }
 
