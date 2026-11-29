@@ -417,7 +417,9 @@ function Restart-E2EApp([string]$Exe = 'C:\Program Files\GpuVM\gpuvm.exe') {
     Start-ScheduledTask -TaskName $name
     Start-Sleep -Seconds 2
     Unregister-ScheduledTask -TaskName $name -Confirm:$false
-    $null = Wait-For { Get-App } 30
+    $app = Wait-For { Get-App } 30
+    # Started by a task, the window can open behind the program in front; a person starting it would see it in front.
+    if ($app) { [E2EFront]::To($app.MainWindowHandle) }
 }
 
 # The page itself shows in UI Automation (not only the window's frame and its "Chrome Legacy Window").
