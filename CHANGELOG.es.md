@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## Sin publicar
+## [Sin publicar]
 
 ### Destacado
 - **GpuVM ya no usa Hyper-V.** Todas las máquinas corren con el Host Compute Service de Windows, en todas las ediciones, Home incluida, y solo necesitan la Plataforma de máquina virtual (GpuVM la activa). El aislamiento de red es siempre la red propia de cada máquina con el relé de GpuVM.

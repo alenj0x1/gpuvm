@@ -6,7 +6,7 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
-## Unreleased
+## [Unreleased]
 
 ### Highlights
 - **GpuVM no longer uses Hyper-V.** Every machine runs on Windows' Host Compute Service, on every edition, Home included, and only needs Virtual Machine Platform (GpuVM turns it on). Network isolation is always the machine's own network with GpuVM's relay.
