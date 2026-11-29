@@ -123,12 +123,18 @@ function Open-SlSide([string]$Pattern) {
     [bool](Wait-For { $s = Get-SlSide $Pattern; $s -and $s.Current.ClassName -match '\bactive\b' } 5)
 }
 
+# Right after the picture goes Home the first click can still meet the closing viewer or a page that doesn't answer UI
+# Automation yet: tried twice, the second time after waking the page.
 function Open-SlSettings([string]$Tab) {
-    if (-not (Open-SlSide '^(Settings|Ajustes)$')) { return $false }
-    $t = Wait-For { Find-SlOne (Get-MainElement) 'TabItem' $Tab '\bpref-nav-item\b' } 5
-    if (-not $t) { return $false }
-    if ($t.Current.ClassName -notmatch '\bon\b') { $null = Press-SlReal $t }
-    [bool](Wait-For { $x = Find-SlOne (Get-MainElement) 'TabItem' $Tab '\bpref-nav-item\b'; $x -and $x.Current.ClassName -match '\bon\b' } 3)
+    for ($try = 0; $try -lt 2; $try++) {
+        if ($try) { Start-Sleep -Seconds 2; $null = Restore-E2EPage }
+        if (-not (Open-SlSide '^(Settings|Ajustes)$')) { continue }
+        $t = Wait-For { Find-SlOne (Get-MainElement) 'TabItem' $Tab '\bpref-nav-item\b' } 5
+        if (-not $t) { continue }
+        if ($t.Current.ClassName -notmatch '\bon\b') { $null = Press-SlReal $t }
+        if (Wait-For { $x = Find-SlOne (Get-MainElement) 'TabItem' $Tab '\bpref-nav-item\b'; $x -and $x.Current.ClassName -match '\bon\b' } 3) { return $true }
+    }
+    $false
 }
 
 function Open-SlLibraryTab([string]$Tab) {
