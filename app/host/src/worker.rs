@@ -96,11 +96,17 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
             (Some(native), Some(args)) => catch_unwind(AssertUnwindSafe(|| native(args, &mut Ctx { id: &id, out: &mut *out })))
                 .unwrap_or_else(|_| Err(format!("{cmd} failed unexpectedly."))),
         };
-        if let Err(e) = &outcome {
+        if let Some(e) = outcome.as_ref().err().filter(|e| !gone_on_read(cmd, e)) {
             crate::server::log(&format!("worker: {cmd}: {e}"));
         }
         result(out, &id, outcome);
     }
+}
+
+// A read about a machine that was just deleted or renamed (the app's pages still asking for it) is not an error worth
+// a line in the log.
+fn gone_on_read(cmd: &str, error: &str) -> bool {
+    cmd.starts_with("Get-") && (error.contains("unable to find a virtual machine with name") || error.contains("wasn't created with GpuVM (gpuvm.json wasn't found)"))
 }
 
 fn refused(_: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -161,6 +167,14 @@ mod tests {
         let mut none = Value::Null;
         typed_args("Get-GpuVM", &mut none);
         assert_eq!(none, Value::Null);
+    }
+
+    #[test]
+    fn only_reads_about_a_machine_that_is_gone_stay_out_of_the_log() {
+        assert!(gone_on_read("Get-GpuVMRestorePoint", "GpuVM was unable to find a virtual machine with name \"vm\"."));
+        assert!(gone_on_read("Get-GpuVMInstalledApp", "The VM 'x-update' wasn't created with GpuVM (gpuvm.json wasn't found)."));
+        assert!(!gone_on_read("Remove-GpuVM", "GpuVM was unable to find a virtual machine with name \"vm\"."));
+        assert!(!gone_on_read("Get-GpuVMDisk", "Access is denied. (os error 5)"));
     }
 
     #[test]
