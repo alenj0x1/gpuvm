@@ -879,19 +879,29 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     // it (usually it is right under the picture and nothing changes). Plain Win32, on the main thread: Tauri's focus
     // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
     // window from this thread delivered its messages while Tauri was building a window (a panic).
+    // Checked again a moment later: Windows hands the foreground on only once the picture's window is gone.
     let (a, viewer_pid) = (app.clone(), viewer.child.pid);
-    let _ = app.run_on_main_thread(move || {
-        use tauri::Manager;
-        let Some(main) = a.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
-        // SAFETY: plain Win32 calls on this app's own main window, from the thread that owns it.
-        unsafe {
-            if IsIconic(main as _) != 0 {
-                ShowWindow(main as _, SW_RESTORE);
-                SetForegroundWindow(main as _);
-            } else if covered_by_another_program(main, viewer_pid) {
-                SetForegroundWindow(main as _);
-            }
+    std::thread::spawn(move || {
+        for wait in [0, 300, 800] {
+            std::thread::sleep(Duration::from_millis(wait));
+            let app = a.clone();
+            let _ = a.run_on_main_thread(move || {
+                use tauri::Manager;
+                let Some(main) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+                // SAFETY: plain Win32 calls on this app's own main window, from the thread that owns it.
+                unsafe {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(GetForegroundWindow(), &mut pid);
+                    let elsewhere = pid != 0 && pid != std::process::id() && pid != viewer_pid;
+                    if IsIconic(main as _) != 0 {
+                        ShowWindow(main as _, SW_RESTORE);
+                        SetForegroundWindow(main as _);
+                    } else if elsewhere || covered_by_another_program(main, viewer_pid) {
+                        SetForegroundWindow(main as _);
+                    }
+                }
+            });
         }
     });
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
