@@ -315,6 +315,18 @@ fn finish_create(run: &Run, args: &Value, name: &str, pause: &dyn Fn(Duration)) 
     Ok(Reply::of(json!({ "name": name })))
 }
 
+// A disposable turned off deletes itself within seconds; true while it is still listed after that.
+const SELF_DELETE_SECS: u32 = if cfg!(test) { 0 } else { 30 };
+fn gone_soon(left: &dyn Fn() -> Result<bool>) -> Result<bool> {
+    for _ in 0..SELF_DELETE_SECS {
+        if !left()? {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    left()
+}
+
 pub fn remove_disposable(run: &Run, name: &str) -> Result<()> {
     let left = || -> Result<bool> {
         Ok(list(run("Get-GpuVM", json!({}), false)?.0.data).iter()
@@ -328,8 +340,8 @@ pub fn remove_disposable(run: &Run, name: &str) -> Result<()> {
             let _ = run("Remove-GpuVMDisposable", json!({}), true);
             swept = true;
         } else if e.message.contains("There's no machine called") {
-        } else if !left()? {
-            // Turned off, it deleted itself before the request (the service no longer knows it as this session's copy).
+        } else if !gone_soon(&left)? {
+            // Turned off, it deletes itself (the service then no longer knows it as this session's copy).
         } else {
             super::server::log(&format!("couldn't delete the disposable {name}: {}", e.message));
             return Err(BrokerError::new(&e.code, format!("{name} couldn't be deleted: {}", e.message)));
