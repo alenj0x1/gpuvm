@@ -43,6 +43,8 @@ public static class E2E {
   public static IntPtr[] WindowsOf(uint pid) { var list = new List<IntPtr>(); EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero); return list.ToArray(); }
   // Windows draws a caption on GpuVM's small windows as a white "GpuVM" title bar.
   public static int Captioned(uint pid) { int n = 0; foreach (var h in WindowsOf(pid)) { var r = Rect(h); long style = (long)GetWindowLongPtr(h, -16); if (r[2] < 900 && r[2] > 20 && (style & 0xC00000) == 0xC00000) n++; } return n; }
+  // GpuVM's overlays and cards are transparent (WS_EX_NOREDIRECTIONBITMAP); its main window isn't.
+  public static bool Transparent(IntPtr h) { return ((long)GetWindowLongPtr(h, -20) & 0x200000) != 0; }
   public static int[] Pixel(int x, int y) { IntPtr dc = GetDC(IntPtr.Zero); uint p = GetPixel(dc, x, y); ReleaseDC(IntPtr.Zero, dc); return new[] { (int)(p & 0xFF), (int)((p >> 8) & 0xFF), (int)((p >> 16) & 0xFF) }; }
   // What Windows 10 shows where a transparent window should be see-through.
   public static bool Pale(int x, int y) { var c = Pixel(x, y); int mx = Math.Max(c[0], Math.Max(c[1], c[2])), mn = Math.Min(c[0], Math.Min(c[1], c[2])); return c[0] + c[1] + c[2] > 540 && mx - mn < 45; }
@@ -164,7 +166,19 @@ function Wait-For([scriptblock]$Condition, [double]$Seconds = 15) {
 
 # ---------- the app and its windows through UI Automation
 
-function Get-App { Get-Process gpuvm -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'GpuVM' | Select-Object -First 1 }
+# The app's process with its main window: .NET's MainWindowHandle is whichever titled window is on top, which can be
+# the administrator prompt card or another small window of the app (all titled GpuVM).
+function Get-App {
+    $p = Get-Process gpuvm -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq 'GpuVM' | Select-Object -First 1
+    if (-not $p) { return $null }
+    $main = $p.MainWindowHandle
+    $area = 0
+    foreach ($h in [E2E]::WindowsOf([uint32]$p.Id)) {
+        $r = [E2E]::Rect($h)
+        if ($r[2] -gt 100 -and -not [E2E]::Transparent($h) -and [long]$r[2] * $r[3] -gt $area) { $main = $h; $area = [long]$r[2] * $r[3] }
+    }
+    [pscustomobject]@{ Id = $p.Id; MainWindowHandle = $main; Responding = $p.Responding; Process = $p }
+}
 
 function Get-AppWindows([switch]$Small) {
     $app = Get-App
