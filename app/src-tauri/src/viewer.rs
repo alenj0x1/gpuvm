@@ -875,24 +875,24 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     announce_cover();
     let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
     let sent = send_raw(&viewer, &msg);
-    // Home is GpuVM's window, not whichever program was under the picture. Plain Win32 on the handle: Tauri's focus
-    // also moves WebView2's focus, and from here, with the panel's window closing, that once froze the page.
-    let main = match MAIN_HWND.load(Ordering::Relaxed) {
-        0 => { use tauri::Manager; app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize).unwrap_or(0) }
-        h => h,
-    };
-    if main != 0 {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindowAsync, SW_RESTORE};
-        // SAFETY: plain Win32 calls on this app's own main window handle; the async show never waits on its thread.
+    // Home is GpuVM's window, not whichever program was under the picture. Plain Win32 on the handle, on the main
+    // thread: Tauri's focus also moves WebView2's focus (with the panel's window closing, that once froze the page),
+    // and activating the window from this thread delivered its messages while Tauri was building a window (a panic).
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use tauri::Manager;
+        let Some(main) = a.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+        // SAFETY: plain Win32 calls on this app's own main window, from the thread that owns it.
         unsafe {
             if IsIconic(main as _) != 0 {
-                ShowWindowAsync(main as _, SW_RESTORE);
+                ShowWindow(main as _, SW_RESTORE);
             }
             if GetForegroundWindow() as isize != main {
                 SetForegroundWindow(main as _);
             }
         }
-    }
+    });
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
