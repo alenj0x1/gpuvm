@@ -875,25 +875,58 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     announce_cover();
     let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
     let sent = send_raw(&viewer, &msg);
-    // Home is GpuVM's window, not whichever program was under the picture. Plain Win32 on the handle, on the main
-    // thread: Tauri's focus also moves WebView2's focus (with the panel's window closing, that once froze the page),
-    // and activating the window from this thread delivered its messages while Tauri was building a window (a panic).
-    let a = app.clone();
+    // Home is GpuVM's window, not whichever program was under the picture: only when another program's window covers
+    // it (usually it is right under the picture and nothing changes). Plain Win32, on the main thread: Tauri's focus
+    // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
+    // window from this thread delivered its messages while Tauri was building a window (a panic).
+    let (a, viewer_pid) = (app.clone(), viewer.child.pid);
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
         let Some(main) = a.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
         // SAFETY: plain Win32 calls on this app's own main window, from the thread that owns it.
         unsafe {
             if IsIconic(main as _) != 0 {
                 ShowWindow(main as _, SW_RESTORE);
-            }
-            if GetForegroundWindow() as isize != main {
+                SetForegroundWindow(main as _);
+            } else if covered_by_another_program(main, viewer_pid) {
                 SetForegroundWindow(main as _);
             }
         }
     });
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
+}
+
+// A visible, ordinary window of another program (not this app, not the viewer, not a topmost or tool window such as the
+// taskbar) above GpuVM's main window and overlapping it.
+fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
+    // SAFETY: read-only Win32 calls on window handles; the rectangles are local.
+    unsafe {
+        let mut m = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(main as _, &mut m) == 0 {
+            return false;
+        }
+        let mut h = GetWindow(main as _, GW_HWNDPREV);
+        let mut steps = 0;
+        while !h.is_null() && steps < 500 {
+            steps += 1;
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // Suspended Store apps are "visible" but cloaked: nothing of them is on screen.
+            let mut cloaked = 0u32;
+            windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
+            if IsWindowVisible(h) != 0 && cloaked == 0 && ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) == 0 && pid != std::process::id() && pid != viewer_pid
+                && GetWindowRect(h, &mut r) != 0 && r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top {
+                return true;
+            }
+            h = GetWindow(h, GW_HWNDPREV);
+        }
+    }
+    false
 }
 
 #[tauri::command]
