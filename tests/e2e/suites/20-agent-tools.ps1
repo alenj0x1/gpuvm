@@ -98,6 +98,11 @@ function Wait-AgentWindow($Session, [string]$Machine, [string]$Pattern, [double]
         if ($t -match $Pattern) { return $t }
         # A Windows banner that took the focus is closed, as an agent would.
         if ($t -match '(?m)^\S+ window "(Nueva notificaci|New notification)') { $null = Invoke-AgentCall $Session 'key' @{ machine = $Machine; keys = 'escape' } 30 }
+        # Windows' own apps that open by themselves in the copy (Windows Security after a notice) are closed the same way.
+        elseif ($t -match '(?m)^\S+ window "(Seguridad de Windows|Windows Security|Microsoft Store)"') {
+            Write-Host "     closing '$($Matches[1])', which Windows opened in front in $Machine"
+            $null = Invoke-AgentCall $Session 'key' @{ machine = $Machine; keys = 'alt+f4' } 30
+        }
         Start-Sleep -Milliseconds 700
     } while ((Get-Date) -lt $deadline)
     $t
