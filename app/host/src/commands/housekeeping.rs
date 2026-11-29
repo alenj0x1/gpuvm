@@ -142,7 +142,10 @@ pub fn remove_base(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
 pub fn stop_all(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["TimeoutSec"])?;
-    let timeout = args.get("TimeoutSec").and_then(Value::as_u64).unwrap_or(180);
+    let timeout = match args.get("TimeoutSec") {
+        None | Some(Value::Null) => 180,
+        Some(v) => v.as_u64().ok_or_else(|| format!("-TimeoutSec takes a whole number of seconds, not {v}."))?,
+    };
     let root = paths::default_root()?;
     let running: Vec<machine::Machine> = machines::vms(&root).into_iter().filter(|v| v.running && !v.paused && v.state.is_some()).map(|v| v.m).collect();
     if running.is_empty() {
@@ -206,6 +209,15 @@ pub fn network_isolation(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_all_refuses_a_timeout_that_isnt_a_number() {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let args: Args = serde_json::from_value(json!({ "TimeoutSec": "abc" })).unwrap();
+        let e = stop_all(&args, &mut Ctx::new(&id, &mut out)).unwrap_err();
+        assert!(e.contains("whole number"), "{e}");
+    }
 
     #[test]
     fn a_read_only_base_held_open_counts_as_in_use() {
