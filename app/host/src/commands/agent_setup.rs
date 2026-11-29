@@ -416,7 +416,8 @@ pub fn install(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<Val
         }
     }
     let installed_at = saved["agent"]["installedAt"].clone();
-    state::write(&folder.join("agent.json"), &json!({ "vmId": vm_id, "name": name, "folder": root.join(name), "version": version, "installedAt": installed_at }))?;
+    // Marked as this backend's, as register_installed does: the hourly sweep removes registrations it can't tell are.
+    state::write(&folder.join("agent.json"), &json!({ "vmId": vm_id, "name": name, "folder": root.join(name), "backend": "hcs", "version": version, "installedAt": installed_at }))?;
     let restart = js::truthy(&result["rebootNeeded"]);
     if restart {
         // Off and on, not a restart: a restart keeps the GPU partition's state, which can leave the session without a display.

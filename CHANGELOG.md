@@ -44,6 +44,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Installing GpuVM's agent in a new machine no longer fails now and then with "Unable to remove the file to be replaced": when another program (an antivirus scan) is still reading one of GpuVM's files, GpuVM tries again for a moment instead of giving up.
 - The temporary copy a template update works in (`<template>-update`) no longer shows among your machines while the update runs.
 - An agent's `destroy` no longer answers "Not allowed" for a disposable copy that deleted itself as soon as it was turned off.
+- **A machine no longer loses its agent after the service has run for an hour.** Installing GpuVM's agent in a machine (every agent copy gets it) left its registration without the mark of GpuVM's engine, and the hourly clean-up took such registrations for leftovers of Hyper-V machines: an agent working in a copy older than 10 minutes was then told the machine didn't exist.
 - Opening a machine no longer fails while Windows' Explorer restarts: GpuVM waits for it a moment and otherwise starts the viewer through a one-off "Limited" scheduled task for you.
 - Making a machine an agent machine no longer stops halfway: the installer inside it no longer restarts the agent it is talking through.
 - Folders GpuVM writes into a machine's Windows before it starts are owned by its Administrators (the agent's installer refused them).

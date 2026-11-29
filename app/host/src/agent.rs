@@ -100,12 +100,6 @@ fn registrations() -> Vec<Reg> {
     out
 }
 
-fn is_hcs_registration(vm_id: &str) -> bool {
-    std::fs::read_to_string(agents_dir().join(vm_id).join("agent.json")).ok()
-        .and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok())
-        .is_some_and(|v| v["backend"].as_str() == Some("hcs"))
-}
-
 fn reg_by_id(vm_id: &str) -> Option<Reg> {
     registrations().into_iter().find(|r| r.vm_id == vm_id)
 }
@@ -556,8 +550,10 @@ fn orphans(folders: &[(String, Duration)], existing: &[String]) -> Vec<String> {
 pub fn sweep_registrations() -> Vec<String> {
     // A registration stays while its machine's record does. Registrations of machines GpuVM made with Hyper-V (before
     // 1.2) go too: moving such a machine installs its agent again.
+    // A machine record in the registered folder with this id is an HCS machine whatever agent.json says (agent installs
+    // used to write it without "backend", and the sweep then took the agent from running machines).
     let existing: Vec<String> = registrations().into_iter()
-        .filter(|r| is_hcs_registration(&r.vm_id) && crate::hcs::machine::owner(&r.folder, &r.vm_id).is_some())
+        .filter(|r| crate::hcs::machine::owner(&r.folder, &r.vm_id).is_some())
         .map(|r| r.vm_id)
         .collect();
     let Ok(entries) = std::fs::read_dir(agents_dir()) else { return Vec::new() };

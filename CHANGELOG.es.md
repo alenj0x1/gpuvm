@@ -44,6 +44,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Instalar el agente de GpuVM en una máquina nueva ya no falla de vez en cuando con "Unable to remove the file to be replaced": cuando otro programa (un análisis del antivirus) todavía lee uno de los archivos de GpuVM, GpuVM vuelve a intentarlo por un momento en vez de rendirse.
 - La copia temporal en la que trabaja la actualización de una plantilla (`<plantilla>-update`) ya no aparece entre tus máquinas mientras dura la actualización.
 - El `destroy` de un agente ya no responde "Not allowed" con una copia desechable que se borró sola en cuanto se apagó.
+- **Una máquina ya no pierde su agente cuando el servicio lleva una hora encendido.** Instalar el agente de GpuVM en una máquina (lo recibe toda copia para agentes) dejaba su registro sin la marca del motor de GpuVM, y la limpieza de cada hora tomaba esos registros por restos de máquinas de Hyper-V: a un agente que trabajaba en una copia de más de 10 minutos se le decía entonces que la máquina no existía.
 - Abrir una máquina ya no falla mientras el Explorador de Windows se reinicia: GpuVM lo espera un momento y, si no vuelve, abre el visor con una tarea programada de un solo uso, "Limitada", a tu nombre.
 - Convertir una máquina en máquina de agente ya no se detiene a la mitad: el instalador dentro de ella ya no reinicia el agente por el que GpuVM le habla.
 - Las carpetas que GpuVM escribe en el Windows de una máquina antes de arrancarla quedan a nombre de sus Administradores (el instalador del agente las rechazaba).
