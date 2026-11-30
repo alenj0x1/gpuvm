@@ -263,6 +263,7 @@ pub fn explain(machine: &str, e: &BrokerError) -> String {
         "not_taken" => format!("Take {m} first with take_machine."),
         "taken" => format!("{m} is being used by another agent connection."),
         "off" => format!("{m} is off; take_machine starts it."),
+        "locked" => format!("{m} is locked with a password; only the person can unlock it, in GpuVM. Use another machine."),
         "no_agent" => format!("{m} has no GpuVM agent installed; only machines with the agent can be used (create one from a template)."),
         "needs_approval" => format!("Waiting for the person to approve this in GpuVM: {}", e.message),
         "unavailable" => format!("GpuVM isn't reachable: {} Ask the person to open GpuVM.", e.message),
@@ -323,9 +324,10 @@ pub fn definitions() -> Vec<Value> {
     vec![
         tool("list_templates", "List the templates (ready Windows images with the GpuVM agent) and size profiles a disposable machine can be created from.",
             schema(json!({}), &[]), ann("List templates", true, false, true, false)),
-        tool("create_disposable", "Create a disposable Windows machine from a template, start it and take it (it is deleted when it shuts down). Waits until the agent inside is ready. Takes a minute or two. Only processors and memory can be chosen (4 GB by default).",
+        tool("create_disposable", "Create a disposable Windows machine from a template, start it and take it (it is deleted when it shuts down). Waits until the agent inside is ready. Takes a minute or two. Only processors, memory and the GPU can be chosen (4 GB by default, no GPU).",
             schema(json!({ "template": { "type": "string" }, "name": { "type": "string", "description": "Optional name (letters, digits, -)." },
-                "cpu": { "type": "integer", "minimum": 1, "maximum": 16 }, "memoryGB": { "type": "integer", "minimum": 2, "maximum": 64 }, "task": { "type": "string", "description": "What you are going to do with it, in a few words (shown to the person in GpuVM)." } }), &["template"]),
+                "cpu": { "type": "integer", "minimum": 1, "maximum": 16 }, "memoryGB": { "type": "integer", "minimum": 2, "maximum": 64 },
+                "gpu": { "type": "boolean", "description": "Share this PC's GPU with the machine for faster graphics (default false). Without it the machine can't reach the PC's graphics driver; ask for it only when the task needs GPU acceleration." }, "task": { "type": "string", "description": "What you are going to do with it, in a few words (shown to the person in GpuVM)." } }), &["template"]),
             ann("Create disposable machine", false, false, false, false)),
         tool("list_machines", "List GpuVM machines with their state, whether an agent can use them, who has them and whether the person paused the agent.",
             schema(json!({}), &[]), ann("List machines", true, false, true, false)),
@@ -629,6 +631,14 @@ impl Tool<'_> {
             self.ctx.connection.lock().unwrap().take();
             self.ctx.shots.lock().unwrap().clear();
         }
+        if !machine.is_empty() && (e.code == "locked" || (e.code == "not_found" && e.message.starts_with("No agent machine called"))) {
+            // A locked machine is reported as locked only when it is listed as such; any other is, like a wrong name, no machine.
+            return match self.find(machine) {
+                Ok(Some(m)) if m["state"] == "locked" => explain(machine, &BrokerError::new("locked", "")),
+                Ok(Some(_)) => explain(machine, &e),
+                _ => format!("There is no machine named {machine}."),
+            };
+        }
         if e.code == "paused" && !machine.is_empty() {
             if let Ok(Some(m)) = self.find(machine) {
                 if paused_by(&m) == Some("human") {
@@ -783,7 +793,8 @@ impl Tool<'_> {
         }
         let cpu = opt_int(self.args, "cpu", 1, 16)?;
         let mem = opt_int(self.args, "memoryGB", 2, 64)?;
-        let r = self.broker("machine.create", "", json!({ "template": template, "name": name, "cpu": cpu, "memoryGB": mem, "task": self.task()? }))?;
+        let gpu = opt_bool(self.args, "gpu")?.unwrap_or(false);
+        let r = self.broker("machine.create", "", json!({ "template": template, "name": name, "cpu": cpu, "memoryGB": mem, "gpu": gpu, "task": self.task()? }))?;
         let created = r.data["name"].as_str().ok_or("GpuVM didn't say which machine it created.")?.to_string();
         let ready = match self.wait_ready(&created, 600) {
             Ok(r) => r,
@@ -861,14 +872,16 @@ impl Tool<'_> {
         if m["state"] == "no-agent" {
             return Err(explain(machine, &BrokerError::new("no_agent", "")));
         }
+        if m["state"] == "locked" {
+            return Err(explain(machine, &BrokerError::new("locked", "")));
+        }
         let task = self.task()?;
         let mut args = json!({ "connection": self.connection, "name": machine, "task": task });
         if let Err(e) = self.ctx.broker.call("machine.take", args.clone()) {
             if e.code != "needs_approval" {
                 return Err(self.fail(machine, e));
             }
-            let reason = task.clone().map(|t| format!("The agent wants to use {machine} for: {t}")).unwrap_or_else(|| format!("The agent wants to use {machine}."));
-            let id = self.approval(machine, "take", &format!("Use {machine}"), &reason, self.settings.approval_timeout)?;
+            let id = self.approval(machine, "take", &format!("Use {machine}"), task.as_deref().unwrap_or(""), self.settings.approval_timeout)?;
             args["approval"] = json!(id);
             self.broker("machine.take", machine, args)?;
         }
@@ -1316,7 +1329,8 @@ impl Tool<'_> {
         let (bytes, files) = host_size(p)?;
         let what = if files == 1 && p.is_file() { human_size(bytes) } else { format!("{files} files, {}", human_size(bytes)) };
         let title = format!("Copy {} ({what}) from this PC into {machine}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| host.to_string()));
-        let reason = opt_str(self.args, "reason")?.unwrap_or("The agent wants to use this file in the machine.");
+        // Shown as the agent's own words, apart from the title GpuVM writes: nothing is said for it when it gave none.
+        let reason = opt_str(self.args, "reason")?.unwrap_or("");
         let approval = self.approval_with(machine, "send", &title, reason, SEND_APPROVAL_SECS, json!({ "path": host }))?;
         self.step(machine)?;
         let sent = match self.ctx.broker.call_long("file.send", json!({ "connection": self.connection, "name": machine, "hostPath": host, "approval": approval })) {
@@ -1459,7 +1473,7 @@ impl Tool<'_> {
         self.restorable(machine)?;
         self.step(machine)?;
         let approval = self.approval(machine, "revert", &format!("Go back to restore point {point}"),
-            opt_str(self.args, "reason")?.unwrap_or("The agent wants to return the machine to an earlier state."), self.settings.approval_timeout)?;
+            opt_str(self.args, "reason")?.unwrap_or(""), self.settings.approval_timeout)?;
         self.broker("restore.revert", machine, json!({ "point": point, "approval": approval }))?;
         self.ctx.shots.lock().unwrap().retain(|s| s.machine != machine);
         let ready = self.wait_ready(machine, 300)?;

@@ -55,6 +55,10 @@ export default {
   "You took control · {name} paused": "Tomaste el control · {name} en pausa",
 
   "Deliveries": "Entregas",
+  "Deliver|offer": "Entregar",
+  "Can run programs on this PC": "Puede ejecutar programas en tu PC",
+  "May hold programs": "Puede contener programas",
+  "In the agent's words": "En palabras del agente",
   "Files agents leave in a machine's Outbox. Nothing reaches your PC until you accept it.": "Archivos que los agentes dejan en la Bandeja de salida de una máquina. Nada llega a tu PC hasta que lo aceptas.",
   "No deliveries": "Sin entregas",
   "Saved in {path}": "Guardado en {path}",

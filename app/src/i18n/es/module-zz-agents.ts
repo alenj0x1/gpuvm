@@ -3,6 +3,7 @@ export default {
   "Use one of your machines": "Usar una de tus máquinas",
   "Claude Code isn't installed on this PC.": "Claude Code no está instalado en este PC.",
   "Claude Code couldn't add GpuVM.": "Claude Code no pudo agregar GpuVM.",
+  "The file changed after it was approved, so it wasn't saved.": "El archivo cambió después de aprobarlo, así que no se guardó.",
 } as Record<string, string>;
 
 export const patterns: [RegExp, string][] = [

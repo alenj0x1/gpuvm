@@ -371,9 +371,11 @@ function Get-PiChanged([byte[]]$A, [byte[]]$B) {
 
 # Answered as the person does, in the app (the console can't answer it): Deny on GpuVM's card, with the picture hidden
 # first if it is on screen; Escape in the picture if the card doesn't come.
-function Close-PiPrompt([string]$Vm) {
+function Close-PiPrompt($Ctx, [string]$Vm) {
     if (-not (Get-PiPromptCount $Vm)) { return }
     $card = Find-PiAdminCard
+    # Neither the card nor the picture: the picture comes back to answer it there.
+    if (-not $card -and -not (Get-PiViewer)) { try { $null = Use-Machine $Ctx } catch { } }
     if (-not $card -and (Get-PiViewer)) {
         if ([E2E]::Foreground() -notlike 'GpuVMViewer/*') { $null = Click-PiPicture 0.35 0.5; Start-Sleep -Milliseconds 400 }
         [E2E]::Combo([byte][char]'H')
@@ -451,7 +453,7 @@ function Test-PiAdminPrompt($Ctx, [string]$Vm) {
     }
     finally {
         # Left open, the prompt would hold the machine's secure screen for the rest of the suite.
-        Close-PiPrompt $Vm
+        Close-PiPrompt $Ctx $Vm
     }
 }
 

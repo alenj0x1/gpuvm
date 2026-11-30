@@ -417,13 +417,14 @@ function Test-Suite($Ctx) {
         Step-Agent 'recording' {
             $videos = Join-Path ([Environment]::GetFolderPath('MyVideos')) "GpuVM\$vm"
             $saved = @(Get-ChildItem -LiteralPath $videos -File -Filter *.mp4 -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $suiteStart })
-            $viewer = Join-Path $env:USERPROFILE 'AppData\LocalLow\GpuVM\Viewer'
+            # The viewers' folders, each in its machine's AppContainer folder (lowbox.rs).
+            $viewers = @(Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter 'gpuvm.viewer.*' -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'AC\Viewer' })
             # The recording may have started in an earlier suite on the same machine. The viewer holds the file it records
             # into (a .part in its Captures) locked, so NTFS shows neither its size nor its time changing: a locked .part
             # created since this viewer started is the recording in progress.
             $since = (Get-Process GpuVMViewer -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1).StartTime
-            $writing = @(foreach ($d in 'Captures', 'Temp') {
-                Get-ChildItem -LiteralPath (Join-Path $viewer $d) -File -Filter *.part -ErrorAction SilentlyContinue | Where-Object {
+            $writing = @(foreach ($d in @(foreach ($v in $viewers) { Join-Path $v 'Captures'; Join-Path $v 'Temp' })) {
+                Get-ChildItem -LiteralPath $d -File -Filter *.part -ErrorAction SilentlyContinue | Where-Object {
                     $f = $_; $held = $false
                     try { [IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite, Delete').Dispose() } catch { $held = $true }
                     $held -and $since -and $f.CreationTime -ge $since.AddSeconds(-5)

@@ -29,10 +29,24 @@ pub(super) fn file_hash(path: &Path) -> Option<String> {
     if let Some((_, _, _, h)) = cache.iter().find(|(p, l, m, _)| p == path && *l == len && *m == modified) {
         return Some(h.clone());
     }
-    let h = hex(&crate::wire::sha256(&std::fs::read(path).ok()?));
+    let h = hash_reader(std::fs::File::open(path).ok()?)?;
     cache.retain(|(p, _, _, _)| p != path);
     cache.push((path.to_path_buf(), len, modified, h.clone()));
     Some(h)
+}
+
+/// The SHA-256 of everything `r` gives, read in pieces (a guest's file can be any size), as Get-FileHash writes it.
+pub(super) fn hash_reader(mut r: impl std::io::Read) -> Option<String> {
+    let mut sha = crate::core::zip::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = r.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    Some(sha.hex().to_ascii_uppercase())
 }
 
 fn component_manifest() -> Value {
@@ -232,6 +246,7 @@ pub fn list(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
             "updatedAt": t.meta["updatedAt"],
             "stale": stale(&t.meta, &bundled),
             "updating": updating(&t.dir),
+            "use": t.meta["use"],
         }));
     }
     Ok(out)

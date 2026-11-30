@@ -1,0 +1,79 @@
+---
+title: Bloqueo con contraseña
+description: Bloquea una máquina con contraseña para que su disco, sus puntos de restauración, sus capturas y sus ajustes queden cifrados en tu equipo, y cómo se bloquea sola.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+Una máquina con bloqueo vive en su propio disco cifrado en este equipo. Mientras está bloqueada no se puede leer ni usar nada de ella: solo se ven su nombre y su ícono, y solo tu contraseña o su clave de recuperación la abren.
+
+<Aside type="note" title="Edición de Windows">
+El bloqueo usa BitLocker, que viene con Windows Pro, Enterprise y Education. En Windows Home la opción indica que necesita una de esas ediciones y queda apagada; todo lo demás de GpuVM funciona igual.
+</Aside>
+
+## Bloquear una máquina
+
+<Steps>
+
+1. En la página de la máquina, en su sección **Máquina**, presiona **Bloquear con contraseña**. Las máquinas desechables no tienen esta opción.
+2. Escribe una contraseña de al menos 8 caracteres, dos veces. Un medidor dice qué tan segura es (**Débil**, **Regular**, **Buena**, **Fuerte**); avisa, nunca impide. Si la máquina está encendida, primero se apaga para cifrarla.
+3. GpuVM pasa la máquina a su disco cifrado. El disco del equipo necesita espacio libre suficiente mientras se mueve.
+4. La **clave de recuperación**, de 48 dígitos, se muestra **una sola vez**. **Cópiala** o **guárdala** en un archivo, y tenla fuera de este equipo: si olvidas la contraseña, es la única forma de abrir la máquina. Presiona **Ya la guardé** cuando la tengas.
+5. Si quieres, **Borrar espacio libre** (mira [más abajo](#borrar-el-espacio-libre)).
+
+</Steps>
+
+Lo que queda dentro del disco cifrado: el disco de la máquina, sus puntos de restauración, sus ajustes y las capturas y grabaciones que se tomen de ella.
+
+### Lo que queda fuera
+
+Los [discos compartidos](/docs/es/using-the-app/#discos-compartidos) de la máquina y los archivos que aceptas en **Descargas**, en la carpeta GpuVM, no se cifran. La sección **Máquina** lo indica en **Fuera del cifrado** cuando la máquina tiene alguno.
+
+## Desbloquear
+
+Una máquina bloqueada se ve gris y con un candado en la barra lateral y en Inicio. Su página muestra solo su nombre y su ícono, con **Desbloquear**: escribe la contraseña, o elige **Usar la clave de recuperación** y escribe los 48 dígitos (los espacios y guiones no importan).
+
+Cada intento fallido hace esperar el doble al siguiente: 1 s, 2 s, 4 s y así, hasta 15 minutos. La página dice cuánto falta. La cuenta sigue tras reiniciar, y una respuesta correcta la borra.
+
+Desbloqueada, la máquina funciona como siempre: enciéndela, ábrela, cambia sus opciones, crea [puntos de restauración](/docs/es/using-the-app/#puntos-de-restauración) y vuelve a ellos.
+
+## Cuándo se bloquea
+
+Una máquina con bloqueo se apaga (limpiamente si lo logra en un minuto; si no, se apaga a la fuerza) y se bloquea:
+
+- al apagar la máquina;
+- al cerrar GpuVM;
+- cuando el servicio de GpuVM arranca o se detiene;
+- cuando bloqueas tu sesión de Windows o cierras sesión (la sesión de otra persona en este equipo, o cambiar a otro usuario, no bloquea las máquinas que abriste tú), o el equipo se suspende;
+- tras pasar sin uso el tiempo de **Ajustes → Máquinas → Bloquear tras inactividad**: **Nunca**, 5, 15 o 30 minutos (por defecto), 1 o 2 horas. Cuentan como uso lo que haces en su imagen, las acciones de un agente y cualquier comando sobre ella. Una máquina que quedó desbloqueada y apagada se bloquea a los 15 minutos aunque esté en **Nunca**.
+
+Tras reiniciar, todos los discos cifrados están bloqueados: nada se abre solo.
+
+## Mientras está bloqueada
+
+- Todo comando sobre la máquina se rechaza, lo pida quien lo pida: la app, la [consola](/docs/es/cli/), un agente o el servidor MCP. A los agentes se les dice que la máquina está bloqueada y que eres tú quien la desbloquea.
+- Desbloquear, ponerle bloqueo a una máquina, cambiar la contraseña y quitar el bloqueo solo funcionan desde la ventana de GpuVM, nunca desde la consola ni un agente.
+- No se le puede cambiar el nombre mientras tenga bloqueo; primero quita el bloqueo.
+- Solo se puede eliminar junto con su disco: **⋯ → Eliminar máquina** en su página y luego la confirmación de administrador. Lo que tenía adentro se pierde para siempre.
+
+## Administrar el bloqueo
+
+Con la máquina desbloqueada, su sección **Máquina** muestra **Bloqueo con contraseña** con:
+
+- **Bloquear ahora**, o **Apagar y bloquear** si está encendida.
+- **Cambiar contraseña:** pide la actual o la clave de recuperación y luego la nueva dos veces.
+- **Quitar el bloqueo:** con la máquina apagada, pide la contraseña o la clave de recuperación y saca la máquina de su disco cifrado. Su disco deja de estar cifrado en este equipo y se abre sin contraseña.
+
+## Capturas
+
+Las capturas, grabaciones, los últimos 30 segundos y las grabaciones de sesiones de agentes de una máquina con bloqueo se guardan dentro de su disco cifrado, nunca en Imágenes ni Videos. Mientras la máquina está desbloqueada, su página tiene una tarjeta **Capturas** con cada una (fecha y tamaño) y **Exportar** para copiarla a la carpeta que elijas. La copia queda marcada como venida de otra máquina, como una descarga, y nunca reemplaza un archivo con el mismo nombre.
+
+Antes de entrar al disco cifrado, el visor escribe la captura sin cifrar en su propia carpeta dentro de tu AppData (`Local\Packages`; una grabación, también como archivo temporal); esa copia se borra enseguida, pero sin sobrescribirse, así que pueden quedar rastros en el disco hasta que [borres su espacio libre](#borrar-el-espacio-libre). En los primeros 10 segundos después de ponerle bloqueo a una máquina, una captura todavía puede guardarse en Imágenes o Videos como antes.
+
+## Borrar el espacio libre
+
+Cuando una máquina pasa a su disco cifrado, sus archivos de antes en el disco del equipo se borran pero no se sobrescriben, así que una herramienta de recuperación aún podría encontrarlos. **Borrar espacio libre**, que se ofrece justo después de bloquear, sobrescribe el espacio libre de la unidad en tres pasadas (ceros, unos y bytes al azar). En un disco grande puede tardar un rato; puedes seguir usando el equipo, pero las máquinas no encienden hasta que termine, y **Cancelar** lo detiene (puedes borrarlo de nuevo más adelante).
+
+## Cómo funciona
+
+Cada disco cifrado es un VHDX con un volumen BitLocker (XTS-AES-256), montado en la propia carpeta de la máquina mientras está desbloqueada. La contraseña de BitLocker se deriva de la tuya con Argon2id, así que una copia del disco cifrado también es lenta de adivinar fuera del equipo. Mira [Arquitectura](/docs/es/architecture/#bloqueo-de-máquinas).

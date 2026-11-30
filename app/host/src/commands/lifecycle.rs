@@ -56,7 +56,14 @@ pub fn list(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     let pattern = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("*");
     let root = paths::default_root()?;
     let vms = if pattern == "*" { machines::listed(&root) } else { machines::vms(&root) };
-    Ok(vms.iter().filter(|v| like(&v.m.name, pattern)).filter_map(info).collect())
+    let mut out: Vec<Value> = vms.iter().filter(|v| like(&v.m.name, pattern)).filter_map(info).collect();
+    out.extend(machines::locked(&root).into_iter().filter(|m| like(&m.name, pattern)).map(locked_info));
+    Ok(out)
+}
+
+// A locked machine: its name, its icon and that it is locked; nothing else is readable.
+pub(super) fn locked_info(m: crate::core::vault::outside::Meta) -> Value {
+    json!({ "Name": m.name, "State": "Locked", "Locked": true, "Icon": m.icon })
 }
 
 fn unregister_agent(vm_id: &str, ctx: &mut Ctx) {
@@ -81,18 +88,16 @@ fn remove_machine_with(root: &Path, name: &str, delete_disk: bool, ctx: &mut Ctx
     let dir = root.join(name);
     let Ok(mut m) = machine::load(root, name) else {
         if delete_disk && paths::valid_name(name) && dir.join("disk.vhdx").exists() {
-            let saved = state::load(root, name).unwrap_or(Value::Null);
             std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            super::connect::forget_viewer_host(&saved, name);
         }
         return Ok(());
     };
     off(&mut m);
     if delete_disk {
-        let saved = state::load(root, name).unwrap_or(Value::Null);
         machine::delete(&m)?;
-        super::connect::forget_viewer_host(&saved, name);
+        super::connect::forget_viewer_sandbox(&m);
     } else {
+        super::connect::forget_viewer_sandbox(&m);
         // The record goes whatever the agent's registration does: that one is swept later.
         std::fs::remove_file(dir.join("hcs-machine.json")).map_err(|e| format!("{}: {e}", dir.display()))?;
         if let Some(id) = &m.vm_id {
@@ -254,10 +259,7 @@ impl Disposables for Live {
         for vhdx in disks_under(dir) {
             disk::detach(&vhdx);
         }
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let saved = state::load(&self.0, &name).unwrap_or(Value::Null);
         std::fs::remove_dir_all(dir).map_err(|e| format!("Couldn't delete {}: {e}", dir.display()))?;
-        super::connect::forget_viewer_host(&saved, &name);
         Ok(())
     }
 }

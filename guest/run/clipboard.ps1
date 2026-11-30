@@ -28,17 +28,30 @@ try {
         }
         'files' { "Set-Clipboard -Path (Get-Content -Encoding UTF8 -LiteralPath '$list')" }
     }
+    # Another program can hold the clipboard open for a moment: tried again, and a failure answers with its reason.
     Set-Content -Path $script -Encoding UTF8 -Value @"
-$set
-Set-Content -LiteralPath '$done' -Value ok
+`$ErrorActionPreference = 'Stop'
+`$answer = 'ok'
+for (`$try = 1; `$try -le 10; `$try++) {
+    try {
+        $set
+        `$answer = 'ok'; break
+    }
+    catch { `$answer = "error: `$(`$_.Exception.Message)"; Start-Sleep -Milliseconds 300 }
+}
+Set-Content -LiteralPath '$done' -Value `$answer
 "@
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName 'GpuVM-Clipboard' -Action $action -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName 'GpuVM-Clipboard'
-    for ($i = 0; $i -lt 40 -and -not (Test-Path $done); $i++) { Start-Sleep -Milliseconds 250 }
+    for ($i = 0; $i -lt 100 -and -not (Test-Path $done); $i++) { Start-Sleep -Milliseconds 250 }
+    $task = Get-ScheduledTask -TaskName 'GpuVM-Clipboard' -ErrorAction SilentlyContinue
+    $info = if ($task) { "$($task.State), last result 0x$('{0:X}' -f ($task | Get-ScheduledTaskInfo).LastTaskResult)" } else { 'no task' }
+    # A copy that hangs (a clipboard owner that doesn't answer) isn't left running in the user's session.
+    if (-not (Test-Path $done)) { Stop-ScheduledTask -TaskName 'GpuVM-Clipboard' -ErrorAction SilentlyContinue }
     Unregister-ScheduledTask -TaskName 'GpuVM-Clipboard' -Confirm:$false
-    if (Test-Path $done) { 'ok' } else { 'timeout' }
+    if (Test-Path $done) { "$(Get-Content -LiteralPath $done -Raw)".Trim() } else { "timeout: $info" }
 }
 finally {
     # Deleted here: the task (as the user) can only read them.

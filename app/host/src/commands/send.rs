@@ -16,7 +16,7 @@ use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE,
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::{CreateRestrictedToken, ImpersonateLoggedOnUser, RevertToSelf, SID_AND_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetFullPathNameW, GetLongPathNameW, BY_HANDLE_FILE_INFORMATION,
+    CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetFullPathNameW, BY_HANDLE_FILE_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -137,12 +137,6 @@ fn under(path: &str, root: &str) -> bool {
     same(path, root) || path.to_lowercase().starts_with(&(root.trim_end_matches('\\').to_lowercase() + "\\"))
 }
 
-fn long_path(path: &str) -> String {
-    let mut buf = vec![0u16; 32768];
-    let n = unsafe { GetLongPathNameW(wide(path).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { path.to_string() }
-}
-
 pub fn full_path(path: &str) -> String {
     let mut buf = vec![0u16; 32768];
     let n = unsafe { GetFullPathNameW(wide(path).as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
@@ -156,7 +150,7 @@ fn root_of(path: &str, directory: bool) -> Result<String, String> {
         return Err(format!("{path} changed while it was being prepared; try again."));
     }
     let real = final_path(&f)?;
-    if !same(real.trim_end_matches('\\'), long_path(path).trim_end_matches('\\')) {
+    if !same(real.trim_end_matches('\\'), crate::win::long_path(path).trim_end_matches('\\')) {
         return Err(format!("{path} goes through a link to another folder; choose the real location."));
     }
     Ok(real)
@@ -245,7 +239,8 @@ fn sendable(path: &str) -> Result<(String, std::fs::Metadata), String> {
     if !drive || path.split('\\').skip(1).any(|p| p == "." || p == "..") {
         return Err(format!("{path} isn't a file or folder on a disk of this PC."));
     }
-    let full = full_path(path).trim_end_matches('\\').to_string();
+    // Written out long first: the protected folders below are compared by name, and a short name would slip past them.
+    let full = crate::win::long_path(&full_path(path)).trim_end_matches('\\').to_string();
     let meta = std::fs::symlink_metadata(&full).map_err(|_| format!("{full} doesn't exist."))?;
     if meta.file_attributes() & ATTR_REPARSE != 0 {
         return Err(format!("{full} is a link; choose the real location."));
@@ -410,6 +405,39 @@ fn tar_header(name: &str, size: u64, directory: bool) -> Vec<u8> {
     out
 }
 
+fn plain_name(part: &str) -> bool {
+    part.chars().all(|c| (' '..='~').contains(&c))
+}
+
+// Windows' tar.exe (bsdtar 3.8) skips any name its ANSI code page can't spell ("Archive entry has empty or unreadable
+// filename"), whatever the header holds, and the machine's code page isn't known here. So every name part outside
+// printable ASCII goes in as a placeholder (big files are written at that path too) and the machine renames them back
+// after unpacking, deepest first: the names in the archive, and the map, [{ p: placeholder path, n: real name }].
+fn archive_names(rels: &[&str]) -> (Vec<String>, Vec<Value>) {
+    let mut given: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    let names = rels.iter().map(|rel| {
+        let (mut real, mut archived) = (String::new(), String::new());
+        for part in rel.split('\\') {
+            let sep = if real.is_empty() { "" } else { "\\" };
+            real = format!("{real}{sep}{part}");
+            let name = if plain_name(part) {
+                part.to_string()
+            } else {
+                given.entry(real.to_lowercase()).or_insert_with(|| {
+                    let placeholder = format!("~gpuvm-{}", renames.len() + 1);
+                    renames.push((format!("{archived}{sep}{placeholder}"), part.to_string()));
+                    placeholder
+                }).clone()
+            };
+            archived = format!("{archived}{sep}{name}");
+        }
+        archived
+    }).collect();
+    renames.sort_by_key(|(p, _)| std::cmp::Reverse(p.matches('\\').count()));
+    (names, renames.into_iter().map(|(p, n)| json!({ "p": p, "n": n })).collect())
+}
+
 struct Pipe<'a> {
     vm: &'a str,
     archive: String,
@@ -565,27 +593,35 @@ pub fn send(vm: &str, paths_in: &[String], from: Option<&str>, folder: &str, id:
         if total as i64 + (512 << 20) > free {
             return Err(format!("It doesn't fit: it's {} MB and {vm} has {} MB free.", total.div_ceil(1 << 20), free.max(0) >> 20));
         }
+        let (archived, renames) = archive_names(&entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>());
+        if !renames.is_empty() {
+            let map = match archive.rsplit_once('\\') { Some((dir, _)) => format!(r"{dir}\names.json"), None => return Err("Nothing is receiving in the machine.".into()) };
+            let text = serde_json::to_vec(&renames).map_err(|e| e.to_string())?;
+            for (i, piece) in text.chunks(CHUNK).enumerate() {
+                broker::agent_blob(vm, "sys.write", json!({ "path": map, "offset": i * CHUNK }), Some(piece), 120)?;
+            }
+        }
         let mut pipe = Pipe { vm, archive, offset: 0, buffer: Vec::with_capacity(CHUNK), sent: 0, total: total.max(1), marker: marker.clone(), next: None };
         let mut big = Vec::new();
         let mut buf = vec![0u8; CHUNK];
-        for e in &entries {
+        for (e, name) in entries.iter().zip(&archived) {
             if e.dir {
-                pipe.write(&tar_header(&e.rel, 0, true), ctx)?;
+                pipe.write(&tar_header(name, 0, true), ctx)?;
                 continue;
             }
             if e.size >= DIRECT_MIN {
-                big.push(e);
+                big.push((e, name));
                 continue;
             }
             if let Some(source) = from {
                 let bytes = guest_file(source, e)?;
-                pipe.write(&tar_header(&e.rel, e.size, false), ctx)?;
+                pipe.write(&tar_header(name, e.size, false), ctx)?;
                 pipe.write(&bytes, ctx)?;
                 let pad = (512 - (e.size % 512)) % 512;
                 pipe.write(&vec![0u8; pad as usize], ctx)?;
                 continue;
             }
-            pipe.write(&tar_header(&e.rel, e.size, false), ctx)?;
+            pipe.write(&tar_header(name, e.size, false), ctx)?;
             let mut f = open_file(&e.full, &e.root)?;
             let mut left = e.size;
             while left > 0 {
@@ -604,8 +640,8 @@ pub fn send(vm: &str, paths_in: &[String], from: Option<&str>, folder: &str, id:
         }
         pipe.write(&[0u8; 1024], ctx)?;
         pipe.flush(ctx)?;
-        for e in big {
-            let dest = format!(r"{}\{}", staging.trim_end_matches('\\'), e.rel);
+        for (e, name) in big {
+            let dest = format!(r"{}\{}", staging.trim_end_matches('\\'), name);
             guest::run(vm, BIG_FILE, &[json!(dest), json!(e.size)], 585)?;
             let mut f = if from.is_none() { Some(open_file(&e.full, &e.root)?) } else { None };
             let mut piece = vec![0u8; PIECE as usize];
@@ -780,6 +816,44 @@ mod tests {
         assert!(ok);
     }
 
+    fn short_path(path: &str) -> String {
+        let mut buf = vec![0u16; 32768];
+        let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide(path).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        assert!(n > 0 && n < buf.len());
+        String::from_utf16_lossy(&buf[..n])
+    }
+
+    #[test]
+    fn a_short_name_is_the_same_place_and_a_link_still_is_not() {
+        use crate::win::{check_access, long_path, PathAccess};
+        let d = scratch("short");
+        let long = long_path(&d.join("Carpeta con nombre largo").display().to_string());
+        std::fs::create_dir_all(&long).unwrap();
+        let long = long_path(&long);
+        std::fs::write(format!(r"{long}\archivo.txt"), "x").unwrap();
+        let short = short_path(&long);
+        if short.eq_ignore_ascii_case(&long) {
+            eprintln!("this volume makes no 8.3 names; nothing to check");
+            std::fs::remove_dir_all(&d).unwrap();
+            return;
+        }
+        check_access(&short, PathAccess::ListFolder).unwrap();
+        check_access(&format!(r"{short}\archivo.txt"), PathAccess::ReadFile).unwrap();
+        assert!(same(&sendable(&short).unwrap().0, &long));
+        assert!(same(&root_of(&short, true).unwrap(), &long));
+        assert!(same(&root_of(&format!(r"{short}\archivo.txt"), false).unwrap(), &format!(r"{long}\archivo.txt")));
+
+        let link = d.join("Enlace con nombre largo");
+        junction(&link, std::path::Path::new(&long));
+        let short_link = short_path(&long_path(&link.display().to_string()));
+        assert!(check_access(&short_link, PathAccess::ListFolder).unwrap_err().contains("goes through a link"));
+        assert!(check_access(&format!(r"{short_link}\archivo.txt"), PathAccess::ReadFile).unwrap_err().contains("goes through a link"));
+        assert!(sendable(&short_link).unwrap_err().contains("is a link"));
+        assert!(root_of(&format!(r"{short_link}\archivo.txt"), false).unwrap_err().contains("goes through a link"));
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn sends_plain_items_of_this_pc_never_windows_or_links() {
         let d = scratch("plain");
@@ -839,22 +913,52 @@ mod tests {
     }
 
     #[test]
+    fn names_outside_ascii_go_in_as_placeholders_renamed_deepest_first() {
+        let (names, map) = archive_names(&["Carpeta ñ", r"Carpeta ñ\😀.txt", r"CARPETA Ñ\plain.txt", r"Carpeta ñ\日本", r"Carpeta ñ\日本\a€.txt", "ascii.txt"]);
+        assert_eq!(names, ["~gpuvm-1", r"~gpuvm-1\~gpuvm-2", r"~gpuvm-1\plain.txt", r"~gpuvm-1\~gpuvm-3", r"~gpuvm-1\~gpuvm-3\~gpuvm-4", "ascii.txt"]);
+        assert_eq!(map, [
+            json!({ "p": r"~gpuvm-1\~gpuvm-3\~gpuvm-4", "n": "a€.txt" }),
+            json!({ "p": r"~gpuvm-1\~gpuvm-2", "n": "😀.txt" }),
+            json!({ "p": r"~gpuvm-1\~gpuvm-3", "n": "日本" }),
+            json!({ "p": "~gpuvm-1", "n": "Carpeta ñ" }),
+        ]);
+        let (names, map) = archive_names(&[r"a\b c.txt", "x ~!.txt"]);
+        assert_eq!((names, map.len()), (vec![r"a\b c.txt".to_string(), "x ~!.txt".to_string()], 0));
+    }
+
+    #[test]
     fn writes_a_tar_that_windows_reads_back_with_every_name() {
         let d = scratch("tar");
         let long = format!("Carpeta ñ\\{}.txt", "n".repeat(120));
-        let mut tar = tar_header("Carpeta ñ", 0, true);
-        for (name, body) in [(long.as_str(), "largo"), ("Carpeta ñ\\😀.txt", "x")] {
-            tar.extend(tar_header(name, body.len() as u64, false));
-            tar.extend(body.as_bytes());
-            tar.extend(vec![0u8; (512 - body.len() % 512) % 512]);
+        let entries = [("Carpeta ñ", None), (long.as_str(), Some("largo")), ("Carpeta ñ\\😀.txt", Some("x")), ("Carpeta ñ\\日本", None), ("Carpeta ñ\\日本\\a😀b.txt", Some("y"))];
+        let (names, map) = archive_names(&entries.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+        let mut tar = Vec::new();
+        for ((_, body), name) in entries.iter().zip(&names) {
+            match body {
+                None => tar.extend(tar_header(name, 0, true)),
+                Some(body) => {
+                    tar.extend(tar_header(name, body.len() as u64, false));
+                    tar.extend(body.as_bytes());
+                    tar.extend(vec![0u8; (512 - body.len() % 512) % 512]);
+                }
+            }
         }
         tar.extend([0u8; 1024]);
         std::fs::write(d.join("t.tar"), &tar).unwrap();
+        std::fs::write(d.join("names.json"), serde_json::to_vec(&map).unwrap()).unwrap();
+        std::fs::write(d.join("folders.ps1"), FOLDERS).unwrap();
         std::fs::create_dir(d.join("x")).unwrap();
         let tar_exe = format!(r"{}\System32\tar.exe", std::env::var("SystemRoot").unwrap());
         assert!(std::process::Command::new(tar_exe).arg("-x").arg("-f").arg(d.join("t.tar")).arg("-C").arg(d.join("x")).status().unwrap().success());
+        // As the machine's receive-close does it, with Windows PowerShell 5.1.
+        let restore = format!(". '{}'; Restore-GpuVMNames -Staging '{}' -Map '{}'", d.join("folders.ps1").display(), d.join("x").display(), d.join("names.json").display());
+        let ps = paths::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let out = std::process::Command::new(ps).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &restore]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(std::fs::read_to_string(d.join("x").join(&long)).unwrap(), "largo");
-        assert!(d.join("x").join("Carpeta ñ").join("😀.txt").exists());
+        assert_eq!(std::fs::read_to_string(d.join("x").join("Carpeta ñ").join("😀.txt")).unwrap(), "x");
+        assert_eq!(std::fs::read_to_string(d.join("x").join("Carpeta ñ").join("日本").join("a😀b.txt")).unwrap(), "y");
+        assert_eq!(std::fs::read_dir(d.join("x")).unwrap().count(), 1, "no placeholder is left");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

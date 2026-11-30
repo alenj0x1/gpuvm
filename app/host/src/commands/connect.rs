@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 
 use super::guestops::{self, AudioCheck};
 use super::inside::{self, load_state, load_vm, ps_string};
+use super::machines;
 use super::power::{self, power_state};
 use crate::core::sunshine::{self, Api};
 use crate::core::{acl, broker, json as js, secure, state, sys, time};
@@ -78,29 +79,67 @@ pub fn wait_sunshine(api: &Api, timeout_sec: u64, message: &str, machine: Option
     }
 }
 
+fn current_keys(current: &Value) -> Map<String, Value> {
+    current.as_object().map(|o| o.iter().filter(|(k, _)| !["platform", "status", "version"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
+}
+
 // Update-SunshineConfig: /api/config replaces the whole file, so the current keys go back with the new ones.
 fn config_body(current: &Value, settings: &[(&str, &str)]) -> Option<Map<String, Value>> {
     let changed = settings.iter().any(|(k, v)| current.get(*k).map(ps_string).as_deref() != Some(*v));
     if !changed {
         return None;
     }
-    let mut body = Map::new();
-    if let Some(o) = current.as_object() {
-        for (k, v) in o {
-            if !["platform", "status", "version"].contains(&k.as_str()) {
-                body.insert(k.clone(), v.clone());
-            }
-        }
-    }
+    let mut body = current_keys(current);
     for (k, v) in settings {
         body.insert(k.to_string(), json!(v));
     }
     Some(body)
 }
 
+// The machine's setup pins Sunshine to the GPU it had then (adapter_name, and NVENC on NVIDIA). Without the GPU that
+// adapter and encoder don't exist, so Sunshine encodes in software on whatever adapter it finds; with the GPU back,
+// the setup's choice returns.
+fn encoder_body(current: &Value, gpu: Option<&str>) -> Option<Map<String, Value>> {
+    let software = current["encoder"].as_str() == Some("software");
+    let mut body = current_keys(current);
+    match gpu {
+        None => {
+            if software && !body.contains_key("adapter_name") {
+                return None;
+            }
+            body.shift_remove("adapter_name");
+            body.insert("encoder".into(), json!("software"));
+        }
+        Some(_) if !software => return None,
+        Some(name) => {
+            body.shift_remove("encoder");
+            if !name.is_empty() {
+                body.insert("adapter_name".into(), json!(name));
+                if name.contains("NVIDIA") {
+                    body.insert("encoder".into(), json!("nvenc"));
+                }
+            }
+        }
+    }
+    Some(body)
+}
+
+fn set_encoder(api: &Api, gpu: Option<&str>, guest: Option<&str>, ctx: &mut Ctx) -> Result<(), String> {
+    let current = api.get_json("/api/config")?;
+    if let Some(body) = encoder_body(&current, gpu) {
+        post_config(api, body, guest, ctx)?;
+        ctx.progress(if gpu.is_some() { "Sunshine encodes on the GPU again" } else { "Sunshine encodes in software (the machine has no GPU)" });
+    }
+    Ok(())
+}
+
 pub fn update_config(api: &Api, settings: &[(&str, &str)], guest: Option<&str>, ctx: &mut Ctx) -> Result<bool, String> {
     let current = api.get_json("/api/config")?;
     let Some(body) = config_body(&current, settings) else { return Ok(false) };
+    post_config(api, body, guest, ctx)
+}
+
+fn post_config(api: &Api, body: Map<String, Value>, guest: Option<&str>, ctx: &mut Ctx) -> Result<bool, String> {
     api.post("/api/config", &Value::Object(body))?;
     match guest {
         Some(name) => {
@@ -153,6 +192,166 @@ pub fn client_paired(api: &Api, client: &str) -> Result<bool, String> {
     Ok(clients.to_string().contains(&json!(client).to_string()))
 }
 
+// The ids Sunshine gave the clients paired under this name (named_certs: [{ name, uuid }]). A list that can't be read
+// is an error, never an empty one: what is unpaired and recorded is decided from it.
+fn client_ids(api: &Api, client: &str) -> Result<Vec<String>, String> {
+    let list = api.get_json("/api/clients/list").map_err(|e| format!("{e} (asking Sunshine for its paired clients)"))?;
+    Ok(ids_named(&list, client))
+}
+
+fn ids_named(list: &Value, client: &str) -> Vec<String> {
+    list["named_certs"].as_array().map(|a| a.iter()
+        .filter(|c| c["name"].as_str() == Some(client))
+        .filter_map(|c| c["uuid"].as_str().filter(|u| (1..=64).contains(&u.len()) && u.chars().all(|ch| ch.is_ascii_hexdigit() || ch == '-')).map(str::to_string))
+        .collect()).unwrap_or_default()
+}
+
+// Whether Sunshine still holds this user's pairing: the client id GpuVM recorded for it, or (none recorded) a client
+// under this PC's name. A machine that lies only makes the viewer pair again with a fresh identity.
+fn still_paired(listed: &[String], recorded: Option<&str>) -> bool {
+    match recorded {
+        Some(id) => listed.iter().any(|l| l.eq_ignore_ascii_case(id)),
+        None => !listed.is_empty(),
+    }
+}
+
+// The one client a pairing added; none when Sunshine lists several new ones (another pairing at the same moment).
+fn added_client(before: &[String], after: Vec<String>) -> Option<String> {
+    let mut new = after.into_iter().filter(|id| !before.contains(id));
+    match (new.next(), new.next()) {
+        (Some(id), None) => Some(id),
+        _ => None,
+    }
+}
+
+// The viewer's pairing with a machine, per Windows user: { machine: <its createdAt>, hostId, identities: { <SID>: {
+// key: <DPAPI cert and key>, client: <Sunshine's id for it> } } }. Bound to the machine it was made for: a copy made
+// from a template carries its source's record, which doesn't count.
+const PAIRING: &str = "viewerPairing";
+
+fn machine_tag(saved: &Value) -> Value {
+    match &saved["createdAt"] {
+        Value::String(at) if !at.is_empty() => json!(at),
+        _ => json!(format!("name:{}", ps_string(&saved["name"]))),
+    }
+}
+
+fn pairing_of(saved: &Value) -> Option<&Value> {
+    let p = &saved["streaming"][PAIRING];
+    (p.is_object() && p["machine"] == machine_tag(saved)).then_some(p)
+}
+
+fn user_sid() -> Result<String, String> {
+    crate::win::own_sid()
+}
+
+fn saved_identity(saved: &Value, sid: &str) -> Option<String> {
+    pairing_of(saved)?["identities"][sid]["key"].as_str().map(str::to_string)
+}
+
+// What the viewer hands back after pairing: its new certificate and key, as PEM.
+fn identity_shape(text: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let (cert, key) = (v["cert"].as_str()?, v["key"].as_str()?);
+    let pem = |s: &str, kind: &str| s.len() < 16 * 1024 && s.trim_start().starts_with(&format!("-----BEGIN {kind}")) && s.is_ascii();
+    (pem(cert, "CERTIFICATE-----") && (pem(key, "PRIVATE KEY-----") || pem(key, "RSA PRIVATE KEY-----"))).then(|| json!({ "cert": cert, "key": key }))
+}
+
+/// Get-GpuVMViewerIdentity: the machine's pairing identity for the viewer the app is about to start (the app hands it
+/// over an inherited pipe; it never reaches a file the viewer or another Low process can read). Not open to agents.
+pub fn viewer_identity(args: &Args, _ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name"])?;
+    let name = args.get("Name").map(ps_string).filter(|n| !n.is_empty()).ok_or("Cannot process command because of one or more missing mandatory parameters: Name.")?;
+    let root = crate::core::paths::default_root()?;
+    let saved = load_state(&root, &name)?;
+    let key = saved_identity(&saved, &user_sid()?).ok_or_else(|| format!("The viewer isn't paired with the VM '{name}'. Open it from GpuVM to pair it."))?;
+    let identity = identity_shape(&secure::unprotect(&key).map_err(|_| format!("The viewer's pairing with the VM '{name}' can't be read. Pair it again."))?)
+        .ok_or_else(|| format!("The viewer's pairing with the VM '{name}' can't be read. Pair it again."))?;
+    Ok(vec![identity])
+}
+
+// A machine that answers with an id recorded for another machine is taken for that one by the viewer: refused.
+fn host_id_owner(root: &Path, name: &str, host_id: &str) -> Option<String> {
+    let entries = std::fs::read_dir(root).ok()?;
+    for entry in entries.flatten() {
+        let other = entry.file_name().to_string_lossy().into_owned();
+        if other.eq_ignore_ascii_case(name) || !state::path(root, &other).is_file() {
+            continue;
+        }
+        let Ok(s) = load_state(root, &other) else { continue };
+        if pairing_of(&s).and_then(|p| p["hostId"].as_str()).is_some_and(|id| id.eq_ignore_ascii_case(host_id)) {
+            return Some(other);
+        }
+    }
+    None
+}
+
+/// The machine's viewer sandbox: named from its compute system id, which stays when it is renamed.
+pub fn sandbox_of(m: &machine::Machine) -> Result<String, String> {
+    crate::lowbox::sandbox_name(&m.system_id()).ok_or_else(|| format!("The viewer's sandbox of the VM '{}' can't be named.", m.name))
+}
+
+/// Every machine's viewer sandbox (name, sandbox, the Sunshine id it is paired with), and whether that is every
+/// machine there is: a locked machine (or one whose record can't be read) can't be named.
+pub fn sandboxes(root: &Path) -> (Vec<(String, String, Option<String>)>, bool) {
+    let machines = machine::list(root);
+    let mut complete = machines::locked(root).is_empty();
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if state::path(root, &name).is_file() && !machines.iter().any(|m| m.name.eq_ignore_ascii_case(&name)) {
+                complete = false;
+            }
+        }
+    }
+    let list = machines.iter().filter_map(|m| {
+        let sandbox = sandbox_of(m).ok()?;
+        let host = load_state(root, &m.name).ok().and_then(|s| pairing_of(&s).and_then(|p| p["hostId"].as_str()).map(str::to_string));
+        Some((m.name.clone(), sandbox, host))
+    }).collect();
+    (list, complete)
+}
+
+/// The SIDs of every machine's sandbox, when every machine could be named.
+pub fn live_sandbox_sids(root: &Path) -> Option<Vec<String>> {
+    let (list, complete) = sandboxes(root);
+    complete.then(|| list.iter().filter_map(|(_, s, _)| crate::lowbox::package_sid(s).ok()).collect())
+}
+
+/// Lets the machine's viewer sandbox reach the machine at `address` (and nothing else), before its viewer starts.
+pub fn ensure_viewer_net(root: &Path, name: &str, address: &str) -> Result<String, String> {
+    let sandbox = sandbox_of(&load_vm(root, name)?)?;
+    crate::hcs::viewer_net::ensure(&sandbox, address, live_sandbox_sids(root).as_deref())?;
+    Ok(sandbox)
+}
+
+/// A deleted machine's sandbox loses its network filters (the app removes its profile and folder, in the person's profile).
+pub fn forget_viewer_sandbox(m: &machine::Machine) {
+    let Ok(sandbox) = sandbox_of(m) else { return };
+    if let Err(e) = crate::hcs::viewer_net::forget(&sandbox) {
+        crate::server::log(&format!("viewer: couldn't remove the network filters of the deleted machine {} ({e})", m.name));
+    }
+}
+
+/// Get-GpuVMViewerSandbox: the viewer sandbox of the named machine, or of every machine (with `complete` false while a
+/// machine can't be named), so the app can make them before pairing and remove those of deleted machines.
+pub fn viewer_sandbox(args: &Args, _ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name"])?;
+    let root = crate::core::paths::default_root()?;
+    let entry = |(name, sandbox, host): (String, String, Option<String>)| json!({ "name": name, "sandbox": sandbox, "hostId": host });
+    match args.get("Name").map(ps_string).filter(|n| !n.is_empty()) {
+        Some(name) => {
+            let m = load_vm(&root, &name)?;
+            let host = load_state(&root, &name).ok().and_then(|s| pairing_of(&s).and_then(|p| p["hostId"].as_str()).map(str::to_string));
+            Ok(vec![json!({ "sandboxes": [entry((m.name.clone(), sandbox_of(&m)?, host))], "complete": false })])
+        }
+        None => {
+            let (list, complete) = sandboxes(&root);
+            Ok(vec![json!({ "sandboxes": list.into_iter().map(entry).collect::<Vec<_>>(), "complete": complete })])
+        }
+    }
+}
+
 pub fn viewer_path() -> Option<PathBuf> {
     let p = crate::core::paths::repo_root().join("viewer").join("GpuVMViewer.exe");
     p.is_file().then_some(p)
@@ -191,11 +390,41 @@ fn random_pin() -> String {
     format!("{:04}", u32::from_le_bytes(r) % 10000)
 }
 
-// The viewer keeps its hosts by Sunshine's id; a host it holds a pinned certificate for is paired.
-fn viewer_paired(host_id: &str) -> bool {
-    let Ok(profile) = crate::win::shell_profile_dir() else { return false };
-    let ini = profile.join(r"AppData\LocalLow\GpuVM\Viewer\GpuVM\Viewer.ini");
-    std::fs::read(ini).is_ok_and(|b| ini_has_paired_host(&String::from_utf8_lossy(&b), host_id))
+// The viewer keeps its hosts by Sunshine's id; a host it holds a pinned certificate for is paired. The file is in a
+// folder any process of the user can change: read from the profile folder down, never through a link.
+fn viewer_paired(sandbox: &str, host_id: &str) -> bool {
+    let (Some(data), Some(profile)) = (crate::lowbox::viewer_data(sandbox), profile_folder()) else { return false };
+    let Some(relative) = relative_to(&profile, &data.join("GpuVM").join("Viewer.ini")) else { return false };
+    let Ok(Some(text)) = crate::hcs::safe::read_file(&profile, &relative, 4 << 20) else { return false };
+    ini_has_paired_host(&String::from_utf8_lossy(&text), host_id)
+}
+
+fn profile_folder() -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
+    let mut raw: *mut u16 = std::ptr::null_mut();
+    // SAFETY: a known folder id; the returned string is freed with CoTaskMemFree.
+    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Profile, 0, std::ptr::null_mut(), &mut raw) };
+    let path = (hr == 0 && !raw.is_null()).then(|| {
+        // SAFETY: a NUL-terminated string from the shell.
+        let len = unsafe { (0..).take_while(|&i| *raw.add(i) != 0).count() };
+        PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) }))
+    });
+    // SAFETY: allocated by SHGetKnownFolderPath (null is allowed).
+    unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(raw.cast()) };
+    path
+}
+
+// `path` below `base` as plain folder names, compared without case; None when it isn't under it.
+fn relative_to(base: &Path, path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let base: Vec<_> = base.components().collect();
+    let path: Vec<_> = path.components().collect();
+    let same = |a: &Component, b: &Component| a.as_os_str().to_string_lossy().eq_ignore_ascii_case(&b.as_os_str().to_string_lossy());
+    if path.len() <= base.len() || !base.iter().zip(&path).all(|(a, b)| same(a, b)) {
+        return None;
+    }
+    let rest = &path[base.len()..];
+    rest.iter().all(|c| matches!(c, Component::Normal(_))).then(|| rest.iter().collect())
 }
 
 fn ini_has_paired_host(ini: &str, host_id: &str) -> bool {
@@ -220,43 +449,24 @@ fn ini_has_paired_host(ini: &str, host_id: &str) -> bool {
     index_of_host.is_some_and(|i| pinned.contains(&i))
 }
 
-/// A deleted machine's host and pinned certificate leave the viewer's saved hosts. Best effort: a failure is logged.
-pub fn forget_viewer_host(saved: &Value, name: &str) {
-    let id = saved["streaming"]["hostId"].as_str().unwrap_or_default();
-    if !sunshine::host_id_shape(id) {
-        return;
-    }
-    let Some(viewer) = viewer_path() else { return };
-    let args = ["forget".to_string(), "--gpuvm-host-id".into(), id.to_string(), "--gpuvm-quiet".into()];
-    let forgot = (|| {
-        let process = crate::win::spawn_unelevated(&viewer, &args)?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Some(code) = crate::win::exit_code(&process) {
-                return if code == 0 { Ok(()) } else { Err(format!("exit code {}", code as i32)) };
-            }
-            if Instant::now() > deadline {
-                unsafe { windows_sys::Win32::System::Threading::TerminateProcess(process.0, 1) };
-                return Err("it didn't finish in 20 s".to_string());
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    })();
-    if let Err(e) = forgot {
-        crate::server::log(&format!("viewer: couldn't forget the host of the deleted machine {name} ({e})"));
-    }
-}
-
-fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(), String> {
+// The viewer pairs, in the machine's own sandbox, with an identity it makes for this machine alone and hands back
+// through an inherited pipe; it keeps no copy. The identity comes back as JSON with its certificate and key.
+#[allow(clippy::too_many_arguments)]
+fn pair_once(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<String, String> {
     let pin = random_pin();
     ctx.progress(&format!("Pairing with Sunshine at {}", api.address));
-    let args = ["pair".to_string(), api.address.clone(), "--pin".into(), pin.clone(), "--gpuvm-quiet".into(), "--gpuvm-host-id".into(), host_id.to_string()];
-    // The viewer talks to a server the machine controls: it never runs elevated.
-    let process = crate::win::spawn_unelevated(viewer, &args)?;
+    let sandbox = ensure_viewer_net(root, name, &api.address)?;
+    // The viewer's end is inheritable only while spawn_low starts it.
+    let mut keys = crate::lowbox::ChildPipe::new(false)?;
+    let args = ["pair".to_string(), api.address.clone(), "--pin".into(), pin.clone(), "--gpuvm-quiet".into(), "--gpuvm-host-id".into(), host_id.to_string(),
+        "--gpuvm-identity-out".into(), keys.child_value()];
+    let process = crate::lowbox::spawn_low(&sandbox, viewer, &args, &[], &[keys.child]);
+    keys.close_child();
+    let process = process?;
     let paired = (|| {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut submitted = false;
-        while !submitted && Instant::now() < deadline && crate::win::exit_code(&process).is_none() {
+        while !submitted && Instant::now() < deadline && process.exit_code().is_none() {
             let pending = api.get_json("/api/pin").map_err(|e| format!("{e} (asking Sunshine for pairing requests)"))?;
             let list = match &pending["pairings"] {
                 Value::Array(a) => a.clone(),
@@ -276,15 +486,12 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id
                 None => std::thread::sleep(Duration::from_secs(1)),
             }
         }
-        if !submitted && crate::win::exit_code(&process) == Some(0) && client_paired(api, client)? {
-            return Ok(());
-        }
         if !submitted {
             return Err("The viewer didn't ask to pair in time.".into());
         }
         let deadline = Instant::now() + Duration::from_secs(60);
         let code = loop {
-            if let Some(c) = crate::win::exit_code(&process) {
+            if let Some(c) = process.exit_code() {
                 break c;
             }
             if Instant::now() > deadline {
@@ -298,10 +505,11 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id
         if !client_paired(api, client)? {
             return Err("Sunshine didn't record the viewer's pairing.".into());
         }
-        Ok(())
+        let text = keys.read_written(&process, 64 * 1024).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        identity_shape(text.trim()).map(|v| v.to_string()).ok_or_else(|| "The viewer didn't hand back its pairing identity.".to_string())
     })();
-    if paired.is_err() && crate::win::exit_code(&process).is_none() {
-        unsafe { windows_sys::Win32::System::Threading::TerminateProcess(process.0, 1) };
+    if paired.is_err() && process.exit_code().is_none() {
+        process.kill();
     }
     paired
 }
@@ -309,10 +517,11 @@ fn pair_once(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id
 // Register-MoonlightPairing: Sunshine refuses the PIN when the request it answers isn't this attempt's (one left
 // pending a moment earlier), and on a machine's first open it can drop the connection while pairing: the pairing
 // starts over, with a new viewer process and a new PIN.
-pub fn pair(api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub fn pair(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<String, String> {
     let mut attempt = 1;
     loop {
-        match pair_once(api, viewer, client, host_address, host_id, ctx) {
+        match pair_once(root, name, api, viewer, client, host_address, host_id, ctx) {
             Err(e) if attempt < 3 && e.contains("rejected the pairing PIN") => {
                 ctx.warning("Sunshine refused the pairing; trying once more.");
                 std::thread::sleep(Duration::from_secs(2));
@@ -355,9 +564,17 @@ pub struct Endpoint {
     pub host_address: String,
 }
 
-// The first address the machine reports on the host's network with it; an address elsewhere is refused.
-fn choose_endpoint(name: &str, ipv4: Vec<String>, networks: &[(Ipv4Addr, u8)]) -> Result<Option<Endpoint>, String> {
+// The first address the machine reports on the host's network with it; an address elsewhere is refused. A machine on
+// its own isolated network has the address its network port was given: only that one is taken.
+fn choose_endpoint(name: &str, ipv4: Vec<String>, networks: &[(Ipv4Addr, u8)], assigned: Option<&str>) -> Result<Option<Endpoint>, String> {
     let reported: Vec<String> = ipv4.into_iter().filter(|ip| plain_ipv4(ip) && !ip.starts_with("169.254.")).collect();
+    if let Some(fixed) = assigned {
+        if !reported.iter().any(|ip| ip == fixed) {
+            return Ok(None);
+        }
+        return Ok(networks.iter().find(|(host, prefix)| in_host_subnet(fixed, &host.to_string(), *prefix))
+            .map(|(host, _)| Endpoint { address: fixed.to_string(), host_address: host.to_string() }));
+    }
     for ip in &reported {
         for (host, prefix) in networks {
             if in_host_subnet(ip, &host.to_string(), *prefix) {
@@ -375,7 +592,14 @@ fn choose_endpoint(name: &str, ipv4: Vec<String>, networks: &[(Ipv4Addr, u8)]) -
 // Get-GpuVMEndpoint: the IP the machine reports, accepted only on the host's network with it.
 pub fn endpoint(root: &Path, name: &str, timeout_sec: u64, ctx: &mut Ctx) -> Result<Endpoint, String> {
     let m = load_vm(root, name)?;
-    let adapter = if m.isolated { net::host_adapter(name) } else { "vEthernet (GpuVM)".to_string() };
+    let adapter = if m.isolated {
+        let Some(a) = net::isolated_adapter(m.endpoint.as_deref()).or_else(|| net::slot_adapter(m.ip.as_deref())) else {
+            return Err(format!("The VM '{name}' isn't on its isolated network now. Open it from GpuVM to turn it on."));
+        };
+        a
+    } else {
+        "vEthernet (GpuVM)".to_string()
+    };
     let switch = adapter.strip_prefix("vEthernet (").and_then(|s| s.strip_suffix(')')).unwrap_or(&adapter).to_string();
     let networks: Vec<(Ipv4Addr, u8)> = net::adapter_networks(Some(&adapter)).into_iter().filter(|(ip, _)| ip.octets()[..2] != [169, 254]).collect();
     if networks.is_empty() {
@@ -388,7 +612,8 @@ pub fn endpoint(root: &Path, name: &str, timeout_sec: u64, ctx: &mut Ctx) -> Res
         let m = load_vm(root, name)?;
         let running = power_state(&m);
         let info = if running == "Off" { None } else { broker::agent(name, "sys.info", json!({}), 10).ok() };
-        if let Some(found) = choose_endpoint(name, info.as_ref().map(|i| inside::strings(i.get("ipv4"))).unwrap_or_default(), &networks)? {
+        let assigned = if m.isolated { m.ip.clone() } else { None };
+        if let Some(found) = choose_endpoint(name, info.as_ref().map(|i| inside::strings(i.get("ipv4"))).unwrap_or_default(), &networks, assigned.as_deref())? {
             return Ok(found);
         }
         match running {
@@ -583,7 +808,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     match power_state(&vm) {
         "Off" => {
             // While the machine is off: a stale driver means a black screen or code 43.
-            let host = sys::host_gpu(saved["config"]["gpu"]["match"].as_str().unwrap_or("NVIDIA"));
+            let host = crate::core::gpu_share::shared(&saved).then(|| sys::host_gpu(saved["config"]["gpu"]["match"].as_str().unwrap_or("NVIDIA"))).flatten();
             if host.is_some_and(|g| g.driver_version != ps_string(&saved["gpu"]["driverVersion"])) {
                 ctx.progress("Updating the GPU driver");
                 let mut a = Map::new();
@@ -627,7 +852,12 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             ctx.progress("Giving the machine its own streaming identity");
             let web = sunshine_api(&saved, "")?;
             guestops::reset_streaming_identity(name, &web.user, &web.password)?;
-            save_with(&root, name, |s| s["pendingIdentityReset"] = json!(false))?;
+            save_with(&root, name, |s| {
+                s["pendingIdentityReset"] = json!(false);
+                if let Some(o) = s["streaming"].as_object_mut() {
+                    o.shift_remove(PAIRING);
+                }
+            })?;
             forget_certificate(&root, name)?;
             ctx.progress("Restarting Windows to finish");
             // The next checks must see the restarted Windows, not the one still shutting down.
@@ -640,6 +870,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         if js::truthy(&saved["updatesPending"]) {
             save_with(&root, name, |s| s["updatesPending"] = json!(false))?;
         }
+        super::guest_password::rotate_if_pending(&root, name, ctx);
         saved = load_state(&root, name)?;
         if js::truthy(&saved["agentRemovalPending"]) && inside::complete_agent_removal(&root, name, "", ctx)? {
             save_with(&root, name, |s| {
@@ -801,6 +1032,8 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
         let ep = endpoint(&root, name, 1200, ctx)?;
         address = ep.address.clone();
+        // The viewer this open starts (here to pair, or the app's stream) only reaches this machine.
+        let sandbox = ensure_viewer_net(&root, name, &address)?;
         let mut api = sunshine_api(&saved, &address)?;
         // Pairing again is the person's way to accept a new certificate (streaming reinstalled in the machine).
         if r.pair {
@@ -810,26 +1043,74 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         wait_sunshine(&api, 900, waiting, Some((&root, name)), ctx)?;
         keep_certificate(&root, name, &api)?;
         api.pin = api.seen.borrow().clone().or(api.pin.take());
+        let gpu_on = load_vm(&root, name)?.gpu.as_deref() != Some(crate::hcs::cli::NO_GPU) && crate::core::gpu_share::host_block().is_none();
+        set_encoder(&api, gpu_on.then(|| saved["gpu"]["name"].as_str().unwrap_or_default()), guest.then_some(name), ctx)?;
         if js::truthy(&streaming_cfg["virtualDisplay"]) {
             let only = js::truthy(&streaming_cfg["disableHyperVVideo"]) || saved["use"].as_str() == Some("agent");
             set_virtual_display(&api, only, guest.then_some(name), ctx)?;
         }
 
         host_id = machine_host_id(&address)?;
+        if let Some(other) = host_id_owner(&root, name, &host_id) {
+            return Err(format!("The VM '{name}' answers with the streaming id of the VM '{other}'. For safety it won't connect: reset streaming in it and pair again."));
+        }
+        let pairing = pairing_of(&saved).cloned();
+        // The id GpuVM paired this machine under changes only when the person pairs again.
+        let recorded = pairing.as_ref().and_then(|p| p["hostId"].as_str().map(str::to_string)).filter(|id| !id.is_empty());
+        if recorded.as_ref().is_some_and(|id| !id.eq_ignore_ascii_case(&host_id)) && !r.pair {
+            return Err(format!("The streaming id of the VM '{name}' changed since it was paired. If streaming was reinstalled in it, pair the viewer again."));
+        }
         let client_name = client_name();
-        let paired_now = r.pair || !client_paired(&api, &client_name)? || !viewer_paired(&host_id);
+        let me = user_sid()?;
+        // Decided from GpuVM's own record and the viewer's saved hosts; Sunshine losing the client (unpaired in its
+        // page) also pairs again.
+        let before = client_ids(&api, &client_name)?;
+        let recorded_client = pairing.as_ref().and_then(|p| p["identities"][&me]["client"].as_str().map(str::to_string));
+        let paired_now = r.pair || saved_identity(&saved, &me).is_none() || !viewer_paired(&sandbox, &host_id) || !still_paired(&before, recorded_client.as_deref());
+        let mut identity = None;
+        let mut old_clients = Vec::new();
+        let mut new_client = None;
         if paired_now {
-            pair(&api, &viewer, &client_name, &ep.host_address, &host_id, ctx)?;
+            identity = Some(pair(&root, name, &api, &viewer, &client_name, &ep.host_address, &host_id, ctx)?);
+            match client_ids(&api, &client_name) {
+                Ok(after) => new_client = added_client(&before, after),
+                Err(e) => ctx.warning(&format!("Couldn't tell which of Sunshine's clients is the new pairing: {e}")),
+            }
+            // This user's earlier pairing goes; without one, the identities earlier versions shared (kept in plain
+            // text) go too, but never another user's.
+            let others: Vec<String> = pairing.as_ref().and_then(|p| p["identities"].as_object())
+                .map(|m| m.iter().filter(|(sid, _)| **sid != me).filter_map(|(_, v)| v["client"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+            old_clients = match &recorded_client {
+                Some(mine) => vec![mine.clone()],
+                None => before.iter().filter(|id| !others.contains(id)).cloned().collect(),
+            };
+            // Only what Sunshine listed before this pairing: never the new client, never one it already dropped.
+            old_clients.retain(|id| before.contains(id) && Some(id) != new_client.as_ref());
         }
         let first_record = !js::truthy(&saved["streaming"]["pairedClient"]);
         if paired_now || first_record || saved["streaming"]["hostId"].as_str() != Some(host_id.as_str()) {
+            let key = identity.as_deref().map(secure::protect).transpose()?;
+            let created = machine_tag(&saved);
             save_with(&root, name, |s| {
                 if paired_now || first_record {
                     s["streaming"]["pairedClient"] = json!(client_name);
                     s["streaming"]["pairedAt"] = json!(now());
                 }
                 s["streaming"]["hostId"] = json!(host_id);
+                if let Some(key) = &key {
+                    let mut p = pairing_of(s).cloned().filter(|p| p["hostId"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(&host_id)))
+                        .unwrap_or_else(|| json!({ "identities": {} }));
+                    p["machine"] = created.clone();
+                    p["hostId"] = json!(host_id);
+                    p["identities"][&me] = json!({ "key": key, "client": new_client });
+                    s["streaming"][PAIRING] = p;
+                }
             })?;
+        }
+        for id in old_clients {
+            if let Err(e) = api.post("/api/clients/unpair", &json!({ "uuid": id })) {
+                ctx.warning(&format!("Couldn't remove an earlier pairing of the viewer from Sunshine: {e}"));
+            }
         }
 
         audio_later = audio_check.as_ref().is_some_and(|c| !c.wait(Duration::ZERO));
@@ -946,6 +1227,58 @@ mod tests {
         assert!(!ini_has_paired_host("[other]\n1\\uuid=AAAA-1\n1\\srvcert=@ByteArray(x)\n", "AAAA-1"));
     }
 
+    #[test]
+    fn the_viewer_pairs_again_when_sunshine_no_longer_lists_its_client() {
+        let list = json!({ "named_certs": [{ "name": "PC GpuVM", "uuid": "AB-1" }, { "name": "Other", "uuid": "CD-2" }, { "name": "PC GpuVM", "uuid": "bad uuid" }] });
+        let listed = ids_named(&list, "PC GpuVM");
+        assert_eq!(listed, ["AB-1"]);
+        assert!(still_paired(&listed, Some("ab-1")));
+        assert!(!still_paired(&listed, Some("EF-3")), "the recorded client was unpaired in Sunshine");
+        assert!(still_paired(&listed, None));
+        assert!(!still_paired(&[], None));
+        assert!(ids_named(&json!({}), "PC GpuVM").is_empty());
+    }
+
+    #[test]
+    fn only_a_single_new_client_is_taken_as_the_pairing() {
+        let before = vec!["A".to_string()];
+        assert_eq!(added_client(&before, vec!["A".into(), "B".into()]).as_deref(), Some("B"));
+        assert_eq!(added_client(&before, vec!["A".into()]), None);
+        assert_eq!(added_client(&before, vec!["A".into(), "B".into(), "C".into()]), None, "two new clients: neither is known to be this one");
+    }
+
+    #[test]
+    fn the_viewer_settings_are_read_only_below_the_profile() {
+        let profile = Path::new(r"C:\Users\someone");
+        assert_eq!(relative_to(profile, Path::new(r"c:\users\SOMEONE\AppData\Local\x.ini")), Some(PathBuf::from(r"AppData\Local\x.ini")));
+        assert_eq!(relative_to(profile, Path::new(r"C:\Users\other\AppData\x.ini")), None);
+        assert_eq!(relative_to(profile, Path::new(r"C:\Users\someone\..\other\x.ini")), None);
+        assert_eq!(relative_to(profile, profile), None);
+    }
+
+    #[test]
+    fn a_pairing_counts_only_for_the_machine_it_was_made_for() {
+        let record = json!({ "machine": "2026-11-01T10:00:00", "hostId": "AAAA-1", "identities": { "S-1-5-21-1": { "key": "00", "client": "c1" } } });
+        let own = json!({ "name": "m1", "createdAt": "2026-11-01T10:00:00", "streaming": { "viewerPairing": record } });
+        assert_eq!(saved_identity(&own, "S-1-5-21-1").as_deref(), Some("00"));
+        assert!(saved_identity(&own, "S-1-5-21-2").is_none(), "another user's pairing isn't this user's");
+        let copy = json!({ "name": "m2", "createdAt": "2026-11-20T09:00:00", "streaming": { "viewerPairing": record } });
+        assert!(pairing_of(&copy).is_none(), "a copy carries its template's record, which doesn't count");
+        let old = json!({ "name": "m3", "streaming": { "viewerPairing": { "machine": "name:m3", "hostId": "B" } } });
+        assert!(pairing_of(&old).is_some());
+    }
+
+    #[test]
+    fn only_a_pem_certificate_and_key_come_back_from_pairing() {
+        let good = json!({ "cert": "-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----\n", "key": "-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n" }).to_string();
+        assert!(identity_shape(&good).is_some());
+        assert!(identity_shape(&json!({ "cert": "x", "key": "-----BEGIN PRIVATE KEY-----" }).to_string()).is_none());
+        assert!(identity_shape(&json!({ "cert": "-----BEGIN CERTIFICATE-----", "key": "nope" }).to_string()).is_none());
+        assert!(identity_shape("not json").is_none());
+        let huge = json!({ "cert": format!("-----BEGIN CERTIFICATE-----{}", "A".repeat(20000)), "key": "-----BEGIN PRIVATE KEY-----" }).to_string();
+        assert!(identity_shape(&huge).is_none());
+    }
+
     // An -Override or a saved state can carry any text: none of it becomes another viewer option.
     #[test]
     fn stream_values_that_could_add_options_are_refused() {
@@ -960,8 +1293,18 @@ mod tests {
     }
 
     #[test]
+    fn sunshine_encodes_in_software_without_the_gpu_and_returns_to_it_with_the_gpu() {
+        let pinned = json!({ "platform": "windows", "sunshine_name": "vm", "adapter_name": "NVIDIA GeForce RTX 4060", "encoder": "nvenc" });
+        let soft = encoder_body(&pinned, None).unwrap();
+        assert_eq!(Value::Object(soft.clone()), json!({ "sunshine_name": "vm", "encoder": "software" }));
+        assert!(encoder_body(&Value::Object(soft.clone()), None).is_none(), "already in software");
+        assert!(encoder_body(&pinned, Some("NVIDIA GeForce RTX 4060")).is_none(), "a GPU machine's setup is left alone");
+        assert_eq!(Value::Object(encoder_body(&Value::Object(soft), Some("NVIDIA GeForce RTX 4060")).unwrap()), json!({ "sunshine_name": "vm", "adapter_name": "NVIDIA GeForce RTX 4060", "encoder": "nvenc" }));
+    }
+
+    #[test]
     fn sunshine_config_is_sent_whole_only_when_a_value_changes() {
-        let current = json!({ "platform": "windows", "status": true, "version": "x", "sunshine_name": "vm", "output_name": "{a}" });
+        let current =json!({ "platform": "windows", "status": true, "version": "x", "sunshine_name": "vm", "output_name": "{a}" });
         assert!(config_body(&current, &[("output_name", "{a}")]).is_none());
         let body = config_body(&current, &[("output_name", "{b}"), ("nvenc_twopass", "disabled")]).unwrap();
         assert_eq!(Value::Object(body), json!({ "sunshine_name": "vm", "output_name": "{b}", "nvenc_twopass": "disabled" }));

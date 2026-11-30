@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  IconApps, IconBrandWindows, IconCheck, IconCpu, IconDatabase, IconDeviceFloppy, IconDisc, IconFileImport, IconFlask, IconLayoutGrid, IconLoader2, IconPalette, IconPlus, IconSparkles, IconTag, IconTemplate, IconTopologyStar3, IconUser, IconUserShield, IconRobot, IconX,
+  IconApps, IconBolt, IconBoltOff, IconBrandWindows, IconCheck, IconCpu, IconDatabase, IconDeviceFloppy, IconDisc, IconFileImport, IconFlask, IconLayoutGrid, IconLoader2, IconPalette, IconPlus, IconSparkles, IconTag, IconTemplate, IconTopologyStar3, IconUser, IconUserShield, IconRobot, IconX,
 } from "@tabler/icons-react";
 import type { AppInfo, CleanupLevelId, HostInfo, ImportInfo, IsoFile, ProfileInfo, ProfileSettings, TemplateInfo, VmOverview } from "./types";
 import { api, pickIso, pickMachineFile, vmNameError } from "./api";
 import { PatternButton } from "./machineIcon";
 import { CheckMark, Segmented, Slider, humanError } from "./ui";
-import { AppPicker, IsoPicker, useCleanupLevels, profileLabel } from "./pickers";
+import { AppPicker, IsoPicker, gpuBlockedText, useCleanupLevels, profileLabel } from "./pickers";
 import { Chip, ResourceChips } from "./resources";
 import { CleanupFlow, CleanupItems, LEVEL_LOOK } from "./CleanupFlow";
 import { CLEANUP_REMOVED, MachineCube, cubeOf } from "./MachineCube";
@@ -31,7 +31,7 @@ interface Props {
   onCreate: (args: {
     name: string; iso: string | null; template: string | null; file: string | null; disposable: boolean; profile: string; user: string; password: string;
     apps: string[]; cleanup: CleanupLevelId; resources: Resources | null; space: string;
-    agents: { user: "agent" | "own" } | null;
+    agents: { user: "agent" | "own" } | null; gpu: boolean;
   }) => void;
   onClose: () => void;
 }
@@ -70,12 +70,16 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
   const [disposable, setDisposable] = useState(false);
   const [forAgents, setForAgents] = useState(false);
   const [agentUser, setAgentUser] = useState<"agent" | "own">("agent");
+  const [gpuChoice, setGpuChoice] = useState<boolean | null>(null);
   const [fileError, setFileError] = useState("");
   const [reading, setReading] = useState(false);
   const [nameTouched, setNameTouched] = useState(false);
   const fromTemplate = source === "template";
   const fromFile = source === "file";
   const prebuilt = fromTemplate || fromFile;
+  const gpuBlocked = host?.gpuBlocked ?? null;
+  const agentTemplate = fromTemplate && templates.find((x) => x.name === template)?.use === "agent";
+  const gpuOn = !gpuBlocked && (gpuChoice ?? !((fromTemplate && disposable) || forAgents || agentTemplate));
   const [dirty, setDirty] = useState(false);
   const [, repaint] = useState(0);
   const [saving, setSaving] = useState<{ name: string; busy: boolean; error: string } | null>(null);
@@ -176,9 +180,10 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
     const decor = draft.get();
     if (decor.color || decor.led || decor.stickers.length || decor.figures.length) saveDecor(name, decor);
     const agents = forAgents ? { user: agentUser } : null;
-    if (fromTemplate) onCreate({ name, iso: null, template, file: null, disposable, profile, user: "", password: "", apps: [], cleanup: "none", resources, space: space.id, agents });
-    else if (fromFile) onCreate({ name, iso: null, template: null, file: file!.path, disposable: false, profile, user: file!.user ?? user, password, apps: [], cleanup: "none", resources, space: space.id, agents });
-    else onCreate({ name, iso, template: null, file: null, disposable: false, profile, user, password, apps, cleanup, resources, space: space.id, agents });
+    const gpu = gpuOn;
+    if (fromTemplate) onCreate({ name, iso: null, template, file: null, disposable, profile, user: "", password: "", apps: [], cleanup: "none", resources, space: space.id, agents, gpu });
+    else if (fromFile) onCreate({ name, iso: null, template: null, file: file!.path, disposable: false, profile, user: file!.user ?? user, password, apps: [], cleanup: "none", resources, space: space.id, agents, gpu });
+    else onCreate({ name, iso, template: null, file: null, disposable: false, profile, user, password, apps, cleanup, resources, space: space.id, agents, gpu });
   };
   const saveProfile = async () => {
     if (!saving || !settings) return;
@@ -384,6 +389,18 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
                     <Slider label={t("Memory")} value={Math.min(res.memoryGB, maxMem)} min={4} max={maxMem} onChange={(memoryGB) => { setRes({ ...res, memoryGB }); touch(); }} /></div>
                   <div className="field"><div className="field-top"><span className="res-disk"><IconDatabase size={15} /> {t("Disk")}</span><strong>{res.diskGB} GB</strong></div>
                     <Slider label={t("Disk")} value={res.diskGB} min={64} max={1024} step={16} onChange={(diskGB) => { setRes({ ...res, diskGB }); touch(); }} /></div>
+                  <div className="field wide"><div className="field-top"><span className="res-gpu"><IconBolt size={15} /> GPU</span></div>
+                    <div className={`segment-row${gpuBlocked ? " disabled" : ""}`}>
+                      <Segmented value={gpuOn} onChange={(v) => { if (!gpuBlocked) { setGpuChoice(v); touch(); } }} options={[
+                        { value: true, label: <><IconBolt size={15} />{t("Shared with your PC")}</> },
+                        { value: false, label: <><IconBoltOff size={15} />{t("None|gpu")}</> },
+                      ]} />
+                    </div>
+                    <span className="hint">{gpuBlocked
+                      ? gpuBlockedText(host?.gpuBlockedKind ?? null)
+                      : gpuOn ? t("Faster graphics, but the machine talks to your PC's graphics driver.")
+                      : t("Basic graphics. The machine can't reach your PC's graphics driver.")}</span>
+                  </div>
                 </div>
               ))}
 
@@ -445,7 +462,7 @@ export function CreateDialog({ existing, host, job, error, template: initialTemp
               {res && (
                 <div className="create-cube">
                   <DraftCube draft={draft} ambient={space.ambient} spaceName={space.name} time={space.time} machine={{
-                    power: "on", cores: res.cpu, memoryGB: res.memoryGB, hasGpu: true, diskGB: res.diskGB,
+                    power: "on", cores: res.cpu, memoryGB: res.memoryGB, hasGpu: gpuOn, diskGB: res.diskGB,
                     usage: { cpu: 12, gpu: 18, mem: 30, disk: 8 }, apps, removed: CLEANUP_REMOVED[cleanup] ?? 0,
                   }} name={name} decorOf="" spin={decorEdit.spins} edit={{ ...decorEdit.edit, holdStill: active === "custom" }}
                     others={existing.map((v) => ({ name: v.name, machine: cubeOf(v) }))} />

@@ -1,6 +1,6 @@
 [package]
 name = "gpuvm-agent"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 publish = false
 description = "GpuVM guest agent: a SYSTEM service that dials the host over Hyper-V sockets and a session helper that captures the screen, drives input and UI Automation for AI agents (docs/agents/protocol.md)"
@@ -28,9 +28,11 @@ windows = { version = "0.62", features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_NetManagement",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Authentication_Identity",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",

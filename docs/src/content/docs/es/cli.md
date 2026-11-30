@@ -131,11 +131,15 @@ Además de los comandos anteriores, el servicio ejecuta estos, que usa sobre tod
 | `Get-GpuVMIsoList` | ISOs de Windows en Descargas y Escritorio. |
 | `Invoke-GpuVMPower` | `-Action` `Start`, `Shutdown`, `TurnOff`, `Restart`, `Pause` o `Resume` sobre cualquier VM. |
 | `Set-GpuVMGuestCredential` | Guarda la cuenta del invitado (DPAPI) de una VM. GpuVM llega a Windows dentro de la máquina por su agente. |
+| `Get-GpuVMGuestPassword` | La cuenta y la contraseña de Windows que GpuVM guarda de una VM. Solo la app de GpuVM puede usarlo; la consola y los agentes no. |
+| `Reset-GpuVMGuestPassword` | Da a una VM encendida una contraseña de Windows nueva y aleatoria (su inicio de sesión automático la sigue). Con `-IfPending`, solo una copia de plantilla que aún espera la suya y está lista, sin esperar. Solo la app. |
 | `Set-GpuVMStreamingClient` | Cambia cómo se abre la imagen de la VM. No requiere apagarla. Consulta [más abajo](#set-gpuvmstreamingclient). |
 | `Connect-GpuVM` | `-Name`, `-Pair`, `-Monitor`, `-MemoryGB`. Deja una máquina lista para el visor de GpuVM (driver, encendido, Windows, sesión, pantalla, emparejamiento) y devuelve los argumentos del stream (`viewerLaunch`); la app abre el visor por su cuenta. Consulta [Streaming](/docs/es/streaming/#desde-powershell). |
+| `Get-GpuVMViewerIdentity` / `Get-GpuVMViewerSandbox` | `-Name`. La identidad de emparejamiento de la VM, para el visor que la app va a abrir / el AppContainer del visor de una VM (sin `-Name`, el de todas, con `complete` en false mientras alguna no se pueda nombrar), para que la app lo cree antes de emparejar y quite los de VMs borradas. Solo desde la app, salvo que la consola puede pedir el espacio aislado de una VM con `-Name` (`gpuvm connect` lo crea antes de emparejar); los agentes no. Consulta [El visor](/docs/es/architecture/#el-visor). |
 | `Get-GpuVMAdminPrompt` | Los avisos de administrador de Windows abiertos en las máquinas de GpuVM encendidas: `name`, `id`, `app`, `publisher`. Se lo pregunta al agente de GpuVM de cada máquina; la app lo consulta cada segundo. |
 | `Resolve-GpuVMAdminPrompt` | `-Name`, `-Answer` `Allow` o `Deny`, `-PromptId` (el `id` de `Get-GpuVMAdminPrompt`). Presiona Sí o No en la VM a través del agente de GpuVM, solo si ese aviso sigue siendo el que está abierto; si no, falla sin presionar nada. Solo desde la app. Consulta [Avisos de administrador](/docs/es/streaming/#avisos-de-administrador). |
 | `Update-GpuVMSettings` | Aplica procesador, memoria o GPU aunque la VM esté encendida: valida, la apaga, aplica y la vuelve a encender; si no puede encenderla, restaura la configuración anterior. |
+| `Set-GpuVMGpu` | `-Name`, `-Shared` (`$true` o `$false`), `-ShutdownIfRunning`, `-Override`. Comparte la GPU de este equipo con una VM o se la quita. Necesita la VM apagada; `-ShutdownIfRunning` la apaga, aplica (con el procesador, la memoria y el disco de `-Override`, así se reinicia una sola vez) y la vuelve a encender, y vuelve a la configuración anterior si no enciende. Activarla copia el driver, y se rechaza mientras el Windows de este equipo no tenga el parche de julio de 2026 (CVE-2026-50382). Solo desde la app. Consulta [La GPU, por máquina](/docs/es/architecture/#la-gpu-por-máquina). |
 | `Get-GpuVMHome` | Lo que muestra el Inicio de la app: la última máquina abierta, qué máquinas caben en memoria y lo que necesita atención. |
 | `Stop-GpuVMAll` | Apaga de forma ordenada todas las máquinas de GpuVM encendidas, a la vez. |
 | `Send-GpuVMClipboard` | Pone texto en el portapapeles de la VM (solo del PC a la VM). |
@@ -157,9 +161,14 @@ Además de los comandos anteriores, el servicio ejecuta estos, que usa sobre tod
 | `Export-GpuVM` / `Get-GpuVMImportInfo` / `Import-GpuVM` | Guarda una VM apagada en un solo archivo `.gpuvm`, sin su contraseña de Windows / lee qué contiene un archivo / crea una VM desde él, con su propia identidad de streaming. |
 | `Set-GpuVMDisposable` / `Remove-GpuVMDisposable` | Conserva una máquina desechable como una normal / borra las máquinas desechables apagadas. |
 | `Send-GpuVMFile` / `Get-GpuVMExplorerSelection` | Copia archivos y carpetas de este equipo, o de otra VM encendida, al `Desktop\Received` de una VM / lo seleccionado en el Explorador de archivos de una VM. |
+| `Stop-GpuVMTransfer` | `-TransferId`. Cancela el `Send-GpuVMFile` iniciado con ese `-TransferId`. |
 | `Set-GpuVMUse` / `Install-GpuVMAgent` / `Uninstall-GpuVMAgent` | Convierte una VM en máquina de agentes o la devuelve a una persona / instala o quita el agente de GpuVM dentro de ella. Los demás comandos `*-GpuVMAgent*` atienden a la sección [Agentes](/docs/es/agents/) y al servidor MCP. |
+| `Get-GpuVMLockStatus` | `-Name` (opcional). Si esta edición de Windows admite el [bloqueo con contraseña](/docs/es/lock/), la preferencia de inactividad y el estado del bloqueo de cada máquina (`plain`, `locked`, `unlocked` o `damaged`), con lo que queda fuera de su cifrado. |
+| `Lock-GpuVM` | `-Name` o `-All`. Apaga una máquina con bloqueo (limpiamente y, si no, a la fuerza) y bloquea su disco cifrado. |
+| `Get-GpuVMCapture` | `-Name`. Las capturas guardadas en el disco cifrado de una máquina desbloqueada. Exportar una (`Export-GpuVMCapture`) es solo para la app. |
+| `Start-GpuVMWipeFreeSpace` / `Get-GpuVMWipeFreeSpace` / `Stop-GpuVMWipeFreeSpace` | Sobrescribe el espacio libre de una unidad en tres pasadas / su avance / lo detiene. Las máquinas no encienden mientras corre. |
 
-`Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-GpuVMSharedDisk`, `Remove-GpuVMTemplate`, `Remove-GpuVMRestorePoint` y `Uninstall-GpuVMAgent` piden confirmación en UAC, desde la app y desde la consola ([Arquitectura](/docs/es/architecture/#entre-la-app-y-el-servicio)).
+`Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-GpuVMSharedDisk`, `Remove-GpuVMTemplate`, `Remove-GpuVMRestorePoint` y `Uninstall-GpuVMAgent` piden confirmación en UAC, desde la app y desde la consola ([Arquitectura](/docs/es/architecture/#entre-la-app-y-el-servicio)). Todo comando sobre una máquina bloqueada se rechaza con el código `locked`, y desbloquear, ponerle bloqueo a una máquina, cambiar su contraseña y quitarlo solo funcionan desde la app ([Bloqueo con contraseña](/docs/es/lock/#mientras-está-bloqueada)).
 
 ### Set-GpuVMStreamingClient
 

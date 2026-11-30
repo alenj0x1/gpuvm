@@ -61,6 +61,9 @@ fn emit(out: &mut dyn Write, event: &Value) {
     let _ = writeln!(out, "{event}").and_then(|_| out.flush());
 }
 
+/// Commands whose request or answer carries a Windows password: their lines are zeroed once used.
+pub const SECRET_COMMANDS: &[&str] = &["Get-GpuVMGuestPassword", "Set-GpuVMGuestCredential", "New-GpuVM", "Import-GpuVM"];
+
 fn result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) {
     let event = match outcome {
         Ok(data) => json!({ "id": id, "type": "result", "ok": true, "data": data }),
@@ -69,14 +72,27 @@ fn result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) 
     emit(out, &event);
 }
 
+// The answer written from a buffer that is zeroed after it, and the answer itself zeroed.
+fn secret_result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) {
+    let mut event = match outcome {
+        Ok(data) => json!({ "id": id, "type": "result", "ok": true, "data": data }),
+        Err(error) => json!({ "id": id, "type": "result", "ok": false, "error": error }),
+    };
+    let mut line = zeroize::Zeroizing::new(event.to_string());
+    line.push('\n');
+    let _ = out.write_all(line.as_bytes()).and_then(|_| out.flush());
+    crate::core::secure::wipe_value(&mut event);
+}
+
 pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Option<Native>) {
     let empty = Map::new();
     for line in input.lines() {
         let Ok(line) = line else { return };
+        let mut line = zeroize::Zeroizing::new(line);
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(request) = serde_json::from_str::<Value>(&line) else {
+        let Ok(mut request) = serde_json::from_str::<Value>(&line) else {
             result(out, &Value::Null, Err("Invalid request.".into()));
             continue;
         };
@@ -99,7 +115,13 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
         if let Some(e) = outcome.as_ref().err().filter(|e| !gone_on_read(cmd, e)) {
             crate::server::log(&format!("worker: {cmd}: {e}"));
         }
-        result(out, &id, outcome);
+        if SECRET_COMMANDS.contains(&cmd) {
+            secret_result(out, &id, outcome);
+            crate::core::secure::wipe_value(&mut request);
+            zeroize::Zeroize::zeroize(&mut *line);
+        } else {
+            result(out, &id, outcome);
+        }
     }
 }
 
@@ -127,6 +149,22 @@ pub fn main() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn password(_: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+        Ok(vec![json!({ "name": "w", "user": "gpuvm", "password": "kT7wQm3ZpX9v" })])
+    }
+
+    #[test]
+    fn a_password_s_answer_goes_out_whole_as_one_line() {
+        let mut out = Vec::new();
+        let input = "{\"id\":1,\"cmd\":\"Get-GpuVMGuestPassword\",\"args\":{\"Name\":\"w\"}}\n";
+        serve(input.as_bytes(), &mut out, |_| Some(password as Native));
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let v: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(v["data"][0]["password"], "kT7wQm3ZpX9v");
+        assert!(SECRET_COMMANDS.contains(&"Get-GpuVMGuestPassword") && SECRET_COMMANDS.contains(&"Set-GpuVMGuestCredential"));
+    }
 
     fn hello(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         only(args, &["Name"])?;
@@ -215,7 +253,7 @@ mod tests {
                 let start = src[..i].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |p| p + 1);
                 let end = i + 6 + src[i + 6..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(0);
                 let name = &src[start..end];
-                if start < i && src[..start].ends_with('"') && src[end..].starts_with('"') && crate::commands::find(name).is_none() && !crate::agent::is_command(name) {
+                if start < i && src[..start].ends_with('"') && src[end..].starts_with('"') && crate::commands::find(name).is_none() && !crate::agent::is_command(name) && !crate::lock::is_command(name) {
                     missing.push(name.to_string());
                 }
             }

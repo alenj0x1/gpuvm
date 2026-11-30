@@ -5,6 +5,13 @@ export { agentHistory, agentRecordings } from "./mockAgents";
 
 const params = new URLSearchParams(location.search);
 const scenario = params.get("vms") === "0" ? "empty" : params.get("mock") ?? "default";
+// ?gpu=blocked: this PC's Windows lacks the GPU-PV security fix; ?gpu=unknown: a build whose fix GpuVM doesn't know.
+const gpuBlockedKind = params.get("gpu") === "blocked" ? "outdated" as const : params.get("gpu") === "unknown" ? "unknown" as const : null;
+const gpuBlocked = gpuBlockedKind === "unknown"
+  ? "GpuVM doesn't know which update of Windows build 22631 closes a way out of a machine through the shared GPU (CVE-2026-50382), so no machine gets the GPU. Use a supported Windows 10 or 11 version, up to date."
+  : gpuBlockedKind
+  ? "Windows on this PC (19045.7500) lacks the July 2026 security update that closes a way out of a machine through the shared GPU (CVE-2026-50382). Update Windows to 19045.7548 or later to give a machine the GPU."
+  : null;
 
 const vms: VmOverview[] = [
   {
@@ -19,7 +26,7 @@ const vms: VmOverview[] = [
     id: "a1b2c3d4", name: "win11-pruebas", state: "Off", managed: true, profile: "balanced",
     edition: "Windows 11 Pro", generation: 2, processorCount: 8, cpuPercent: 0, memoryStartupGB: 8,
     memoryAssignedGB: 0, memoryDemandGB: 0, uptimeSeconds: 0, hasGpu: true, gpuName: "NVIDIA GeForce RTX 4060",
-    gpuPercent: 0, driverInSync: false, fits: false, fitGB: 6, missingGB: 1.9, streaming: true, paired: false, guestCredential: true, restorePoints: 2, address: null,
+    gpuPercent: 0, driverInSync: false, fits: false, fitGB: 6, missingGB: 1.9, streaming: true, paired: false, guestCredential: true, guestPasswordShared: true, restorePoints: 2, address: null,
     client: { app: "Desktop", resolution: "2560x1440", fps: 120, bitrateKbps: 40000, codec: "HEVC" },
     options: { cpu: 8, memoryGB: 8, diskGB: 200, diskType: "Fixed", diskFreeGB: 232, networkIsolation: true, cleanup: "none", diskBudget: { drive: "C:", freeGB: 232, promisedGB: 86, marginGB: 20, availableGB: 126, sizeGB: 200, usedGB: 61, maxGB: 326, others: [{ vm: "estudio", promisedGB: 86 }] } },
   },
@@ -33,16 +40,118 @@ const vms: VmOverview[] = [
   {
     id: "d15b0sa1", name: "juegos-desechable", state: "Running", managed: true, profile: "balanced", edition: "Windows 10 Pro", generation: 2,
     processorCount: 8, cpuPercent: 12, memoryStartupGB: 6, memoryAssignedGB: 6, memoryDemandGB: 3.2, uptimeSeconds: 640,
-    hasGpu: true, gpuName: "NVIDIA GeForce RTX 4060", gpuPercent: 18, driverInSync: true, fits: true, fitGB: 6, missingGB: 0, streaming: true, paired: true,
+    hasGpu: false, gpuName: "NVIDIA GeForce RTX 4060", gpuPercent: 0, driverInSync: true, fits: true, fitGB: 6, missingGB: 0, streaming: true, paired: true,
     guestCredential: true, disposable: true, address: "172.29.111.214", client: { app: "Desktop", resolution: "1920x1080", fps: 60, bitrateKbps: 0, codec: "auto" },
-    options: { cpu: 8, memoryGB: 6, diskGB: 128, diskType: "Differencing", diskFreeGB: 232, networkIsolation: true, cleanup: "none", diskBudget: null },
+    options: { cpu: 8, memoryGB: 6, diskGB: 128, diskType: "Differencing", diskFreeGB: 232, networkIsolation: true, cleanup: "none", diskBudget: null, gpuShared: false },
   },
 ];
 
 for (const name of agentMachines) {
-  vms.push({ ...vms[3], id: `agent-${name}`, name, edition: "Windows 11 Pro", disposable: name === "win-agent", forAgents: true, use: "agent", agentUser: "agent", uptimeSeconds: 380,
+  vms.push({ ...vms[3], options: { ...vms[3].options! }, id: `agent-${name}`, name, edition: "Windows 11 Pro", disposable: name === "win-agent", forAgents: true, use: "agent", agentUser: "agent", uptimeSeconds: 380,
     agent: { installed: true, connected: true, version: "0.1.0", user: "agent" },
     client: { app: "Desktop", resolution: "1280x800", fps: 60, bitrateKbps: 0, codec: "auto", vsync: true, framePacing: false, mouse: "absolute" } });
+}
+
+for (const vm of vms) {
+  if (!vm.options) continue;
+  vm.options.gpuShared ??= true;
+  vm.options.gpuBlocked = gpuBlocked;
+  vm.options.gpuBlockedKind = gpuBlockedKind;
+  if (gpuBlocked) { vm.hasGpu = false; vm.gpuPercent = 0; }
+}
+
+function setGpu(name: string, shared: boolean) {
+  if (shared && gpuBlocked) throw new Error(gpuBlocked);
+  const vm = vms.find((v) => v.name === name)!;
+  vm.options!.gpuShared = shared;
+  vm.hasGpu = shared;
+  if (!shared) { vm.gpuPercent = 0; vm.driverInSync = null; }
+}
+
+// The dev preview (?mock=…) adds a locked machine; ?mock=home is a Windows edition without BitLocker.
+const lockDemo = params.has("mock");
+const MOCK_KEY = "418209-553317-020691-774180-306615-129948-650382-917704";
+const guestPasswords: Record<string, string> = {};
+const lockPasswords: Record<string, string> = lockDemo ? { finanzas: "gpuvm-demo" } : {};
+const lockOpen = new Set<string>();
+let lockIdle = Number(params.get("idle") ?? 30);
+let lockMisses = 0;
+let lockWaitUntil = 0;
+let wipe: { running: boolean; phase: number; percent: number; stopped?: boolean; timer?: ReturnType<typeof setInterval> } | null = null;
+const lockedNow = (name: string) => !!lockPasswords[name] && !lockOpen.has(name);
+const lockedEntry = (name: string) => ({ name, state: "Locked", locked: true, icon: "variant-0" }) as unknown as VmOverview;
+if (lockDemo) vms.push({ ...vms[2], id: "f1n4nz45", name: "finanzas", state: "Off", disposable: false });
+
+export async function lockCall(cmd: string, args: Record<string, unknown>) {
+  await wait(cmd === "Unlock-GpuVM" ? 900 : 250);
+  const name = String(args.Name ?? "");
+  const ok = (data: unknown[] = []) => ({ ok: true, data });
+  const fail = (code: string, error: string, waitMs?: number) => ({ ok: false, data: [], code, error, ...(waitMs ? { waitMs } : {}) });
+  const wipeStatus = () => (wipe ? { running: wipe.running, drive: "C:", phase: wipe.phase, phases: 3, percent: Math.round(wipe.percent * 10) / 10, stopped: !!wipe.stopped } : { running: false });
+  const check = () => {
+    if (Date.now() < lockWaitUntil) return fail("throttled", "Too many wrong tries: wait before trying again.", lockWaitUntil - Date.now());
+    const good = args.RecoveryKey !== undefined ? String(args.RecoveryKey).replace(/\D/g, "") === MOCK_KEY.replace(/\D/g, "") : args.Password === lockPasswords[name];
+    if (good) { lockMisses = 0; return null; }
+    if (++lockMisses >= 3) { lockMisses = 0; lockWaitUntil = Date.now() + 30000; return fail("throttled", "Too many wrong tries: wait before trying again.", 30000); }
+    return args.RecoveryKey !== undefined ? fail("wrong_recovery_key", "That recovery key isn't this machine's.") : fail("wrong_password", "Wrong password.");
+  };
+  switch (cmd) {
+    case "Get-GpuVMLockStatus": {
+      const all = Object.keys(lockPasswords);
+      const one = (n: string) => ({ name: n, state: lockedNow(n) ? "locked" : "unlocked", icon: "variant-0", waitMs: Date.now() < lockWaitUntil ? lockWaitUntil - Date.now() : null,
+        outside: { sharedDisks: shared.filter((d) => d.vm === n).map((d) => d.name), downloads: true } });
+      const machines = args.Name ? [lockPasswords[name] ? one(name) : { name, state: "plain" }] : all.map(one);
+      return ok([{ edition: scenario === "home" ? { supported: false, product: "Windows 11 Home", reason: "This edition of Windows has no BitLocker, which the lock uses: it needs Windows Pro, Enterprise or Education." }
+        : { supported: true, product: "Windows 11 Pro", reason: null }, settings: { idleMinutes: lockIdle, minPasswordChars: 8 }, machines, wipe: wipeStatus() }]);
+    }
+    case "Get-GpuVMCapture": {
+      const at = Date.now();
+      return ok(lockedNow(name) ? [] : [
+        { name, file: `${name} 2026-11-29 21.04.13.png`, bytes: 1240000, at: at - 60000 },
+        { name, file: `${name} 2026-11-29 20.51.02.mp4`, bytes: 48200000, at: at - 13 * 60000 },
+        { name, file: `${name} 2026-11-29 20.40.55.png`, bytes: 1100000, at: at - 24 * 60000 },
+      ]);
+    }
+    case "Export-GpuVMCapture":
+      return String(args.File).includes("20.40") ? fail("exists", "There's already a file named that there.") : ok([{ name, bytes: 1 }]);
+    case "Set-GpuVMLockSettings":
+      lockIdle = Number(args.IdleMinutes);
+      return ok([{ idleMinutes: lockIdle, minPasswordChars: 8 }]);
+    case "Unlock-GpuVM": {
+      const bad = check();
+      if (bad) return bad;
+      lockOpen.add(name);
+      return ok([{ name, state: "unlocked", start: false }]);
+    }
+    case "Lock-GpuVM": {
+      lockOpen.delete(name);
+      const vm = vms.find((v) => v.name === name);
+      if (vm) vm.state = "Off";
+      return ok([{ name, state: "locked" }]);
+    }
+    case "Set-GpuVMLockPassword": {
+      const bad = check();
+      if (bad) return bad;
+      lockPasswords[name] = String(args.NewPassword);
+      return ok([{ name, changed: true }]);
+    }
+    case "Start-GpuVMWipeFreeSpace":
+      if (vms.some((v) => v.state === "Running" && !lockedNow(v.name)) && scenario === "wipebusy") return fail("running", "Shut down every machine first: the wipe fills the drive for a while.");
+      wipe = { running: true, phase: 1, percent: 0 };
+      wipe.timer = setInterval(() => {
+        if (!wipe) return;
+        wipe.percent = Math.min(100, wipe.percent + 1.7);
+        wipe.phase = Math.min(3, 1 + Math.floor(wipe.percent / 33.34));
+        if (wipe.percent >= 100) { wipe.running = false; clearInterval(wipe.timer); }
+      }, 300);
+      return ok([wipeStatus()]);
+    case "Get-GpuVMWipeFreeSpace":
+      return ok([wipeStatus()]);
+    case "Stop-GpuVMWipeFreeSpace":
+      if (wipe) { clearInterval(wipe.timer); wipe.running = false; wipe.stopped = true; }
+      return ok([wipeStatus()]);
+  }
+  return fail("bad_request", `Unknown command ${cmd}`);
 }
 
 const restorePoints: Record<string, RestorePointList> = {
@@ -112,7 +221,7 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
       return [{ enabled: true, restartNeeded: true }];
     case "Get-GpuVMOverview":
       if (scenario === "empty") return [];
-      return vms.map((vm) => vm.state !== "Running" ? vm : {
+      return vms.map((vm) => lockedNow(vm.name) ? lockedEntry(vm.name) : vm.state !== "Running" ? vm : {
         ...vm,
         cpuPercent: Math.round(20 + Math.random() * 40),
         gpuPercent: Math.round(40 + Math.random() * 45),
@@ -120,7 +229,7 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
         uptimeSeconds: vm.uptimeSeconds + Math.round(performance.now() / 1000),
       });
     case "Get-GpuVMHostInfo":
-      return [{ logicalProcessors: 12, memoryGB: 15, gpuName: "NVIDIA GeForce RTX 4060", disk: { drive: "C:", freeGB: 232, promisedGB: 86, marginGB: 20, availableGB: 126, sizeGB: null, usedGB: null, maxGB: 126, others: [{ vm: "estudio", promisedGB: 86 }] } }];
+      return [{ logicalProcessors: 12, memoryGB: 15, gpuName: "NVIDIA GeForce RTX 4060", gpuBlocked, gpuBlockedKind, disk: { drive: "C:", freeGB: 232, promisedGB: 86, marginGB: 20, availableGB: 126, sizeGB: null, usedGB: null, maxGB: 126, others: [{ vm: "estudio", promisedGB: 86 }] } }];
     case "Get-GpuVMIsoList":
       return scenario === "empty" ? [] : isos;
     case "Add-GpuVMIso": {
@@ -160,7 +269,7 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
       return [{
         lastOpened: { name: lastOpened, at: new Date(Date.now() - 2 * 3600e3).toISOString() },
         host: { memoryTotalGB: 15.8, memoryFreeGB: 6.4, diskFreeGB: 212, topProcesses: [{ name: "Translay", gb: 2.7 }, { name: "brave", gb: 1.1 }, { name: "Code", gb: 0.8 }] },
-        machines: vms.map((v) => ({ name: v.name, state: v.state, memoryGB: v.options?.memoryGB ?? 2, needGB: (v.options?.memoryGB ?? 2) + 0.3, fits: v.state !== "Off" || (v.options?.memoryGB ?? 2) + 0.3 <= 6.4, fitGB: 6 })),
+        machines: vms.map((v) => lockedNow(v.name) ? { name: v.name, state: "Locked", locked: true, icon: null } : ({ name: v.name, state: v.state, memoryGB: v.options?.memoryGB ?? 2, needGB: (v.options?.memoryGB ?? 2) + 0.3, fits: v.state !== "Off" || (v.options?.memoryGB ?? 2) + 0.3 <= 6.4, fitGB: 6 })),
         attention,
       }];
     case "Get-GpuVMTemplate":
@@ -181,7 +290,9 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
     case "Get-GpuVMCleanup":
       return CLEANUP_LEVELS;
     case "Get-GpuVMDisk":
-      return scenario === "empty" ? [] : disks;
+      return scenario === "empty" ? [] : [...disks, ...Object.keys(lockPasswords).map((name): DiskInfo => ({
+        name, path: `C:\\GpuVM\\.vaults\\${name}.vhdx`, sizeGB: lockedNow(name) ? 0 : 128, fileGB: 36.8, type: "Vault", vm: name, locked: lockedNow(name),
+        restorable: false, profile: null, edition: lockedNow(name) ? null : "Windows 11 Pro", createdAt: "2026-11-20T10:00:00", hostFreeGB: 232 }))];
     case "Get-GpuVMBase":
       return scenario === "empty" ? [] : bases;
     case "Remove-GpuVMBase":
@@ -216,6 +327,9 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
     case "Set-GpuVMNetworkIsolation":
       vms.find((v) => v.name === args.Name)!.options!.networkIsolation = args.Enabled as boolean;
       return [];
+    case "Set-GpuVMGpu":
+      setGpu(String(args.Name), args.Shared === true);
+      return [{ name: args.Name, gpuShared: args.Shared === true }];
       return [];
     case "Send-GpuVMClipboard":
       await wait(600);
@@ -238,6 +352,14 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
     case "Set-GpuVMGuestCredential":
       vms.find((v) => v.name === args.Name)!.guestCredential = true;
       return [];
+    case "Get-GpuVMGuestPassword":
+      return [{ name: args.Name, user: "gpuvm", password: guestPasswords[String(args.Name)] ?? "kT7wQm3ZpX9vRbN4sHc2YdLf8GjA6uEe" }];
+    case "Remove-GpuVM": {
+      const at = vms.findIndex((v) => v.name === args.Name);
+      if (at >= 0) vms.splice(at, 1);
+      delete lockPasswords[String(args.Name)];
+      return [];
+    }
     case "Set-GpuVMAgentUser": {
       const vm = vms.find((v) => v.name === args.Name)!;
       vm.agent = { ...(vm.agent ?? { installed: false, connected: false, version: null }), user: args.User === "own" ? "own" : "agent" };
@@ -310,18 +432,43 @@ const CLEANUP_LEVELS = [
 ];
 
 export async function job(jobId: string, cmd: string, args: Record<string, unknown>) {
-  const emit = (e: Omit<JobEvent, "jobId">) => listeners.forEach((l) => l({ jobId, ...e }));
+  const emit = (e: Omit<JobEvent, "jobId"> & { code?: string }) => listeners.forEach((l) => l({ jobId, ...e }));
+  if (cmd === "Enable-GpuVMLock" || cmd === "Disable-GpuVMLock") {
+    const name = String(args.Name);
+    const vm = vms.find((v) => v.name === name);
+    if (cmd === "Disable-GpuVMLock") {
+      const good = args.RecoveryKey !== undefined ? String(args.RecoveryKey).replace(/\D/g, "") === MOCK_KEY.replace(/\D/g, "") : args.Password === lockPasswords[name];
+      if (!good) { await wait(600); emit({ type: "result", ok: false, code: args.RecoveryKey !== undefined ? "wrong_recovery_key" : "wrong_password", error: "Wrong password." }); return; }
+    }
+    const steps = cmd === "Enable-GpuVMLock"
+      ? [...(vm?.state === "Running" ? ["Shutting the machine down"] : []), "Moving the machine into its vault", "Locking it"]
+      : ["Moving the machine out of its vault"];
+    for (const message of steps) { emit({ type: "progress", message }); await wait(1100); }
+    if (cmd === "Enable-GpuVMLock") {
+      if (vm) vm.state = "Off";
+      lockPasswords[name] = String(args.Password);
+      lockOpen.delete(name);
+      emit({ type: "result", ok: true, data: [{ name, state: "locked", recoveryKey: MOCK_KEY, wipe: { offered: true, drive: "C:" } }] });
+    } else {
+      delete lockPasswords[name];
+      lockOpen.delete(name);
+      emit({ type: "result", ok: true, data: [{ name, state: "plain" }] });
+    }
+    return;
+  }
   const steps = cmd === "New-GpuVMTemplate" ? ["Shutting down", "Copying the disk of win10 (it may take a few minutes)", "Starting", `Template '${args.Name}' is ready (61.4 GB)`]
     : cmd === "Import-GpuVMSharedDisk" ? ["Measuring the folder", "Copying to SteamLibrary\\steamapps", "Copying 18 %", "Copying 47 %", "Copying 83 %", "Copied: 92.4 GB in SteamLibrary\\steamapps"]
     : cmd === "Connect-GpuVMSharedDisk" ? [`Connecting the disk '${args.Name}' to '${args.VMName}'`, `Disk '${args.Name}' at G: inside the VM`, "Steam library at G:\\SteamLibrary"]
     : cmd === "Disconnect-GpuVMSharedDisk" ? [`Closing the disk inside '${args.VMName ?? "win10"}'`, `Removing the disk '${args.Name}' from '${args.VMName ?? "win10"}'`]
     : cmd === "Set-GpuVMCleanup" ? ["Waiting for Windows", "Cleaning up Windows", "Cleanup applied"]
+    : cmd === "Set-GpuVMGpu" ? ["Shutting down", ...(args.Shared ? ["Copying the GPU driver to the machine"] : []), ...(args.Override ? ["Applying"] : []), "Starting"]
     : cmd === "Sync-GpuVMDriver" ? ["Reading the files of driver 32.0.15.8180 for NVIDIA GeForce RTX 4060", "Driver copied: 4 DriverStore folders and 31 files"]
     : cmd === "Install-GpuVMApp" ? ["Waiting for Windows", ...((args.App as string[]) ?? []).flatMap((id) => [
       ...(args.Reinstall ? [`Uninstalling ${APP_NAMES[id] ?? id}`, `${APP_NAMES[id] ?? id} uninstalled`] : []),
       `Installing ${APP_NAMES[id] ?? id}`, `${APP_NAMES[id] ?? id} installed`])]
     : cmd === "Uninstall-GpuVMApp" ? ["Waiting for Windows", ...((args.App as string[]) ?? []).flatMap((id) => [`Uninstalling ${APP_NAMES[id] ?? id}`, `${APP_NAMES[id] ?? id} uninstalled`])]
     : cmd === "Invoke-GpuVMPower" ? ["Installing updates"]
+    : cmd === "Reset-GpuVMGuestPassword" ? ["Waiting for Windows", "Changing the Windows password"]
     : cmd === "Rename-GpuVM" ? [`Renaming the machine to '${args.NewName}'`, `The VM is now called '${args.NewName}'.`]
     : cmd === "Connect-GpuVM" && args.MemoryGB ? [`Memory: ${args.MemoryGB} GB`, "Starting", "Waiting for Windows", "Waiting for Sunshine", "Opening at 1920x1080 and 60 FPS"]
     : cmd === "New-GpuVM" && args.Template ? [`Creating the disk on top of the template '${args.Template}'`, "Giving the copy its own streaming identity", "Starting", "Waiting for Windows"]
@@ -332,10 +479,29 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
     emit({ type: "progress", message });
     await wait(900);
   }
+  if (cmd === "Reset-GpuVMGuestPassword") {
+    const vm = vms.find((v) => v.name === args.Name);
+    if (vm) vm.guestPasswordShared = false;
+    guestPasswords[String(args.Name)] = Array.from({ length: 32 }, () => "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 57)]).join("");
+    emit({ type: "result", ok: true, data: [{ name: args.Name, user: "gpuvm", autoLogon: true }] });
+    return;
+  }
   if (cmd === "Set-GpuVMUse" || cmd === "Set-GpuVMAgentUser") {
     const vm = vms.find((v) => v.name === args.Name);
     if (vm && cmd === "Set-GpuVMUse") { vm.use = args.Use === "agent" ? "agent" : null; vm.forAgents = args.Use === "agent"; }
     if (vm && cmd === "Set-GpuVMAgentUser") vm.agentUser = args.User === "own" ? "own" : "agent";
+    emit({ type: "result", ok: true, data: [] });
+    return;
+  }
+  if (cmd === "Set-GpuVMGpu") {
+    try {
+      setGpu(String(args.Name), args.Shared === true);
+      const over = (args.Override as { vm?: { cpu?: { count?: number }; memoryGB?: number } } | undefined)?.vm;
+      const vm = vms.find((v) => v.name === args.Name)!;
+      if (over?.cpu?.count) { vm.options!.cpu = over.cpu.count; vm.processorCount = over.cpu.count; }
+      if (over?.memoryGB) { vm.options!.memoryGB = over.memoryGB; vm.memoryStartupGB = over.memoryGB; }
+    }
+    catch (err) { emit({ type: "result", ok: false, error: (err as Error).message }); return; }
     emit({ type: "result", ok: true, data: [] });
     return;
   }
@@ -344,7 +510,9 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
     catch (err) { emit({ type: "result", ok: false, error: (err as Error).message }); return; }
   } else if (cmd === "New-GpuVM") {
     const agent = args.Use === "agent";
+    const gpu = args.Gpu !== false && !gpuBlocked;
     vms.push({ ...vms[1], id: String(Date.now()), name: String(args.Name), state: "Running", paired: false, disposable: !!args.Disposable,
+      hasGpu: gpu, options: { ...vms[1].options!, gpuShared: gpu },
       ...(agent ? { forAgents: true, agent: { installed: true, connected: false, version: "0.1.0", user: args.AgentUser === "own" ? "own" : "agent" } } : {}) });
   } else {
     const vm = vms.find((v) => v.name === args.Name);

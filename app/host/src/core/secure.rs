@@ -39,9 +39,37 @@ pub fn unprotect(hex: &str) -> Result<String, String> {
 }
 
 // New-RandomPassword: 24 characters from an alphabet without look-alikes.
+/// Every text in a value zeroed in place, once what carried a password was used.
+pub fn wipe_value(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    use zeroize::Zeroize;
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(a) => a.iter_mut().for_each(wipe_value),
+        Value::Object(o) => o.values_mut().for_each(wipe_value),
+        _ => {}
+    }
+}
+
 pub fn random_password() -> String {
     const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     password_from(ALPHABET, 24, || crate::wire::random::<32>())
+}
+
+// A machine's Windows password: 32 characters (about 186 bits), with lower and upper case letters and digits, so it
+// passes Windows' complexity rule when a machine has it on.
+pub fn windows_password() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    loop {
+        let p = password_from(ALPHABET, 32, crate::wire::random::<32>);
+        if complex(&p) {
+            return p;
+        }
+    }
+}
+
+fn complex(p: &str) -> bool {
+    p.bytes().any(|b| b.is_ascii_lowercase()) && p.bytes().any(|b| b.is_ascii_uppercase()) && p.bytes().any(|b| b.is_ascii_digit())
 }
 
 // Every character equally likely: bytes at or above the largest multiple of the alphabet's size are dropped.
@@ -71,6 +99,28 @@ mod tests {
         let p = random_password();
         assert_eq!(p.len(), 24);
         assert!(!p.contains(['l', 'I', 'O', '0', '1']));
+    }
+
+    #[test]
+    fn a_used_value_keeps_no_text() {
+        let mut v = serde_json::json!({ "user": "gpuvm", "password": { "old": "OldOne" }, "list": ["x"], "n": 2 });
+        wipe_value(&mut v);
+        assert_eq!(v, serde_json::json!({ "user": "", "password": { "old": "" }, "list": [""], "n": 2 }));
+    }
+
+    #[test]
+    fn a_windows_password_is_long_mixed_and_never_repeats() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            let p = windows_password();
+            assert_eq!(p.len(), 32);
+            assert!(complex(&p), "{p}");
+            assert!(p.bytes().all(|b| b.is_ascii_alphanumeric()) && !p.contains(['l', 'I', 'O', '0', '1']));
+            assert!(seen.insert(p));
+        }
+        // 32 characters from 57: log2(57) * 32 bits.
+        assert!((57f64).log2() * 32.0 > 180.0);
+        assert!(!complex("abcdefgh") && !complex("ABCD1234") && complex("aB3"));
     }
 
     // Every byte value fed once: with plain modulo the first 256 % 57 = 28 letters came up 5 times and the rest 4.

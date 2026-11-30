@@ -1,7 +1,6 @@
 // Work on one machine's Windows and its record: cleaning Windows up, copying this PC's GPU driver into it, making a
 // machine again around a kept disk and rebuilding a lost gpuvm.json.
 
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,12 +12,11 @@ use super::power::{self, power_state};
 use super::transfer::{install_agent, machine_from_disk, now, TOOL_VERSION};
 use super::{lifecycle, machines, settings};
 use crate::core::{guest, json as js, paths, profile, secure, state, sys, time};
-use crate::hcs::{disk, machine};
+use crate::hcs::{disk, machine, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
 const CLEANUP_APPLY: &str = include_str!("../../../../guest/run/cleanup-apply.ps1");
 const LEVELS: [&str; 4] = ["none", "privacy", "apps", "minimal"];
-const REPARSE_POINT: u32 = 0x400;
 
 fn flag(args: &Args, key: &str) -> bool {
     args.get(key).is_some_and(js::truthy)
@@ -28,81 +26,40 @@ fn listed(name: &str, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     lifecycle::list(&Map::from_iter([("Name".to_string(), json!(name))]), ctx)
 }
 
-// Assert-NoReparsePoint: nothing on a machine's disk is followed out of it through a link.
-pub(super) fn no_link(root: &Path, path: &Path) -> Result<(), String> {
-    let rest = path.strip_prefix(root).map_err(|_| format!("The path {} is outside the VM's disk; nothing is written there.", path.display()))?;
-    let mut current = root.to_path_buf();
-    for part in rest.components() {
-        current.push(part);
-        match std::fs::symlink_metadata(&current) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(format!("{}: {e}", current.display())),
-            Ok(md) if md.file_attributes() & REPARSE_POINT != 0 => {
-                return Err(format!("The VM's disk has a link at {}; nothing is written through it so nothing lands outside the VM.", current.display()));
-            }
-            Ok(_) => {}
-        }
-    }
-    Ok(())
-}
-
 // Invoke-WithMountedWindows: the disk attached without a drive letter, its Windows volume handed to `work`.
 fn with_windows<T>(vhd: &Path, read_only: bool, work: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
     let attached = disk::attach(vhd, read_only)?;
     let vol = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", vhd.display()))?;
     let root = PathBuf::from(&vol);
-    if !root.join(r"Windows\System32").is_dir() {
+    if !safe::is_dir(&root, Path::new(r"Windows\System32")) {
         return Err(format!("The partition in {} doesn't contain Windows.", vhd.display()));
     }
     work(&root)
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let target = to.join(entry.file_name());
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-    }
-    Ok(())
-}
+const HOST_STORE: &str = r"Windows\System32\HostDriverStore\FileRepository";
+const HOST_STORE_STAGING: &str = r"Windows\System32\HostDriverStore\FileRepository.gpuvm-new";
 
 // Copy-GpuDriverToWindows: DriverStore folders go to HostDriverStore (where GPU-P looks for them), staged first so a
-// copy that fails halfway leaves the driver the machine had.
+// copy that fails halfway leaves the driver the machine had. The guest's volume is written by handle only (any local
+// user can reach it while it is attached, and the guest set its ACLs): a link on the way stops the copy, and links
+// inside the old store are deleted as links.
 pub(super) fn copy_driver(set: &FileSet, win: &Path) -> Result<(usize, usize), String> {
-    let host_store = win.join(r"Windows\System32\HostDriverStore\FileRepository");
-    let staging = win.join(r"Windows\System32\HostDriverStore\FileRepository.gpuvm-new");
-    let loose: Vec<(PathBuf, PathBuf)> = set.files.iter().filter(|f| Path::new(f).is_file() && f.len() > 3).map(|f| (PathBuf::from(f), win.join(&f[3..]))).collect();
-    for p in [&host_store, &staging].into_iter().chain(loose.iter().map(|(_, t)| t)) {
-        no_link(win, p)?;
-    }
-    if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
-    }
-    no_link(win, &staging)?;
-    std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
+    let (store, staging) = (Path::new(HOST_STORE), Path::new(HOST_STORE_STAGING));
+    let loose: Vec<(PathBuf, PathBuf)> = set.files.iter().filter(|f| Path::new(f).is_file() && f.len() > 3).map(|f| (PathBuf::from(f), PathBuf::from(&f[3..]))).collect();
+    safe::remove_tree(win, staging)?;
+    safe::make_folder(win, staging, None)?;
     for folder in &set.folders {
         let src = Path::new(folder);
-        if src.exists() {
-            copy_tree(src, &staging.join(src.file_name().unwrap_or_default()))?;
+        if src.is_dir() {
+            safe::copy_tree(src, win, &staging.join(src.file_name().unwrap_or_default()), &mut |_| {})?;
         }
     }
-    no_link(win, &host_store)?;
-    if host_store.exists() {
-        std::fs::remove_dir_all(&host_store).map_err(|e| format!("{}: {e}", host_store.display()))?;
-    }
-    std::fs::rename(&staging, &host_store).map_err(|e| format!("{}: {e}", host_store.display()))?;
+    safe::remove_tree(win, store)?;
+    safe::rename(win, staging, store)?;
     let mut copied = 0;
     for (src, target) in &loose {
-        no_link(win, target)?;
-        if let Some(dir) = target.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::copy(src, target).map_err(|e| format!("{}: {e}", target.display()))?;
+        safe::copy_file(src, win, target)?;
         copied += 1;
     }
     Ok((set.folders.len(), copied))
@@ -209,7 +166,7 @@ pub fn restore(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if found == older {
         std::fs::rename(&older, &disk_path).map_err(|e| format!("{}: {e}", older.display()))?;
     }
-    machine_from_disk(&root, name, &config, machine::DiskSource::InPlace)?;
+    machine_from_disk(&root, name, &config, machine::DiskSource::InPlace, crate::core::gpu_share::shared(&saved))?;
     let made = (|| {
         saved["agentChannel"] = install_agent(&root, name, ctx)?;
         saved["backend"] = json!("hcs");
@@ -232,13 +189,13 @@ pub fn restore(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
 // The guest's own Sunshine login, while its first start hasn't erased it yet.
 fn guest_streaming(win: &Path) -> Result<Option<Value>, String> {
-    let path = win.join(r"GpuVM\streaming\streaming-config.json");
-    // The guest's own disk could hold a link pointing at this PC's files.
-    no_link(win, &path)?;
-    if !path.is_file() {
-        return Ok(None);
+    // Read by handle with a size limit: the guest's own disk could hold a link to this PC's files, or a huge file.
+    let read = safe::read_json(win, Path::new(r"GpuVM\streaming\streaming-config.json"), 1 << 20);
+    match read {
+        Ok(v) => Ok(v.filter(Value::is_object)),
+        Err(e) if e.contains("link") => Err(e),
+        Err(_) => Ok(None),
     }
-    Ok(js::read(&path).ok().filter(Value::is_object))
 }
 
 pub fn repair(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -311,13 +268,18 @@ mod tests {
         let outside = dir.join("outside");
         std::fs::create_dir_all(win.join(r"Windows\System32")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        assert!(no_link(&win, &win.join(r"Windows\System32\HostDriverStore\FileRepository")).is_ok());
-        assert!(no_link(&win, &dir.join("elsewhere")).unwrap_err().contains("outside the VM's disk"));
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(win.join(r"Windows\System32\HostDriverStore")).arg(&outside).output().unwrap();
-        assert!(made.status.success());
+        let junction = |link: &Path| assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(&outside).output().unwrap().status.success());
+        std::fs::write(outside.join("host.dll"), b"host").unwrap();
+        // A link inside the old store is deleted as a link when the store is replaced.
+        std::fs::create_dir_all(win.join(r"Windows\System32\HostDriverStore\FileRepository")).unwrap();
+        junction(&win.join(r"Windows\System32\HostDriverStore\FileRepository\planted"));
         let set = FileSet { folders: vec![], files: vec![] };
-        assert!(copy_driver(&set, &win).unwrap_err().contains("has a link at"));
-        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing written behind the link");
+        copy_driver(&set, &win).unwrap();
+        assert!(outside.join("host.dll").exists() && !win.join(r"Windows\System32\HostDriverStore\FileRepository\planted").exists());
+        std::fs::remove_dir_all(win.join(r"Windows\System32\HostDriverStore")).unwrap();
+        junction(&win.join(r"Windows\System32\HostDriverStore"));
+        assert!(copy_driver(&set, &win).unwrap_err().contains("is a link"));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing written behind the link");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -365,6 +365,14 @@ pub fn view(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     })])
 }
 
+/// A point as the caller sees it: the machine state it keeps (sealed secrets included) stays in the machine's file.
+fn shown(mut point: Value) -> Value {
+    if let Some(map) = point.as_object_mut() {
+        map.shift_remove("state");
+    }
+    point
+}
+
 pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "Label", "ShutdownIfRunning", "Confirm", "WhatIf"])?;
     let label = args.get("Label").and_then(Value::as_str);
@@ -382,7 +390,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if restart {
         start_again(&root, &m, ctx);
     }
-    Ok(vec![point?])
+    Ok(vec![shown(point?)])
 }
 
 pub fn restore(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -405,7 +413,7 @@ pub fn restore(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if restart {
         start_again(&root, &m, ctx);
     }
-    Ok(vec![result?])
+    Ok(vec![shown(result?)])
 }
 
 pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -454,5 +462,8 @@ mod rules {
     fn a_disposable_machine_gets_no_restore_points() {
         assert!(not_disposable(&json!({ "disposable": { "createdAt": "x" } }), "have restore points").is_err());
         assert!(not_disposable(&json!({ "name": "a" }), "have restore points").is_ok());
+        let p = shown(json!({ "id": "p1", "label": null, "createdAt": "x", "state": { "sunshine": "sealed" } }));
+        assert!(p.get("state").is_none(), "a point's kept state never leaves the machine's file");
+        assert_eq!(p["id"], json!("p1"));
     }
 }

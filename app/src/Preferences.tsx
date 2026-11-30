@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { PlacementEditor } from "./PlacementEditor";
 import { MachineCube, type CubeMachine } from "./MachineCube";
 import { IconAppWindow, IconCamera, IconFolder, IconFolderOpen, IconHistory, IconHistoryOff, IconBrandWindows, IconDeviceDesktop, IconExternalLink, IconPalette, IconServer, IconHandStop, IconLayoutBottombarCollapse, IconMoon, IconPlayerPlay, IconPlayerStop, IconPlugConnected, IconPlugConnectedX, IconPower, IconShieldLock, IconShieldOff, IconSun, IconRobot, IconMouse, IconHandFinger, IconLayoutBottombar, IconLayoutSidebarRight, IconFileText } from "@tabler/icons-react";
-import { agents, diagnostics, inTauri, service, type ServiceStatus } from "./api";
+import { agents, diagnostics, inTauri, lock, service, type ServiceStatus } from "./api";
+import type { LockStatus } from "./types";
 import { refreshAgents, useAgents } from "./agentStore";
 import { ACCENTS, savePrefs, usePrefs, type ClosePref, type ServicePref, type TakeControlPref, type ThemePref, type ViewerHomePref, type VmsOnQuitPref } from "./prefs";
 import { Segmented, Slider, humanError } from "./ui";
-import { t, type LangPref } from "./i18n";
+import { t, translateModule, type LangPref } from "./i18n";
 import { MonitorPicker, useMonitors } from "./pickers";
 
 // Functions, so texts follow the current language.
@@ -215,7 +216,63 @@ function AgentPrefs() {
   );
 }
 
-type PrefSection = "look" | "window" | "machines" | "agents" | "captures" | "service";
+const IDLE_STOPS = [0, 5, 15, 30, 60, 120];
+/** The slider's stops: every usual one, plus the stored value in its place when it isn't one (an off-scale 1 minute
+ *  used to show as "Never"). */
+const idleStops = (stored: number) => (IDLE_STOPS.includes(stored) ? IDLE_STOPS : [...IDLE_STOPS, stored].sort((a, b) => a - b));
+/** The stops that get a label. With the extra stop they sit closer, and the first and last labels (anchored to the
+ *  ends) run into their neighbours: the value under the thumb always keeps its label, then the stored one, then the
+ *  ends; a neighbour that would run into one of them gives way. Every stop stays selectable. */
+const idleLabels = (stops: number[], shown: number, stored: number) => {
+  const all = stops.map((_, i) => i);
+  if (stops.length === IDLE_STOPS.length) return all;
+  const last = stops.length - 1;
+  const collide = (i: number, j: number) => Math.abs(i - j) === 1 && [i, j].some((k) => k === 0 || k === last);
+  const pinned: number[] = [];
+  for (const i of [stops.indexOf(shown), stops.indexOf(stored)]) if (i >= 0 && !pinned.some((k) => k === i || collide(i, k))) pinned.push(i);
+  const kept = all.filter((i) => pinned.includes(i) || !pinned.some((k) => collide(i, k)));
+  return kept.filter((i) => pinned.includes(i) || !((i === 1 && kept.includes(0)) || (i === last - 1 && kept.includes(last))));
+};
+const idleLabel = (m: number) => (m === 0 ? t("Never|lock") : m < 60 || m % 60 !== 0 ? t("{n} min", { n: m }) : t("{n} h", { n: m / 60 }));
+
+function IdleLockRow() {
+  const [status, setStatus] = useState<LockStatus | null>(null);
+  const [minutes, setMinutes] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  const saveSoon = useSoonSave();
+  useEffect(() => { lock.status().then((r) => { if (r.ok && r.data[0]) setStatus(r.data[0]); }).catch(() => {}); }, []);
+  if (!status) return null;
+  const shown = minutes ?? status.settings.idleMinutes;
+  const supported = status.edition.supported;
+  const stops = idleStops(status.settings.idleMinutes);
+  const labeled = idleLabels(stops, shown, status.settings.idleMinutes);
+  const change = (m: number) => {
+    setMinutes(m); setError("");
+    saveSoon(() => {
+      lock.setIdleMinutes(m).then((r) => {
+        if (!r.ok) { setError(humanError(r.error ?? "Unknown error")); setMinutes(null); return; }
+        setStatus((s) => s && { ...s, settings: { ...s.settings, idleMinutes: m } }); setMinutes(null);
+      }).catch((e) => { setError(humanError(e)); setMinutes(null); });
+    });
+  };
+  return (
+    <div className={`pref-row${supported ? "" : " pref-disabled"}`}>
+      <div className="pref-text">
+        <strong>{t("Lock after inactivity")}</strong>
+        <span>{!supported ? translateModule(status.edition.reason ?? "")
+          : shown === 0 ? t("Machines with a lock that are on aren't locked for inactivity. They still lock when they shut down, when Windows locks and when GpuVM quits.")
+          : t("A machine with a lock that nobody uses for this long shuts down and locks.")}</span>
+        {error && <span className="error-text">{error}</span>}
+      </div>
+      <div className="pref-side pref-slider">
+        <Slider label={t("Lock after inactivity")} min={0} max={stops.length - 1} marks={stops.map((_, i) => i)}
+          value={Math.max(0, stops.indexOf(shown))} format={(i) => (labeled.includes(i) ? idleLabel(stops[i]) : "")} onChange={(i) => supported && change(stops[i])} />
+      </div>
+    </div>
+  );
+}
+
+type PrefSection ="look" | "window" | "machines" | "agents" | "captures" | "service";
 const prefSections = (): { id: PrefSection; label: string; icon: React.ReactNode }[] => [
   { id: "look", label: t("Appearance"), icon: <IconPalette size={17} /> },
   { id: "window", label: t("Window"), icon: <IconAppWindow size={17} /> },
@@ -309,7 +366,7 @@ export function Preferences() {
   const prefs = usePrefs();
   const monitors = useMonitors();
   const all = prefSections();
-  const sections = all.filter((x) => x.id !== "machines" || monitors.length > 1);
+  const sections = all;
   const [active, setActive] = useState<PrefSection>("look");
   const shown = sections.some((x) => x.id === active) ? active : sections[0].id;
   const section = (id: PrefSection, children: React.ReactNode) => {
@@ -425,13 +482,18 @@ export function Preferences() {
             )}
           </>
         ))}
-        {monitors.length > 1 && section("machines", (
-          <div className="pref-row">
-            <div className="pref-text"><strong>{t("Open machines on")}</strong><span>{t("Each machine can have its own in its options.")}</span></div>
-            <div className="pref-side pref-stack">
-              <MonitorPicker monitors={monitors} value={prefs.monitor} onChange={(monitor) => savePrefs({ monitor })} />
-            </div>
-          </div>
+        {section("machines", (
+          <>
+            {monitors.length > 1 && (
+              <div className="pref-row">
+                <div className="pref-text"><strong>{t("Open machines on")}</strong><span>{t("Each machine can have its own in its options.")}</span></div>
+                <div className="pref-side pref-stack">
+                  <MonitorPicker monitors={monitors} value={prefs.monitor} onChange={(monitor) => savePrefs({ monitor })} />
+                </div>
+              </div>
+            )}
+            <IdleLockRow />
+          </>
         ))}
         {section("agents", <AgentPrefs />)}
         {section("captures", <CapturePrefs />)}

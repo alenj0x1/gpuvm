@@ -1,0 +1,79 @@
+---
+title: Password lock
+description: Lock a machine with a password so its disk, restore points, captures and settings stay encrypted on your PC, and how it locks on its own.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+A machine with a lock lives in its own encrypted disk on this PC. While it is locked, nothing of it can be read or used: only its name and icon show, and only your password or its recovery key opens it.
+
+<Aside type="note" title="Windows edition">
+The lock uses BitLocker, which comes with Windows Pro, Enterprise and Education. On Windows Home the option shows that it needs one of those editions and stays off; everything else in GpuVM works the same.
+</Aside>
+
+## Lock a machine
+
+<Steps>
+
+1. On the machine's page, in its **Machine** section, press **Lock with a password**. Disposable machines don't have this option.
+2. Type a password of at least 8 characters, twice. A meter says how strong it is (**Weak**, **Fair**, **Good**, **Strong**); it warns, never blocks. If the machine is on, it shuts down first to be encrypted.
+3. GpuVM moves the machine into its vault. This PC's disk needs enough free space for it while it moves.
+4. The **recovery key**, 48 digits, is shown **once**. **Copy** it or **Save** it to a file, and keep it somewhere other than this PC: if you forget the password, it is the only way to open the machine. Press **I saved it** when you have it.
+5. Optionally, **Wipe free space** (see [below](#wipe-free-space)).
+
+</Steps>
+
+What goes inside the vault: the machine's disk, its restore points, its settings and the captures and recordings taken from it.
+
+### What stays outside
+
+The machine's [shared disks](/docs/using-the-app/#shared-disks) and the files you accept into **Downloads** in the GpuVM folder aren't encrypted. The **Machine** section says so in **Outside the encryption** whenever the machine has any of them.
+
+## Unlock
+
+A locked machine shows gray with a lock in the sidebar and on Home. Its page shows only its name and icon, with **Unlock**: type the password, or choose **Use the recovery key** and type the 48 digits (spaces and dashes don't matter).
+
+Every wrong try makes the next one wait twice as long: 1 s, 2 s, 4 s and so on, up to 15 minutes. The page says how long is left. The count survives restarts, and a right answer clears it.
+
+Unlocked, the machine works as before: start it, open it, change its options, create and go back to [restore points](/docs/using-the-app/#restore-points).
+
+## When it locks
+
+A machine with a lock shuts down (cleanly within a minute, then turned off) and locks:
+
+- when the machine is turned off;
+- when GpuVM quits;
+- when the GpuVM service starts or stops;
+- when you lock your Windows session or sign out (another person's session on this PC, or switching to another user, doesn't lock the machines you opened), or the PC goes to sleep;
+- after it goes unused for the time in **Settings → Machines → Lock after inactivity**: **Never**, 5, 15 or 30 minutes (the default), 1 or 2 hours. Your input in its picture, an agent's actions and any command on it count as use. A machine left unlocked and off locks after 15 minutes even with **Never**.
+
+After a restart every vault is locked: nothing opens on its own.
+
+## While it's locked
+
+- Every command on the machine is refused, whoever asks: the app, the [console](/docs/cli/), an agent or the MCP server. Agents are told the machine is locked and is yours to unlock.
+- Unlocking, putting a lock on a machine, changing the password and removing the lock only work from GpuVM's window, never from the console or an agent.
+- It can't be renamed while it has a lock; remove the lock first.
+- It can only be deleted together with its disk: **⋯ → Delete machine** on its page, then the administrator confirmation. What was inside is lost for good.
+
+## Manage the lock
+
+While the machine is unlocked, its **Machine** section shows **Password lock** with:
+
+- **Lock now**, or **Shut down and lock** while it is on.
+- **Change password:** asks for the current one or the recovery key, then the new one twice.
+- **Remove the lock:** with the machine off, asks for the password or the recovery key and moves the machine out of its vault. Its disk is no longer encrypted on this PC and opens without a password.
+
+## Captures
+
+Screenshots, recordings, the last 30 seconds and agent session recordings of a machine with a lock are kept inside its vault, never in `Pictures` or `Videos`. While the machine is unlocked, its page has a **Captures** card with each one (date and size) and **Export** to copy it to a folder you pick. The copy is marked as coming from another machine, as a download would be, and never replaces a file with the same name.
+
+Before a capture moves into the vault, the viewer writes it unencrypted in its own folder under your AppData (`Local\Packages`, a recording also as a temporary file); that copy is deleted right after, but not overwritten, so traces can stay on the disk until its free space is [wiped](#wipe-free-space). In the first 10 seconds after you put a lock on a machine, a capture may still be saved in `Pictures` or `Videos` as before.
+
+## Wipe free space
+
+When a machine moves into its vault, its old files on this PC's disk are deleted but not overwritten, so a recovery tool could still find them. **Wipe free space**, offered right after locking, overwrites the drive's free space in three passes (zeros, ones and random bytes). It can take a while on a large disk; you can keep using the PC, but machines can't start until it ends, and **Cancel** stops it (you can wipe again later).
+
+## How it works
+
+Each vault is a VHDX with one BitLocker volume (XTS-AES-256), mounted on the machine's own folder while it is unlocked. The BitLocker password is derived from yours with Argon2id, so a copied vault is slow to guess offline too. See [Architecture](/docs/architecture/#machine-lock).

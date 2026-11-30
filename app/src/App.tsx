@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { IconAlertTriangle, IconHome, IconLoader2, IconPlugConnected, IconPlus, IconPower, IconRefresh, IconRobot, IconSettings, IconShieldLock, IconStack2, IconToggleRight } from "@tabler/icons-react";
+import { IconAlertTriangle, IconHome, IconLoader2, IconLock, IconPlugConnected, IconPlus, IconPower, IconRefresh, IconRobot, IconSettings, IconShieldLock, IconStack2, IconToggleRight } from "@tabler/icons-react";
 import { Preferences } from "./Preferences";
 import { Library, type LibraryTab } from "./Library";
 import { EmptyHome, Home, HomeSkeleton } from "./Home";
@@ -8,7 +8,7 @@ import { Logo } from "./Logo";
 import { TripleSpark } from "./Chart";
 import type { HostInfo, JobEvent, Platform, Sample, VmOverview } from "./types";
 import { readPrefs } from "./prefs";
-import { api, inTauri, onJob, relaunchAsAdmin, repairService, service, startJob as runJob } from "./api";
+import { api, inTauri, lock, onJob, relaunchAsAdmin, repairService, service, startJob as runJob } from "./api";
 import { MachineIcon, renamePatternVariant } from "./machineIcon";
 import { renameSceneStyle } from "./Scene";
 import { renameDecor } from "./decor/store";
@@ -24,6 +24,7 @@ import { closeGoneViewers, leaveViewer, showViewer } from "./viewerStore";
 import { Toasts, humanError, stateText, useToasts, useScrollFade } from "./ui";
 import { t, translateModule } from "./i18n";
 import { AgentsView } from "./Agents";
+import { LockFlowHost, LockedPage } from "./Lock";
 import { refreshAgents, useAgents } from "./agentStore";
 
 const NEW_VM = "__new__";
@@ -111,6 +112,8 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const history = useRef<Record<string, Sample[]>>({});
   const renamed = useRef<{ from: string; to: string } | null>(null);
   const lastJson = useRef("");
+  const lockedSeen = useRef(new Set<string>());
+  const passwordAsked = useRef<Record<string, number>>({});
   const { toasts, push, dismiss } = useToasts();
   const creatingRef = useRef(creating);
   creatingRef.current = creating;
@@ -126,8 +129,20 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           ? [...prev, { cpu: vm.cpuPercent, gpu: vm.gpuPercent, mem: vm.memoryDemandGB }].slice(-MAX_SAMPLES)
           : [];
       }
+      // Once a machine shows up locked, the app forgets what it kept of it (viewer state, last capture, recordings).
+      const lockedNow = new Set(list.filter((v) => v.locked).map((v) => v.name));
+      for (const name of lockedNow) if (!lockedSeen.current.has(name)) void lock.forget(name);
+      lockedSeen.current = lockedNow;
       const json = JSON.stringify(list);
       if (json !== lastJson.current) { lastJson.current = json; setVms(list); }
+      // The service changes a new copy's Windows password on its own once its Windows is ready; this only nudges it
+      // sooner while the app is open: on its own connection (no job shown), at most once a minute per machine.
+      const now = Date.now();
+      for (const vm of list) {
+        if (!vm.guestPasswordPending || now - (passwordAsked.current[vm.name] ?? 0) < 60_000) continue;
+        passwordAsked.current[vm.name] = now;
+        void runJob(`password-${vm.name}-${now}`, "Reset-GpuVMGuestPassword", { Name: vm.name, IfPending: true }).catch(() => {});
+      }
       // Only from a list the module did give: a failed read never closes anything.
       void closeGoneViewers(list.map((v) => v.name));
       setBlocked(null);
@@ -237,6 +252,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     const vm = vmsRef.current?.find((v) => v.name === name);
     if (!vm) return;
     setSelected(vm.name);
+    if (vm.locked) return;
     if (Object.values(jobsRef.current).some((j) => j.vm === vm.name)) return;
     startJobRef.current?.(vm.name, "Connect-GpuVM", { Name: vm.name });
   };
@@ -301,13 +317,21 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const [viewing, setViewing] = useState<{ vm: string; phase: ViewerPhase } | null>(null);
   const viewingRef = useRef(viewing);
   viewingRef.current = viewing;
+  // The machine whose viewer presented a picture: from then on it can be on screen (revealed late) before the job ends.
+  const [pictureVm, setPictureVm] = useState<string | null>(null);
 
   const enterMachine = useCallback((vm: string, reveal: () => Promise<unknown>, fallback?: () => void) => {
     setViewing({ vm, phase: "entering" });
     window.setTimeout(() => {
+      // Sent Home meanwhile: the picture stays hidden.
+      if (viewingRef.current?.vm !== vm || viewingRef.current.phase !== "entering") return;
       reveal()
-        .then(() => setViewing((v) => (v?.vm === vm ? { vm, phase: "live" } : v)))
-        .catch(() => { setViewing((v) => (v?.vm === vm ? null : v)); fallback?.(); });
+        .then(() => setViewing((v) => (v?.vm === vm && v.phase === "entering" ? { vm, phase: "live" } : v)))
+        .catch(() => {
+          if (viewingRef.current?.vm !== vm || viewingRef.current.phase !== "entering") return;
+          setViewing(null);
+          fallback?.();
+        });
     }, ZOOM_MS);
   }, []);
   const staleViewer = useRef(new Set<string>());
@@ -332,8 +356,10 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       setViewing({ vm, phase: "opening" });
       const done = after, fail = failed;
       after = () => {
-        enterMachine(vm, () => import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_reveal", { vm })),
-          () => push("error", translateModule("The viewer closed before showing the picture.")));
+        if (viewingRef.current?.vm === vm && viewingRef.current.phase === "opening") {
+          enterMachine(vm, () => import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_reveal", { vm })),
+            () => push("error", translateModule("The viewer closed before showing the picture.")));
+        } else leaveViewer(vm, readPrefs().viewerHome !== "disconnect");
         done?.();
       };
       failed = () => { setViewing((v) => (v?.vm === vm ? null : v)); fail?.(); };
@@ -384,8 +410,15 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     import("@tauri-apps/api/event").then(({ listen }) => {
       offs.push(listen<{ vm: string }>("viewer-home", (e) => leaveToHome(e.payload.vm)));
       offs.push(listen<{ vm: string; msg: { type: string } }>("viewer", (e) => {
+        if (e.payload.msg.type === "first-frame") setPictureVm(e.payload.vm);
+        if (e.payload.msg.type === "closed" || e.payload.msg.type === "opened") setPictureVm((p) => (p === e.payload.vm ? null : p));
         if (e.payload.msg.type === "closed" && viewingRef.current?.vm === e.payload.vm && viewingRef.current.phase === "live") setViewing(null);
-        if (e.payload.msg.type === "home" && viewingRef.current?.vm === e.payload.vm && viewingRef.current.phase === "live") leaveToHome(e.payload.vm);
+        // Home hides a picture on screen whatever the page is doing, even while it is still opening the machine.
+        if (e.payload.msg.type === "home") {
+          const v = viewingRef.current;
+          if (v && v.vm !== e.payload.vm) leaveViewer(e.payload.vm, readPrefs().viewerHome !== "disconnect");
+          else if (v?.phase !== "leaving") leaveToHome(e.payload.vm);
+        }
       }));
     });
     return () => { offs.forEach((o) => o.then((f) => f())); };
@@ -499,7 +532,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     return (
       <div className={`app viewing ${viewing.phase}`}>
         <TitleBar>
-          <button className="titlebar-back" onClick={() => leaveToHome(viewing.vm)} disabled={viewing.phase !== "live"}>
+          <button className="titlebar-back" onClick={() => leaveToHome(viewing.vm)} disabled={viewing.phase === "leaving" || (viewing.phase === "opening" && pictureVm !== viewing.vm)}>
             <IconHome size={15} />{t("Home")}
           </button>
           <span className="titlebar-machine"><MachineIcon name={viewing.vm} size={20} radius={6} />{viewing.vm}</span>
@@ -609,6 +642,15 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
                   </div>
                 ))}
                 {list?.map((vm) => {
+                  if (vm.locked) return (
+                    <button key={vm.id} data-vm={vm.name} draggable onDragStart={(e) => dragMachine(e, vm.name)}
+                      className={`side-item side-locked ${vm.name === selected ? "active" : ""}${preview?.name === vm.name ? " dragged" : ""}`} onClick={() => setSelected(vm.name)}
+                      title={`${vm.name}, ${stateText(vm.state)}`}>
+                      <span className="side-icon"><MachineIcon name={vm.name} size={28} radius={8} gray /><span className="side-lock-badge"><IconLock size={9} stroke={2.4} /></span></span>
+                      <span className="name">{vm.name}</span>
+                      <span className="side-meta side-locked-meta">{stateText(vm.state)}<IconLock size={14} /></span>
+                    </button>
+                  );
                   const busy = busyFor(vm.name);
                   return (
                     <button key={vm.id} data-vm={vm.name} draggable onDragStart={(e) => dragMachine(e, vm.name)}
@@ -668,6 +710,8 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           <Library tab={libraryTab(selected)!} onTab={(tab) => setSelected(`${LIBRARY}:${tab}`)} host={host} startJob={startJob}
             busy={(name) => !!busyFor(name)} progress={(key) => busyFor(key)?.message ?? null} notify={push} onOpenVm={setSelected}
             onCreateFromTemplate={(template) => { setCreateTemplate(template); setCreating(true); }} />
+        ) : current?.locked ? (
+          <LockedPage key={current.id} vm={current} onUnlocked={refresh} onRemoved={() => { setSelected(""); refresh(); }} />
         ) : current ? (
           <VmView key={current.id} vm={current} vms={vms ?? []} host={host} samples={history.current[current.name] ?? []} busy={busyFor(current.name)}
             startJob={startJob} run={run} onRemoved={() => setSelected("")} onRenamed={onRenamed} />
@@ -682,15 +726,15 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
         <CreateDialog host={host} existing={vms ?? []} job={createJob} error={createError} template={createTemplate}
           space={createSpace ?? (selected === HOME ? shownSpaceId : current ? null : shownSpaceId)}
           onClose={() => { setCreating(false); setCreateTemplate(null); }}
-          onCreate={({ name, iso, template, file, disposable, profile, user, password, apps, cleanup, resources, space, agents }) => {
+          onCreate={({ name, iso, template, file, disposable, profile, user, password, apps, cleanup, resources, space, agents, gpu }) => {
             setCreateError(null);
             if (space) moveToSpace(name, space);
             const hw = resources ? { vm: { cpu: { count: resources.cpu }, memoryGB: resources.memoryGB, disk: { sizeGB: resources.diskGB } } } : {};
             const args = file
-              ? { Path: file, Name: name, Profile: profile, ...(resources ? { Override: hw } : {}), Credential: { user, password }, Start: true }
+              ? { Path: file, Name: name, Profile: profile, ...(resources ? { Override: hw } : {}), Credential: { user, password }, Start: true, Gpu: gpu }
               : template
-              ? { Name: name, Template: template, Profile: profile, ...(resources ? { Override: hw } : {}), Start: true, ...(disposable ? { Disposable: true } : {}) }
-              : { Name: name, IsoPath: iso, Profile: profile, Override: { ...hw, guest: { apps, cleanup } }, Credential: { user, password }, Start: true };
+              ? { Name: name, Template: template, Profile: profile, ...(resources ? { Override: hw } : {}), Start: true, ...(disposable ? { Disposable: true } : {}), Gpu: gpu }
+              : { Name: name, IsoPath: iso, Profile: profile, Override: { ...hw, guest: { apps, cleanup } }, Credential: { user, password }, Start: true, Gpu: gpu };
             const withAgents = agents ? { ...args, Use: "agent", AgentUser: agents.user } : args;
             startJob(NEW_VM, file ? "Import-GpuVM" : "New-GpuVM", withAgents, () => {
               setCreating(false);
@@ -700,6 +744,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
             });
           }} />
       )}
+      <LockFlowHost onChanged={refresh} />
       <Toasts toasts={toasts} dismiss={dismiss} />
     </div>
   );

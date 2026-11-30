@@ -118,6 +118,12 @@ fn one_of(v: &Value, allowed: &[&str]) -> bool {
     allowed.iter().any(|a| a.eq_ignore_ascii_case(&t))
 }
 
+/// The most threads a machine gets on a host with `host` logical processors: one stays for the host, yet never fewer
+/// than the two Windows 11 needs when the host has them. The UI's sliders use the same rule.
+pub fn max_cpus(host: u32) -> u32 {
+    host.saturating_sub(1).max(host.min(2)).max(1)
+}
+
 // What is wrong with a resolved profile, as the module words it (empty when it can be used).
 pub fn problems(config: &Value, host_threads: u32, host_memory_gb: f64) -> Vec<String> {
     let mut out = Vec::new();
@@ -133,8 +139,8 @@ pub fn problems(config: &Value, host_threads: u32, host_memory_gb: f64) -> Vec<S
     if cpu.is_none_or(|c| c < 2.0) {
         out.push("vm.cpu.count must be at least 2 (Windows 11 requires it).".into());
     }
-    if host_threads > 0 && cpu.is_some_and(|c| c >= host_threads as f64) {
-        out.push(format!("vm.cpu.count ({}) must leave at least one thread to the host (it has {host_threads}).", text(&vm["cpu"]["count"])));
+    if host_threads > 0 && cpu.is_some_and(|c| c > max_cpus(host_threads) as f64) {
+        out.push(format!("vm.cpu.count ({}) must be at most {} on this PC (it has {host_threads} threads; one stays for the host).", text(&vm["cpu"]["count"]), max_cpus(host_threads)));
     }
     let mem = num(&vm["memoryGB"]);
     if mem.is_none_or(|m| m < 4.0) {

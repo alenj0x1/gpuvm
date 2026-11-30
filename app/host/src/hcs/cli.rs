@@ -158,7 +158,7 @@ fn run(args: &[String]) -> Result<Value, String> {
             let state = machine::running(m).and_then(|s| s.state().ok().flatten());
             v["running"] = json!(state.is_some());
             v["paused"] = json!(state.as_deref() == Some("Paused"));
-            v["hostAdapter"] = json!(if m.isolated { super::net::host_adapter(&m.name) } else { "vEthernet (GpuVM)".to_string() });
+            v["hostAdapter"] = json!(if m.isolated { super::net::isolated_adapter(m.endpoint.as_deref()) } else { Some("vEthernet (GpuVM)".to_string()) });
             v
         }).collect::<Vec<_>>() }));
     }
@@ -212,7 +212,9 @@ fn run(args: &[String]) -> Result<Value, String> {
                     _ => return Err(USAGE.into()),
                 }
             }
-            machine::set(&mut m, memory, cpus, gpu, isolated)?;
+            if let Some(w) = machine::set(&mut m, memory, cpus, gpu, isolated)? {
+                eprintln!("{w}");
+            }
             Ok(m.to_json())
         }
         "start" => {

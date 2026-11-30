@@ -52,7 +52,8 @@ export function PromptCard() {
       </div>
       {error && <span className="error-text">{error}</span>}
       <div className="prompt-actions">
-        <button type="button" className="btn ghost" disabled={!!busy || !!prompt.reading} onClick={() => answer("Deny")}>
+        {/* Deny is safe without knowing the program; the machine may never manage to read it. */}
+        <button type="button" className="btn ghost" disabled={!!busy} onClick={() => answer("Deny")}>
           {busy === "Deny" ? <IconLoader2 size={16} className="spin" /> : <IconX size={16} />}{t("Deny")}
         </button>
         <button type="button" className="primary compact" disabled={!!busy || !!prompt.reading} onClick={() => answer("Allow")}>

@@ -13,6 +13,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::System::Registry::*;
 
+use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::hv::{self, Sock};
 use crate::server::log;
 use crate::win::wide;
@@ -25,7 +26,8 @@ const SECRET_ENTROPY: &[u8] = b"GpuVM agent secret v1";
 
 const PING_EVERY: Duration = Duration::from_secs(2);
 const DEAD_AFTER_MS: u32 = 6000;
-const HANDSHAKE_MS: u32 = 5000;
+// The whole handshake, not each read: a guest trickling bytes holds a pre-authentication slot at most this long.
+const HANDSHAKE_MS: u32 = 10_000;
 const MAX_PRE_AUTH: usize = 16;
 const MAX_PRE_AUTH_PER_VM: usize = 4;
 const MAX_FRAMES_PER_SEC: u32 = 2000;
@@ -42,19 +44,10 @@ const METHODS: &[&str] = &["agent.info", "screen.capture", "screen.state", "scre
 const EVENTS: &[&str] = &["screen", "secure_desktop", "signed_in", "foreground", "error_box"];
 /// Machine-level methods (they run as SYSTEM in the guest): only the administrative pipe may call them, never the
 /// app's pipe or an agent client.
-const SYSTEM_METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp"];
+const SYSTEM_METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp", "sys.password"];
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-fn clean(s: &str, max: usize) -> String {
-    s.chars().filter(|&c| !hidden_char(c)).take(max).collect()
-}
-
-// Includes invisible characters that reorder or hide text (a name that reads backwards).
-pub fn hidden_char(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 fn bounded(v: &Value, depth: usize) -> Value {
@@ -83,8 +76,12 @@ struct Reg {
 }
 
 fn registrations() -> Vec<Reg> {
+    registrations_in(&agents_dir())
+}
+
+fn registrations_in(agents: &Path) -> Vec<Reg> {
     let mut out = Vec::new();
-    let Ok(dir) = std::fs::read_dir(agents_dir()) else { return out };
+    let Ok(dir) = std::fs::read_dir(agents) else { return out };
     for entry in dir.flatten() {
         let folder_name = entry.file_name().to_string_lossy().to_lowercase();
         let Some(id) = hv::parse_guid(&folder_name) else { continue };
@@ -249,10 +246,23 @@ pub fn unregister_service_id() {
     }
 }
 
+fn folder_parts(folder: &Path) -> Option<(&Path, &str)> {
+    Some((folder.parent()?, folder.file_name()?.to_str()?))
+}
+
+fn in_vault(folder: &Path) -> bool {
+    folder_parts(folder).is_some_and(|(root, name)| crate::core::vault::outside::has_vault(root, name))
+}
+
+fn folder_locked(folder: &Path) -> bool {
+    folder_parts(folder).is_some_and(|(root, name)| crate::core::vault::outside::is_locked(root, name))
+}
+
 fn vm_log(reg: &Reg, entry: Value) {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if !reg.folder.is_dir() {
+    // A locked machine's folder is the vault's empty mount point: nothing may be written there in the clear.
+    if !reg.folder.is_dir() || folder_locked(&reg.folder) {
         return;
     }
     let path = reg.folder.join("agent.log");
@@ -509,6 +519,21 @@ fn conn_of(vm_id: &str) -> Option<Arc<Conn>> {
     lock(&broker().conns).get(vm_id).cloned()
 }
 
+/// The machines whose agent is connected now, by name and folder.
+pub fn connected() -> Vec<(String, PathBuf)> {
+    registrations().into_iter().filter(|r| conn_of(&r.vm_id).is_some()).map(|r| (r.name, r.folder)).collect()
+}
+
+/// A machine-level method of a connected agent, for the service's own checks.
+pub fn system(name: &str, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+    if !SYSTEM_METHODS.contains(&method) {
+        return Err(format!("{method} isn't a machine-level method."));
+    }
+    let reg = reg_by_name(name).ok_or_else(|| format!("No agent on '{name}'."))?;
+    let conn = conn_of(&reg.vm_id).ok_or_else(|| format!("The agent on '{name}' isn't connected."))?;
+    conn.request(method, &params, None, timeout, None).map(|(v, _)| v).map_err(|(_, m)| m)
+}
+
 pub fn start() {
     std::thread::spawn(listen_loop);
     std::thread::spawn(crate::agent_pipe::serve);
@@ -552,8 +577,9 @@ pub fn sweep_registrations() -> Vec<String> {
     // 1.2) go too: moving such a machine installs its agent again.
     // A machine record in the registered folder with this id is an HCS machine whatever agent.json says (agent installs
     // used to write it without "backend", and the sweep then took the agent from running machines).
+    // A machine with a lock keeps its registration: while locked its record is in the vault, unreadable.
     let existing: Vec<String> = registrations().into_iter()
-        .filter(|r| crate::hcs::machine::owner(&r.folder, &r.vm_id).is_some())
+        .filter(|r| crate::hcs::machine::owner(&r.folder, &r.vm_id).is_some() || in_vault(&r.folder))
         .map(|r| r.vm_id)
         .collect();
     let Ok(entries) = std::fs::read_dir(agents_dir()) else { return Vec::new() };
@@ -670,12 +696,18 @@ fn set_last_error(vm_id: &str, error: Option<String>) {
     lock(&broker().machines).entry(vm_id.to_string()).or_default().last_error = error;
 }
 
+impl wire::RecvTimeout for &Sock {
+    fn set_recv_timeout(&mut self, timeout: Duration) {
+        self.set_timeouts(timeout.as_millis().clamp(1, HANDSHAKE_MS as u128) as u32, HANDSHAKE_MS);
+    }
+}
+
 fn serve_agent(sock: Sock, vm_id: String) {
     let mut pre = PreAuth(Some(vm_id.clone()));
     let started = Instant::now();
     let Some(reg) = reg_by_id(&vm_id) else { return };
     let reg_ms = started.elapsed().as_secs_f64() * 1000.0;
-    sock.set_timeouts(HANDSHAKE_MS, 10_000);
+    sock.set_timeouts(HANDSHAKE_MS, HANDSHAKE_MS);
     let secret = match load_secret(&vm_id) {
         Ok(k) => k,
         Err(e) => {
@@ -684,7 +716,7 @@ fn serve_agent(sock: Sock, vm_id: String) {
         }
     };
     let secret_ms = started.elapsed().as_secs_f64() * 1000.0 - reg_ms;
-    let mut stream = &sock;
+    let mut stream = wire::Deadline::new(&sock, Duration::from_millis(HANDSHAKE_MS as u64));
     let session = match wire::host_handshake(&mut stream, &secret, &vm_id) {
         Ok(s) => s,
         Err(reason) => {
@@ -1193,10 +1225,17 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
     if let Some(key) = args.keys().find(|k| !allowed.contains(&k.as_str())) {
         return err("bad_request", format!("Argument not allowed: {key}"));
     }
+    if let Some((root, name)) = locked_target(cmd, args) {
+        if acts_for_agent(ctx) && crate::lockgate::hidden_from_agents(&root, &name) {
+            let r = crate::lockgate::no_agent_machine(&name);
+            return err(r.code, r.message);
+        }
+        return err(crate::core::vault::outside::LOCKED, crate::core::vault::outside::locked_message(&name));
+    }
     let s = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
     let flag = |k: &str| args.get(k) == Some(&json!(true));
     match cmd {
-        "Get-GpuVMAgent" => Ok(get_agents(s("Name"))),
+        "Get-GpuVMAgent" => Ok(get_agents(s("Name"), acts_for_agent(ctx))),
         "Get-GpuVMAgentBroker" => {
             let mut v = lock(&broker().listener).clone();
             v["connected"] = json!(lock(&broker().conns).len());
@@ -1543,6 +1582,38 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
     }
 }
 
+// The machine a command names, when it is locked: every agent command on it is refused, from either pipe.
+fn locked_target(cmd: &str, args: &Map<String, Value>) -> Option<(PathBuf, String)> {
+    let names = crate::lockgate::machines(cmd, &Value::Object(args.clone()));
+    names.into_iter().find_map(|n| {
+        let (root, folder_name) = match reg_by_name(&n) {
+            Some(r) => folder_parts(&r.folder).map(|(root, f)| (root.to_path_buf(), f.to_string()))?,
+            None => (crate::core::paths::default_root().ok()?, n.clone()),
+        };
+        crate::core::vault::outside::is_locked(&root, &folder_name).then_some((root, folder_name))
+    })
+}
+
+// Locked machines agents may use show only as locked: name and state, nothing else. A person's locked machine shows
+// only to the person, asked by name; to an agent it is no machine at all.
+fn locked_agent_machines(name: Option<&str>, agent_caller: bool) -> Vec<Value> {
+    locked_agent_machines_in(&registrations(), name, agent_caller)
+}
+
+fn locked_agent_machines_in(regs: &[Reg], name: Option<&str>, agent_caller: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    for r in regs {
+        let Some((root, folder_name)) = folder_parts(&r.folder) else { continue };
+        if name.is_some_and(|n| !n.eq_ignore_ascii_case(&r.name)) || !crate::core::vault::outside::is_locked(root, folder_name) {
+            continue;
+        }
+        if (name.is_some() && !agent_caller) || crate::core::vault::outside::read_meta(root, folder_name).agent {
+            out.push(json!({ "name": r.name, "state": "locked" }));
+        }
+    }
+    out
+}
+
 fn expire(list: &mut Vec<Request>) {
     let now = now_ms();
     for r in list.iter_mut() {
@@ -1744,7 +1815,7 @@ const AGENT_ARGS: &[(&str, &[(&str, char)])] = &[
     ("Get-GpuVMProfile", &[("Name", 's')]),
     ("Get-GpuVMRestorePoint", &[("Name", 's')]),
     ("New-GpuVMRestorePoint", &[("Name", 's'), ("Label", 's'), ("ShutdownIfRunning", 'b')]),
-    ("New-GpuVM", &[("Name", 's'), ("Template", 's'), ("Disposable", 'b'), ("Start", 'b'), ("Override", 'o')]),
+    ("New-GpuVM", &[("Name", 's'), ("Template", 's'), ("Disposable", 'b'), ("Start", 'b'), ("Override", 'o'), ("Gpu", 'b')]),
     ("Install-GpuVMAgent", &[("Name", 's'), ("User", 's')]),
     ("Invoke-GpuVMPower", &[("Name", 's'), ("Action", 's')]),
     ("Send-GpuVMFile", &[("Name", 's'), ("Path", 'a'), ("Folder", 's'), ("TransferId", 's')]),
@@ -2052,17 +2123,20 @@ fn owner_of_name(name: &str) -> Option<String> {
     }
 }
 
-fn get_agents(name: Option<&str>) -> Value {
+fn get_agents(name: Option<&str>, agent_caller: bool) -> Value {
     let regs = registrations();
     let running = running_vms();
     let mut list = Vec::new();
+    let locked = locked_agent_machines(name, agent_caller);
     let selected: Vec<Reg> = match name {
+        Some(_) if !locked.is_empty() => return Value::Array(locked),
         Some(n) => match reg_by_name(n).filter(agent_use) {
             Some(r) => vec![r],
             None => return json!([{ "name": n, "state": "no-agent" }]),
         },
         None => regs.into_iter().filter(agent_use).collect(),
     };
+    list.extend(locked);
     let clients = lock(&broker().clients);
     for reg in selected {
         let conn = conn_of(&reg.vm_id);
@@ -2301,6 +2375,51 @@ fn disconnect_client(id: &str) {
     release_and_cancel(id, "cancelled", "The agent session ended.");
 }
 
+/// A machine was just locked (or deleted while locked): agent sessions lose it, and what they saw of it (screenshots,
+/// actions, requests, offers, saved blobs) is dropped from memory and disk.
+pub fn forget_machine(name: &str, vm_id: Option<&str>) {
+    let vm = vm_id.map(str::to_lowercase).or_else(|| reg_by_name(name).map(|r| r.vm_id));
+    let same = |n: &str| n.eq_ignore_ascii_case(name);
+    for c in lock(&broker().clients).values_mut().filter(|c| c.machines.iter().any(|m| same(m))) {
+        c.captures.clear();
+        c.actions.clear();
+        c.machines.retain(|m| !same(m));
+    }
+    lock(&broker().requests).retain(|r| !same(&r.machine) && vm.as_deref() != Some(r.vm_id.as_str()));
+    let Some(vm) = vm else { return };
+    if let Some(m) = lock(&broker().machines).get_mut(&vm) {
+        m.taken_by = None;
+        m.paused = None;
+    }
+    if let Some(c) = conn_of(&vm) {
+        c.cancel_where("locked", "The machine was locked.", |_| true);
+    }
+    lock(&broker().offers).retain(|o| o.vm_id != vm || !matches!(o.state.as_str(), "pending" | "copying"));
+    lock(&broker().made).remove(&vm);
+    lock(&broker().claims).remove(&vm);
+    let mut blobs = lock(&BLOBS);
+    blobs.retain(|(owner, path)| {
+        if *owner == vm {
+            let _ = std::fs::remove_file(path);
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// A locked machine deleted with its vault: its agent registration (named by the folder, as its record is gone) too.
+pub fn forget_folder(folder: &Path) {
+    for r in registrations().into_iter().filter(|r| r.folder.to_string_lossy().eq_ignore_ascii_case(&folder.to_string_lossy())) {
+        let _ = remove_registration(&r.vm_id);
+    }
+}
+
+/// Whether a connection acts for an agent (its pipe, its process or one of its sessions): such a caller never runs the lock's commands.
+pub fn acts_for_agent(ctx: &Ctx) -> bool {
+    ctx.is_agent_side()
+}
+
 fn admit(id: &str, vm_id: &str, name: &str, ctx: &Ctx) -> Result<(), CmdError> {
     {
         let mut clients = lock(&broker().clients);
@@ -2359,7 +2478,7 @@ static NEXT_STEP: AtomicU64 = AtomicU64::new(1);
 fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
     let (Some(name), Some(method)) = (s("Name"), s("Method")) else { return err("bad_request", "Name and Method are required.") };
-    let params = match args.get("Params") {
+    let mut params = match args.get("Params") {
         None | Some(Value::Null) => json!({}),
         Some(p @ Value::Object(_)) => p.clone(),
         Some(_) => return err("bad_request", "Params must be an object."),
@@ -2386,6 +2505,9 @@ fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     };
     let reg = reg_by_name(name).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent on '{name}'.") })?;
     let client = s("Connection");
+    if client.is_some() {
+        crate::lock::touch(&reg.name);
+    }
     // An AI agent's call (its pipe, its side, or a connection) only reaches agent machines; GpuVM's own module reaches
     // every machine through its agent.
     if (ctx.is_agent_pipe() || ctx.is_agent_side() || client.is_some()) && !agent_use(&reg) {
@@ -2419,6 +2541,9 @@ fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     let blob_len = reply.as_ref().ok().and_then(|(_, b)| b.as_ref().map(Vec::len));
     vm_log(&reg, json!({ "method": method, "params": loggable(&params), "client": client.unwrap_or(ctx.label()), "code": code,
         "ms": (ms * 100.0).round() / 100.0, "blobIn": blob.as_ref().map(Vec::len), "blobOut": blob_len, "note": s("Note").map(|n| clean(n, 200)) }));
+    if method == "sys.password" {
+        crate::core::secure::wipe_value(&mut params);
+    }
     if let Some(id) = client {
         let capture = match &reply {
             Ok((r, Some(b))) if method == "screen.capture" => Some((r["format"].as_str().unwrap_or("webp"), b.as_slice())),
@@ -2436,7 +2561,7 @@ fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
             if let Some(b) = blob {
                 let format = v["result"]["format"].as_str().map(|f| clean(f, 8)).unwrap_or_else(|| "bin".into());
                 if ctx.admin {
-                    v["blobPath"] = json!(save_blob(&b, &format).map_err(|e| CmdError { code: "internal".into(), message: e })?);
+                    v["blobPath"] = json!(save_blob(&b, &format, &reg.vm_id).map_err(|e| CmdError { code: "internal".into(), message: e })?);
                 } else {
                     v["blob"] = json!(wire::base64(&b));
                 }
@@ -2458,7 +2583,18 @@ fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     Ok(out)
 }
 
-fn save_blob(data: &[u8], format: &str) -> Result<String, String> {
+// The blobs saved for each machine, so they go when it is locked.
+static BLOBS: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
+
+fn save_blob(data: &[u8], format: &str, vm_id: &str) -> Result<String, String> {
+    let path = save_blob_file(data, format)?;
+    let mut list = lock(&BLOBS);
+    list.retain(|(_, p)| p.exists());
+    list.push((vm_id.to_string(), PathBuf::from(&path)));
+    Ok(path)
+}
+
+fn save_blob_file(data: &[u8], format: &str) -> Result<String, String> {
     let dir = agents_dir().join("blobs");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -2546,7 +2682,10 @@ fn new_offer(name: &str, path: &str, note: &str, client: Option<&str>, ctx: &Ctx
             let list = v.get("entries").or(v.get("items")).cloned().unwrap_or(v);
             list.as_array()?.iter().find(|e| e["name"].as_str() == Some(guest_name.as_str())).and_then(|e| e["size"].as_u64())
         });
-    if size.is_some_and(|s| s > MAX_OFFER_BYTES) {
+    let Some(size) = size else {
+        return err("bad_request", "The agent couldn't tell how large the file is, so it can't be offered. Try again.");
+    };
+    if size > MAX_OFFER_BYTES {
         return err("too_large", "Files over 2 GB can't leave the machine this way.");
     }
     let mut offers = lock(&broker().offers);
@@ -2562,7 +2701,7 @@ fn new_offer(name: &str, path: &str, note: &str, client: Option<&str>, ctx: &Ctx
     let note = clean(note, 500);
     let client_name = client.and_then(|c| lock(&broker().clients).get(c).map(|c| c.name.clone()));
     let now = now_ms();
-    offers.push(Offer { id: id.clone(), vm_id: reg.vm_id.clone(), path: path.to_string(), file_name: file_name.clone(), size, note: note.clone(),
+    offers.push(Offer { id: id.clone(), vm_id: reg.vm_id.clone(), path: path.to_string(), file_name: file_name.clone(), size: Some(size), note: note.clone(),
         state: "pending".into(), created: now, expires: now + settings().2 * 1000, host_path: None, error: None,
         client: client.map(str::to_string), client_name });
     drop(offers);
@@ -2578,6 +2717,8 @@ fn new_offer(name: &str, path: &str, note: &str, client: Option<&str>, ctx: &Ctx
 pub(crate) struct OfferJob {
     pub machine: String,
     pub file_name: String,
+    /// The size the person saw when approving: exactly this many bytes are saved.
+    pub size: u64,
     conn: Option<Arc<Conn>>,
     path: String,
 }
@@ -2592,7 +2733,7 @@ impl OfferJob {
 }
 
 pub(crate) fn take_offer(id: &str, approve: bool) -> Result<Option<OfferJob>, CmdError> {
-    let (vm_id, path, file_name) = {
+    let (vm_id, path, file_name, size) = {
         let mut offers = lock(&broker().offers);
         let Some(o) = offers.iter_mut().find(|o| o.id == id) else { return err("not_found", "No such offer.") };
         if o.state == "pending" && o.expires <= now_ms() {
@@ -2601,15 +2742,15 @@ pub(crate) fn take_offer(id: &str, approve: bool) -> Result<Option<OfferJob>, Cm
         if o.state != "pending" {
             return err("bad_request", format!("This offer is already {}.", o.state));
         }
-        if !approve {
+        let Some(size) = o.size.filter(|_| approve) else {
             o.state = "refused".into();
             return Ok(None);
-        }
+        };
         o.state = "copying".into();
-        (o.vm_id.clone(), o.path.clone(), o.file_name.clone())
+        (o.vm_id.clone(), o.path.clone(), o.file_name.clone(), size)
     };
     let machine = reg_by_id(&vm_id).map(|r| r.name).unwrap_or_else(|| vm_id.clone());
-    Ok(Some(OfferJob { machine, file_name, conn: conn_of(&vm_id), path }))
+    Ok(Some(OfferJob { machine, file_name, size, conn: conn_of(&vm_id), path }))
 }
 
 pub(crate) fn finish_offer(id: &str, state: &str, host_path: Option<String>, error: Option<String>) -> Value {
@@ -2730,12 +2871,18 @@ pub(crate) mod tests {
         assert_eq!(pipe_code("Remove-GpuVMDisk", json!({ "Name": "Test1" }), 900), "denied");
         assert_eq!(pipe_code("Send-GpuVMFile", json!({ "Name": "Test1", "Path": r"C:\Users" }), 900), "taken");
         assert_eq!(pipe_code("Get-GpuVM", json!({}), 900), "ok");
+        for secret in ["Get-GpuVMGuestPassword", "Reset-GpuVMGuestPassword", "Set-GpuVMGuestCredential"] {
+            assert_eq!(pipe_code(secret, json!({ "Name": "Test1" }), 900), "denied", "{secret}");
+        }
         assert_eq!(gate_code("Remove-GpuVMDisk", json!({ "Name": "Test1" }), 900), "ok");
         let mut piped = Ctx::new(std::ptr::null_mut(), 900, false);
         assert_eq!(code(command("Register-GpuVMAgentPipe", &json!({}), &mut piped)), "ok");
         assert!(piped.is_agent_pipe());
         assert_eq!(code(command("Resume-GpuVMAgent", &json!({ "Name": "Test1" }), &mut piped)), "denied");
         assert_eq!(code(command("Invoke-GpuVMAgent", &json!({ "Name": "Test1", "Method": "agent.info" }), &mut piped)), "not_taken");
+        let change = json!({ "Name": "Test1", "Method": "sys.password", "Params": { "user": "gpuvm", "password": { "old": "a", "new": "b" } } });
+        assert_eq!(code(command("Invoke-GpuVMAgent", &change, &mut piped)), "denied");
+        assert_eq!(code(command("Invoke-GpuVMAgent", &change, &mut mcp)), "denied");
         let mut module = Ctx::new(std::ptr::null_mut(), 901, true);
         assert_eq!(code(command("Register-GpuVMAgentPipe", &json!({}), &mut module)), "denied");
         let mut r = json!({ "cmd": "New-GpuVM", "args": { "Name": "Copy1", "Template": "t", "Disposable": true, "Connection": id } });
@@ -2835,6 +2982,9 @@ pub(crate) mod tests {
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Override": { "gpu": { "match": "Intel" } } }), 100), "denied");
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Use": "none" }), 100), "denied");
         assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Profile": "max-performance" }), 100), "denied");
+        assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Gpu": true }), 100), "ok");
+        assert_eq!(gate_code("New-GpuVM", json!({ "Name": "x", "Template": "t", "Disposable": true, "Gpu": "yes" }), 100), "bad_request");
+        assert_eq!(gate_code("Set-GpuVMGpu", json!({ "Name": "Test1", "Shared": true }), 100), "denied");
         assert_eq!(gate_code("Invoke-GpuVMPower", json!({}), 100), "bad_request");
         command("Suspend-GpuVMAgent", &json!({ "Name": "Test1" }), &mut app).unwrap();
         assert_eq!(gate_code("Invoke-GpuVMPower", json!({ "Name": "Test1" }), 100), "paused");
@@ -2865,13 +3015,13 @@ pub(crate) mod tests {
         assert_eq!(get_clients(Some(&id))[0]["machine"], "Test1");
         assert_eq!(code(command("Suspend-GpuVMAgent", &json!({ "Name": "Test1", "Message": "mine" }), &mut app)), "ok");
         assert_eq!(invoke(&mut mcp, Some(&id)), "paused");
-        let agents = get_agents(Some("Test1"));
+        let agents = get_agents(Some("Test1"), false);
         assert_eq!(agents[0]["paused"]["by"], "person");
         assert_eq!(agents[0]["takenBy"]["connection"], json!(id));
         assert_eq!(code(command("Resume-GpuVMAgent", &json!({ "Name": "Test1" }), &mut app)), "ok");
         let r = command("Request-GpuVMHuman", &json!({ "Name": "Test1", "Connection": id, "Message": "Please sign in" }), &mut mcp).unwrap();
         assert!(r["requestId"].is_string());
-        assert_eq!(get_agents(Some("Test1"))[0]["paused"]["by"], "agent");
+        assert_eq!(get_agents(Some("Test1"), false)[0]["paused"]["by"], "agent");
         assert_eq!(invoke(&mut mcp, Some(&id)), "paused");
         command("Resume-GpuVMAgent", &json!({ "Name": "Test1" }), &mut app).unwrap();
         let revoke = |ctx: &mut Ctx, rid: &str, conn: &str| code(command("Revoke-GpuVMAgentRequest", &json!({ "Id": rid, "Connection": conn }), ctx));
@@ -2879,12 +3029,12 @@ pub(crate) mod tests {
         assert_eq!(revoke(&mut other, &human, &id2), "denied");
         assert_eq!(revoke(&mut mcp, &human, &id2), "not_found");
         assert_eq!(revoke(&mut mcp, &human, &id), "ok");
-        assert!(get_agents(Some("Test1"))[0]["paused"].is_null());
+        assert!(get_agents(Some("Test1"), false)[0]["paused"].is_null());
         assert_eq!(revoke(&mut mcp, &human, &id), "not_found");
         let human = command("Request-GpuVMHuman", &json!({ "Name": "Test1", "Connection": id, "Message": "help" }), &mut mcp).unwrap()["requestId"].as_str().unwrap().to_string();
         command("Suspend-GpuVMAgent", &json!({ "Name": "Test1", "Reason": "control" }), &mut app).unwrap();
         assert_eq!(revoke(&mut mcp, &human, &id), "not_found");
-        assert_eq!(get_agents(Some("Test1"))[0]["paused"]["by"], "person");
+        assert_eq!(get_agents(Some("Test1"), false)[0]["paused"]["by"], "person");
         command("Resume-GpuVMAgent", &json!({ "Name": "Test1" }), &mut app).unwrap();
         let ask = command("New-GpuVMAgentRequest", &json!({ "Name": "Test1", "Connection": id, "Kind": "network" }), &mut mcp).unwrap()["requestId"].as_str().unwrap().to_string();
         assert_eq!(revoke(&mut other, &ask, &id2), "denied");
@@ -2908,7 +3058,7 @@ pub(crate) mod tests {
         assert!(get_clients(Some(&id))[0]["resumedAt"].is_u64());
         command("Request-GpuVMHuman", &json!({ "Name": "Test1", "Connection": id, "Message": "help" }), &mut mcp).unwrap();
         assert_eq!(command("Resume-GpuVMAgent", &json!({ "Connection": id }), &mut app).unwrap()[0]["name"], "Test1");
-        assert!(get_agents(Some("Test1"))[0]["paused"].is_null());
+        assert!(get_agents(Some("Test1"), false)[0]["paused"].is_null());
         assert_eq!(code(command("New-GpuVMAgentOffer", &json!({ "Name": "Test1", "Path": r"C:\Windows\win.ini" }), &mut app)), "denied");
         let r = command("Stop-GpuVMAgentClient", &json!({ "Connection": id2 }), &mut app).unwrap();
         assert_eq!(r["stopped"][0], json!(id2));
@@ -2921,12 +3071,12 @@ pub(crate) mod tests {
         assert!(command("Get-GpuVMAgentRequest", &json!({}), &mut app).unwrap().as_array().unwrap().iter().any(|r| r["connection"] == json!(id)));
         assert!(command("Get-GpuVMAgentClient", &json!({}), &mut app).unwrap().as_array().unwrap().len() >= 2);
         command("Request-GpuVMHuman", &json!({ "Name": "Test1", "Connection": id, "Message": "help" }), &mut mcp).unwrap();
-        assert_eq!(get_agents(Some("Test1"))[0]["paused"]["by"], "agent");
+        assert_eq!(get_agents(Some("Test1"), false)[0]["paused"]["by"], "agent");
         drop(mcp);
-        assert!(get_agents(Some("Test1"))[0]["takenBy"].is_null());
-        assert!(get_agents(Some("Test1"))[0]["paused"].is_null());
+        assert!(get_agents(Some("Test1"), false)[0]["takenBy"].is_null());
+        assert!(get_agents(Some("Test1"), false)[0]["paused"].is_null());
         assert_eq!(code(command("Lock-GpuVMAgent", &json!({ "Name": "Test1", "Connection": id }), &mut app)), "not_found");
-        assert_eq!(get_agents(Some("Nope"))[0]["state"], "no-agent");
+        assert_eq!(get_agents(Some("Nope"), false)[0]["state"], "no-agent");
         let gone = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
         std::fs::create_dir_all(dir.join(gone)).unwrap();
         std::fs::write(dir.join(gone).join("secret"), b"x").unwrap();
@@ -2942,6 +3092,37 @@ pub(crate) mod tests {
         assert_eq!(remove(&mut module, gone).unwrap()["removed"], json!(false));
         assert!(dir.join("settings.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_person_s_locked_machine_is_listed_to_nobody_and_named_only_to_the_person() {
+        use crate::core::vault::outside;
+        let root = outside::tests::scratch("agents-locked");
+        let agents = root.join("agents");
+        let register = |vm: &str, name: &str| {
+            std::fs::create_dir_all(agents.join(vm)).unwrap();
+            let folder = root.join(name).display().to_string();
+            std::fs::write(agents.join(vm).join("agent.json"), json!({ "vmId": vm, "name": name, "folder": folder }).to_string()).unwrap();
+        };
+        register("2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d", "Personal");
+        register("3b4c5d6e-7f8a-4b9c-8d1e-2f3a4b5c6d7e", "Robot");
+        register("4c5d6e7f-8a9b-4c0d-9e2f-3a4b5c6d7e8f", "Open");
+        outside::tests::lock_files(&root, "Personal");
+        outside::tests::lock_files(&root, "Robot");
+        outside::write_meta(&root, &outside::Meta { name: "Robot".into(), agent: true, ..Default::default() }).unwrap();
+        std::fs::create_dir_all(root.join("Open")).unwrap();
+        let regs = registrations_in(&agents);
+        assert_eq!(regs.len(), 3);
+        let names = |v: Vec<Value>| v.iter().map(|m| (m["name"].as_str().unwrap().to_string(), m["state"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let locked = |n: &str| vec![(n.to_string(), "locked".to_string())];
+        for agent_caller in [true, false] {
+            assert_eq!(names(locked_agent_machines_in(&regs, None, agent_caller)), locked("Robot"), "listing, agent caller: {agent_caller}");
+            assert_eq!(names(locked_agent_machines_in(&regs, Some("robot"), agent_caller)), locked("Robot"));
+            assert!(locked_agent_machines_in(&regs, Some("Open"), agent_caller).is_empty(), "an open machine isn't locked");
+        }
+        assert!(locked_agent_machines_in(&regs, Some("Personal"), true).is_empty(), "an agent learns nothing of it");
+        assert_eq!(names(locked_agent_machines_in(&regs, Some("PERSONAL"), false)), locked("Personal"), "the person sees it locked");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -3086,6 +3267,15 @@ pub(crate) mod tests {
         }
         assert!(logged.contains("<11 chars>"));
         assert_eq!(loggable(&params)["x"], 5);
+    }
+
+    #[test]
+    fn a_password_change_never_reaches_the_log() {
+        let params = json!({ "user": "gpuvm", "password": { "old": "OldSecret123", "new": "NewSecret456" } });
+        let logged = loggable(&params).to_string();
+        assert!(!logged.contains("OldSecret123") && !logged.contains("NewSecret456"), "{logged}");
+        assert_eq!(loggable(&params)["user"], "gpuvm");
+        assert!(SYSTEM_METHODS.contains(&"sys.password"));
     }
 
     #[test]

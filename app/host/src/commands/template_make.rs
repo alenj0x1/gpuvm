@@ -8,10 +8,10 @@ use serde_json::{json, Map, Value};
 
 use super::points;
 use super::power::{self, power_state};
-use super::templates::{self, bundled_stamp, file_hash, stale, WINGET_KEY};
-use super::transfer::{chain_bytes, now, remove_agent_secret};
-use crate::core::{acl, gb, json as js, paths, round, state, time, volume};
-use crate::hcs::{disk, machine};
+use super::templates::{self, bundled_stamp, hash_reader, stale, WINGET_KEY};
+use super::transfer::{chain_bytes, clean_copy, now};
+use crate::core::{acl, gb, json as js, paths, round, state, time};
+use crate::hcs::{disk, machine, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
 fn flag(args: &Args, key: &str) -> bool {
@@ -31,18 +31,12 @@ fn set_read_only(path: &Path, value: bool) {
 fn guest_stamp(volume: &Path, keys: &[String]) -> Result<Map<String, Value>, String> {
     let mut stamp = Map::new();
     for key in keys {
-        let mut cur = volume.to_path_buf();
-        for part in Path::new(key).components() {
-            cur.push(part);
-            if volume::is_link(&cur) {
-                return Err(format!("The VM's disk has a link at {}; nothing is written through it so nothing lands outside the VM.", cur.display()));
-            }
-            if !cur.exists() {
-                break;
-            }
-        }
-        let path = volume.join(key);
-        stamp.insert(key.clone(), if path.is_file() { json!(file_hash(&path)) } else { Value::Null });
+        // Opened by handle (a link on the way is refused, never followed) and hashed as a stream.
+        let hash = match safe::open_file(volume, Path::new(key))? {
+            Some(f) => json!(hash_reader(f)),
+            None => Value::Null,
+        };
+        stamp.insert(key.clone(), hash);
     }
     Ok(stamp)
 }
@@ -64,14 +58,14 @@ fn make(name: &str, vm_name: &str, saved: &Value, source: &Path, dir: &Path, ctx
         let attached = disk::attach(&target, false)?;
         let vol = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", target.display()))?;
         let vol = Path::new(&vol);
-        remove_agent_secret(vol)?;
+        clean_copy(vol)?;
         if keys.is_empty() { Value::Null } else { Value::Object(guest_stamp(vol, &keys)?) }
     };
     ctx.progress("Giving back the space Windows no longer uses");
     disk::compact(&target)?;
     set_read_only(&target, true);
     let streaming = match saved["streaming"].as_object() {
-        Some(s) => Value::Object(s.iter().filter(|(k, _)| !["pairedClient", "pairedAt"].iter().any(|x| x.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect()),
+        Some(s) => Value::Object(s.iter().filter(|(k, _)| !["pairedClient", "pairedAt", "viewerPairing"].iter().any(|x| x.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect()),
         None => Value::Null,
     };
     let (size, _) = disk::size_of(&target)?;
@@ -598,7 +592,7 @@ mod agent_templates {
         std::fs::write(host.join("sunshine.exe"), b"host file").unwrap();
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(vol.join(r"Program Files\Sunshine")).arg(&host).output().map(|o| o.status.success()).unwrap_or(false);
         assert!(made, "the test could not create a junction");
-        assert!(guest_stamp(&vol, &keys).unwrap_err().contains("has a link"));
+        assert!(guest_stamp(&vol, &keys).unwrap_err().contains("is a link"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

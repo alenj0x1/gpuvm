@@ -308,6 +308,7 @@ html:not([data-world="blocks"]) [data-seg="time"] { display: none; }
   .stack .chapter-text > .points { grid-column: 1; grid-row: auto; margin-top: 28px; }
   .sec.wide { grid-column: 1 / -1; }
   .sec-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sec-grid > .sec:last-child:nth-child(even) { grid-column: 1 / -1; }
   .news-pair { grid-column: 1 / -1; flex-direction: row; }
   .news-pair .news { flex: 1 1 0; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }

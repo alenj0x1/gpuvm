@@ -33,7 +33,7 @@ Cada cliente conectado aparece en **Agentes → Agentes conectados** con su nomb
 
 </Steps>
 
-Un agente crea máquinas desechables desde esas plantillas con `create_disposable`, hasta 3 por sesión. Una máquina desechable se borra con su disco al apagarse. Un agente también puede tomar una de tus máquinas de agente con `take_machine`; solo puede destruir las máquinas desechables que creó.
+Un agente crea máquinas desechables desde esas plantillas con `create_disposable`, hasta 3 por sesión. Encienden sin la GPU de tu PC, salvo que el agente pase `gpu: true`; un agente no puede darle la GPU a una máquina de ninguna otra forma. Una máquina desechable se borra con su disco al apagarse. Un agente también puede tomar una de tus máquinas de agente con `take_machine`; solo puede destruir las máquinas desechables que creó.
 
 ### El usuario de Windows del agente
 
@@ -79,7 +79,7 @@ Sobre la imagen de la máquina:
 
 **Agentes → Historial**, y la sección **Agente** de la página de cada máquina, listan cada sesión: qué agente, en qué máquinas, cuándo, cuánto duró, cuántas acciones, comandos, aprobaciones y archivos entregados, si tomaste el control y su grabación.
 
-Cada sesión de un agente se graba: H.264 a 30 cuadros por segundo, unos 0,3 a 1 GB por hora de trabajo del agente. **Ver grabación** la reproduce.
+Cada sesión de un agente se graba: H.264 a 30 cuadros por segundo, unos 0,3 a 1 GB por hora de trabajo del agente. **Ver grabación** la reproduce. Las grabaciones de una máquina con [bloqueo con contraseña](/docs/es/lock/) se quedan dentro de su disco cifrado.
 
 ## Límite por sesión
 
@@ -90,7 +90,7 @@ Las sesiones de los agentes no tienen límite por defecto; muestran lo que hicie
 | Herramienta | Qué hace |
 |---|---|
 | `list_templates` | Las plantillas desde las que se puede crear una máquina desechable. |
-| `create_disposable` | Crea una máquina desechable desde una plantilla, la enciende y la toma. |
+| `create_disposable` | Crea una máquina desechable desde una plantilla, la enciende y la toma. Opcionales `cpu`, `memoryGB` y `gpu` (por defecto `false`). |
 | `list_machines` | Las máquinas de GpuVM, su estado y si un agente puede usarlas. |
 | `take_machine` | Toma una máquina para esta conexión y la enciende si hace falta. |
 | `release_machine` | Libera una máquina para la persona u otro agente. |
@@ -124,6 +124,8 @@ Las herramientas de entrada y `screenshot` aceptan `delayMs` (hasta 10 s) para e
 ## Límite de seguridad
 
 La protección de GpuVM limita solo lo que pasa por MCP: el usuario estándar del agente, las solicitudes que respondes en GpuVM, los archivos que solo salen por la Bandeja de salida y tu control sobre la imagen. Un cliente que además tiene una terminal en este equipo, como Claude Code con Bash, actúa como tú en este equipo: GpuVM no puede limitar lo que hace fuera de MCP.
+
+Ningún agente puede usar una máquina con [bloqueo con contraseña](/docs/es/lock/) mientras está bloqueada: toda herramienta sobre ella responde que solo tú puedes desbloquearla, en GpuVM.
 
 <Aside type="caution">
 El texto de la pantalla y la salida de los comandos de la máquina llegan al modelo. Trata lo que hizo un agente en una máquina como cualquier cosa que viene de internet.

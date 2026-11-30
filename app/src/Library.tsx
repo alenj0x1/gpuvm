@@ -434,11 +434,14 @@ function Disks({ tabs, startJob, busy, notify, onOpenVm }: Pick<Props, "startJob
         const working = busy(d.name);
         return (
           <div className="card profile-card" key={d.path}>
-            <MiniCube className="profile-cube" kind="disk" fill={d.sizeGB ? d.fileGB / d.sizeGB : 0} />
+            <MiniCube className="profile-cube" kind="disk" fill={d.sizeGB ? Math.min(1, d.fileGB / d.sizeGB) : 0} />
             <div className="profile-text">
               <strong>{d.name}<span className={`tag ${d.vm ? "" : "free"}`}>{!d.vm ? t("Free") : d.vm === d.name ? t("In use") : t("In use by {vm}", { vm: d.vm })}</span></strong>
               <span className="profile-desc">
-                {[d.type === "Fixed" ? t("{gb} GB fixed", { gb: d.sizeGB }) : t("{gb} GB dynamic", { gb: d.sizeGB }), d.type !== "Fixed" && t("takes {gb} GB", { gb: d.fileGB }), d.edition].filter(Boolean).join(" · ")}
+                {(d.type === "Vault"
+                  ? [d.locked ? t("Locked") : d.sizeGB > 0 && t("{gb} GB dynamic", { gb: d.sizeGB }), t("takes {gb} GB", { gb: d.fileGB }), d.edition]
+                  : [d.type === "Fixed" ? t("{gb} GB fixed", { gb: d.sizeGB }) : t("{gb} GB dynamic", { gb: d.sizeGB }), d.type !== "Fixed" && t("takes {gb} GB", { gb: d.fileGB }), d.edition]
+                ).filter(Boolean).join(" · ")}
               </span>
             </div>
             <div className="profile-actions">

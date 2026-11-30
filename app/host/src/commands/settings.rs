@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::lifecycle;
 use super::power::{self, power_state};
-use crate::core::{gb, json as js, paths, profile, round, state, sys, time};
+use crate::core::{gb, gpu_share, json as js, paths, profile, round, state, sys, time};
 use crate::hcs::{cli, disk, machine, ops};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
@@ -87,8 +87,11 @@ pub(super) fn apply(root: &Path, name: &str, config: &Value, ctx: &mut Ctx) -> R
     }
     let memory = (config["vm"]["memoryGB"].as_f64().unwrap_or(0.0) as u64) * 1024;
     let cpus = config["vm"]["cpu"]["count"].as_u64().unwrap_or(0) as u32;
-    let gpu = cli::gpu_choice(gpu_choice(config), &ops::partitionable_gpus())?;
-    machine::set(&mut m, Some(memory), Some(cpus), Some(gpu), None)?;
+    let shared = state::load(root, name).map(|s| crate::core::gpu_share::shared(&s)).unwrap_or(true);
+    let gpu = if shared { cli::gpu_choice(gpu_choice(config), &ops::partitionable_gpus())? } else { Some(cli::NO_GPU.to_string()) };
+    if let Some(w) = machine::set(&mut m, Some(memory), Some(cpus), Some(gpu), None)? {
+        ctx.warning(&w);
+    }
     if let Some(size) = config["vm"]["disk"]["sizeGB"].as_u64().filter(|s| *s > 0) {
         expand_disk(root, &root.join(name).join("disk.vhdx"), size, ctx)?;
     }
@@ -158,9 +161,132 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     Ok(vec![json!({ "name": name, "state": power_state(&now) })])
 }
 
+// Set-GpuVMGpu: whether the machine shares this PC's GPU, changed with it off. Turning it on copies the GPU driver
+// when the machine doesn't have this PC's.
+pub fn set_gpu(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Shared", "ShutdownIfRunning", "Override"])?;
+    let name = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or("Cannot bind argument to parameter 'Name' because it is an empty string.")?;
+    let shared = match args.get("Shared") {
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("Cannot process argument transformation on parameter 'Shared'.".into()),
+    };
+    if shared {
+        if let Some(why) = gpu_share::host_block() {
+            return Err(why);
+        }
+    }
+    let root = paths::default_root()?;
+    let (m, saved) = load(&root, name)?;
+    // Other settings changed in the same shutdown, so the machine restarts once.
+    let over = args.get("Override").filter(|o| o.is_object());
+    if let Some(o) = over {
+        resolve(&saved, None, Some(o))?;
+    }
+    let running = power_state(&m) != "Off";
+    let restart = running && args.get("ShutdownIfRunning").is_some_and(js::truthy);
+    if running && !restart {
+        return Err(format!("{name} is running; its GPU changes with it off."));
+    }
+    if restart {
+        ctx.progress("Shutting down");
+        power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
+    }
+    let applied = (|| {
+        if power_state(&machine::load(&root, name)?) != "Off" {
+            return Err(format!("{name} didn't turn off; its GPU changes with it off."));
+        }
+        let mut changed = saved.clone();
+        changed["gpuShared"] = json!(shared);
+        power::sync_gpu(&root, name, &changed)?;
+        state::save(&root, name, &changed)?;
+        if let Some(o) = over {
+            set(&Map::from_iter([("Name".to_string(), json!(name)), ("Override".to_string(), o.clone())]), ctx)?;
+        }
+        let host = shared.then(|| sys::host_gpu(changed["config"]["gpu"]["match"].as_str().unwrap_or_default())).flatten();
+        if host.is_some_and(|g| !js::truthy(&changed["gpu"]) || changed["gpu"]["driverVersion"].as_str() != Some(g.driver_version.as_str())) {
+            ctx.progress("Copying the GPU driver to the machine");
+            let a = Map::from_iter([("Name".to_string(), json!(name)), ("Confirm".to_string(), json!(false))]);
+            if let Err(e) = super::maintenance::sync_driver(&a, ctx) {
+                ctx.warning(&format!("The GPU driver couldn't be copied to {name} ({e}); it is copied the next time you open it."));
+            }
+        }
+        Ok(())
+    })();
+    if restart {
+        ctx.progress("Starting");
+        let mut start = |ctx: &mut Ctx| {
+            let m = machine::load(&root, name)?;
+            power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))
+        };
+        let mut restore = |ctx: &mut Ctx| {
+            let back = restored(&saved, &state::load(&root, name)?);
+            state::save(&root, name, &back)?;
+            power::sync_gpu(&root, name, &back)?;
+            apply(&root, name, &back["config"], ctx)
+        };
+        start_or_restore(ctx, &mut start, &mut restore)?;
+    }
+    applied?;
+    Ok(vec![json!({ "name": name, "gpuShared": shared })])
+}
+
+// The state a failed start goes back to: the GPU setting and settings from before the change, keeping what the change
+// recorded besides them (a driver copied meanwhile).
+fn restored(before: &Value, now: &Value) -> Value {
+    let mut back = now.clone();
+    back["config"] = before["config"].clone();
+    match before.get("gpuShared") {
+        Some(v) => back["gpuShared"] = v.clone(),
+        None => {
+            if let Some(o) = back.as_object_mut() {
+                o.shift_remove("gpuShared");
+            }
+        }
+    }
+    back
+}
+
+// Starts the machine with what was applied; if it doesn't start, the previous settings come back and it starts with them.
+fn start_or_restore(ctx: &mut Ctx, start: &mut dyn FnMut(&mut Ctx) -> Result<(), String>, restore: &mut dyn FnMut(&mut Ctx) -> Result<(), String>) -> Result<(), String> {
+    if let Err(e) = start(ctx) {
+        ctx.warning(&format!("The VM didn't turn on with the new settings ({e}); the previous ones were restored."));
+        restore(ctx)?;
+        start(ctx)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gpu_change_that_doesnt_start_goes_back_to_the_previous_gpu_and_settings() {
+        let before = json!({ "gpuShared": true, "config": { "vm": { "memoryGB": 8, "cpu": { "count": 4 } } } });
+        let now = json!({ "gpuShared": false, "config": { "vm": { "memoryGB": 16, "cpu": { "count": 8 } } }, "gpu": { "driverVersion": "2" } });
+        assert_eq!(restored(&before, &now), json!({ "gpuShared": true, "config": { "vm": { "memoryGB": 8, "cpu": { "count": 4 } } }, "gpu": { "driverVersion": "2" } }));
+        let older = json!({ "config": { "vm": { "memoryGB": 8 } } });
+        assert!(restored(&older, &now).get("gpuShared").is_none(), "a machine from before the setting goes back to having none");
+
+        let id = json!(1);
+        let mut out = Vec::new();
+        let log = std::cell::RefCell::new(Vec::new());
+        let tries = std::cell::Cell::new(0);
+        let mut start = |_: &mut Ctx| { log.borrow_mut().push("start"); tries.set(tries.get() + 1); if tries.get() == 1 { Err("no memory".to_string()) } else { Ok(()) } };
+        let mut restore = |_: &mut Ctx| { log.borrow_mut().push("restore"); Ok(()) };
+        start_or_restore(&mut Ctx::new(&id, &mut out), &mut start, &mut restore).unwrap();
+        assert_eq!(*log.borrow(), ["start", "restore", "start"]);
+
+        log.borrow_mut().clear();
+        let mut fine = |_: &mut Ctx| { log.borrow_mut().push("start"); Ok(()) };
+        let mut never = |_: &mut Ctx| -> Result<(), String> { panic!("nothing to restore after a good start") };
+        start_or_restore(&mut Ctx::new(&id, &mut out), &mut fine, &mut never).unwrap();
+        assert_eq!(*log.borrow(), ["start"]);
+
+        let mut broken = |_: &mut Ctx| -> Result<(), String> { Err("still no memory".into()) };
+        let mut restore = |_: &mut Ctx| Ok(());
+        assert_eq!(start_or_restore(&mut Ctx::new(&id, &mut out), &mut broken, &mut restore).unwrap_err(), "still no memory");
+    }
 
     #[test]
     fn switching_profile_keeps_disk_folder_and_viewer_preferences() {

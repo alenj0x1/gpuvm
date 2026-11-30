@@ -55,6 +55,24 @@ function Remove-GpuVMItem {
     elseif ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
 }
 
+# Windows' tar.exe (bsdtar 3.8) skips any name its ANSI code page can't spell, so such names arrive as placeholders:
+# the map (JSON, [{ p = placeholder path; n = real name }], deepest first) gives each its real name back.
+function Restore-GpuVMNames {
+    param([Parameter(Mandatory)][string]$Staging, [Parameter(Mandatory)][string]$Map)
+    if (-not (Test-Path -LiteralPath $Map)) { return }
+    $list = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Map, [Text.Encoding]::UTF8))
+    foreach ($entry in $list) {
+        $name = "$($entry.n)"
+        $path = "$($entry.p)"
+        if ($name -in '', '.', '..' -or $name.IndexOfAny([char[]]'\/:') -ge 0 -or $path -eq '' -or ($path -split '\\') -contains '..') {
+            throw "The archive has an invalid name."
+        }
+        $from = Join-Path $Staging $path
+        $to = Join-Path (Split-Path $from -Parent) $name
+        if ([IO.Directory]::Exists($from)) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) }
+    }
+}
+
 function Test-GpuVMLockedAcl {
     param([Parameter(Mandatory)]$Acl)
     $admins = @($GpuVMAdminSid, $GpuVMSystemSid)

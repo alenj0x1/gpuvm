@@ -10,12 +10,12 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::driver::{self, FileSet};
-use super::maintenance::{copy_driver, no_link};
+use super::maintenance::copy_driver;
 use super::power::{self, power_state};
 use super::transfer::{install_agent, machine_from_disk, now};
 use crate::core::volume::{self, FolderMount, Part};
-use crate::core::{acl, dism, download, gb, json as js, lowprio, paths, profile, secure, state, sys};
-use crate::hcs::{disk, machine};
+use crate::core::{acl, dism, download, gb, gpu_share, json as js, lowprio, paths, profile, secure, state, sys};
+use crate::hcs::{disk, machine, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
 const BASE_FORMAT: u32 = 1;
@@ -198,81 +198,43 @@ fn streaming_payload_from(config: &Value, manifest: &Value, bundle: &Path, compo
     }))
 }
 
-fn icacls(args: &[&str]) -> bool {
-    use std::os::windows::process::CommandExt;
-    std::process::Command::new(paths::system_exe("icacls.exe")).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success())
+fn json_bytes(data: &Value) -> Result<Vec<u8>, String> {
+    // Line breaks as ConvertTo-Json writes them on Windows, as state::write does.
+    Ok((serde_json::to_string_pretty(data).map_err(|e| e.to_string())?.replace('\n', "\r\n") + "\r\n").into_bytes())
 }
 
-// Into a freshly applied image from an ISO the user chose: every place written is checked for links first, so
-// nothing the image carries (a junction to this PC's C:\Windows) is written through as administrator.
-fn copy_tree(volume: &Path, from: &Path, to: &Path) -> Result<(), String> {
-    no_link(volume, to)?;
-    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let target = to.join(entry.file_name());
-        no_link(volume, &target)?;
-        // GpuVM's own files (this PC's side): a folder that is a link is copied as the folder it points to, like Copy-Item did.
-        if std::fs::metadata(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?.is_dir() {
-            copy_tree(volume, &entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-    }
-    Ok(())
-}
-
-fn write_json(volume: &Path, path: &Path, data: &Value) -> Result<(), String> {
-    no_link(volume, path)?;
-    state::write(path, data)
-}
-
+// C:\GpuVM in the guest: Administrators and SYSTEM, Users may read.
+const GUEST_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)";
 // What GpuVM's guest runner keeps while a command runs (its arguments, Sunshine's web login): SYSTEM and
 // Administrators only, not the Users read access the rest of C:\GpuVM has.
-const RUN_DIR_ACL: [&str; 5] = ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "/Q"];
+const RUN_DIR_SDDL: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
-// Initialize-NewGuestWindows.
-fn prepare_guest(root: &Path, config: &Value, unattend_xml: &str, streaming: Option<&Streaming>, set: &FileSet, ctx: &mut Ctx) -> Result<(), String> {
+// Initialize-NewGuestWindows. Into a freshly applied image from an ISO the user chose, whose volume any local user can
+// reach through \\?\Volume{...} while it is attached: every write goes by handle, so a link the image carries or
+// someone plants (a junction to this PC's C:\Windows) is never written through as administrator.
+fn prepare_guest(root: &Path, config: &Value, unattend_xml: &str, streaming: Option<&Streaming>, set: Option<&FileSet>, ctx: &mut Ctx) -> Result<(), String> {
     ctx.progress("Preparing the unattended install and the guest scripts");
-    let panther = root.join(r"Windows\Panther");
-    no_link(root, &panther.join("unattend.xml"))?;
-    std::fs::create_dir_all(&panther).map_err(|e| e.to_string())?;
-    std::fs::write(panther.join("unattend.xml"), format!("{unattend_xml}\r\n")).map_err(|e| e.to_string())?;
-    let guest = root.join("GpuVM");
-    no_link(root, &guest)?;
-    std::fs::create_dir_all(&guest).map_err(|e| e.to_string())?;
-    no_link(root, &guest)?;
-    let g = guest.to_string_lossy().into_owned();
-    icacls(&[&g, "/setowner", "*S-1-5-32-544", "/Q"]);
-    if !icacls(&[&g, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/Q"]) {
-        return Err("Couldn't restrict the permissions of the guest's C:\\GpuVM.".into());
-    }
-    copy_tree(root, &paths::repo_root().join("guest"), &guest)?;
-    let run_dir = guest.join("hcs-run");
-    no_link(root, &run_dir)?;
-    std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
-    let r = run_dir.to_string_lossy().into_owned();
-    if !icacls(&[&r, RUN_DIR_ACL[0], RUN_DIR_ACL[1], RUN_DIR_ACL[2], RUN_DIR_ACL[3], RUN_DIR_ACL[4]]) {
-        return Err("Couldn't restrict the permissions of the guest's C:\\GpuVM\\hcs-run.".into());
-    }
-    write_json(root, &guest.join("guest-config.json"), &config["guest"])?;
+    safe::write_file(root, Path::new(r"Windows\Panther\unattend.xml"), format!("{unattend_xml}\r\n").as_bytes())?;
+    let guest = Path::new("GpuVM");
+    safe::make_folder(root, guest, Some(GUEST_DIR_SDDL)).map_err(|e| format!("Couldn't prepare the guest's C:\\GpuVM: {e}"))?;
+    safe::copy_tree(&paths::repo_root().join("guest"), root, guest, &mut |_| {})?;
+    safe::make_folder(root, &guest.join("hcs-run"), Some(RUN_DIR_SDDL)).map_err(|e| format!("Couldn't prepare the guest's C:\\GpuVM\\hcs-run: {e}"))?;
+    safe::write_file(root, &guest.join("guest-config.json"), &json_bytes(&config["guest"])?)?;
     if let Some(s) = streaming {
         for f in &s.files {
             if !f.sha256.is_empty() && !download::file_sha256(&f.source).unwrap_or_default().eq_ignore_ascii_case(&f.sha256) {
                 return Err(format!("The file {} changed since it was verified; it won't be copied to the VM.", f.source.display()));
             }
-            let target = guest.join(&f.destination);
-            let file = target.join(f.source.file_name().unwrap_or_default());
-            no_link(root, &file)?;
-            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-            no_link(root, &file)?;
-            std::fs::copy(&f.source, &file).map_err(|e| e.to_string())?;
+            let file = guest.join(&f.destination).join(f.source.file_name().unwrap_or_default());
+            safe::copy_file(&f.source, root, &file)?;
         }
-        write_json(root, &guest.join(r"streaming\streaming-config.json"), &s.config_json)?;
+        safe::write_file(root, &guest.join(r"streaming\streaming-config.json"), &json_bytes(&s.config_json)?)?;
     }
-    ctx.progress("Copying the GPU driver to the guest");
-    let (folders, files) = copy_driver(set, root)?;
-    ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
+    if let Some(set) = set {
+        ctx.progress("Copying the GPU driver to the guest");
+        let (folders, files) = copy_driver(set, root)?;
+        ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
+    }
     Ok(())
 }
 
@@ -385,12 +347,12 @@ fn machine_disk(path: &Path, size_gb: u64, base: &Path, prepare: &mut dyn FnMut(
     let (start, _, _) = volume::largest_basic(attached.number).map_err(|_| format!("The Windows partition wasn't found in {}.", path.display()))?;
     let vol = volume::volume_at(attached.number, start, Duration::from_secs(30))?;
     volume::grow_to_max(attached.number, &vol)?;
-    let mount = FolderMount::new(&vol)?;
-    if !mount.path.join(r"Windows\System32").is_dir() {
+    // Worked on through its volume path, by handle: a folder mount would itself be a link the safe writes refuse.
+    let root = Path::new(&vol);
+    if !safe::is_dir(root, Path::new(r"Windows\System32")) {
         return Err(format!("The partition in {} doesn't contain Windows.", path.display()));
     }
-    let done = prepare(&mount.path, ctx);
-    drop(mount);
+    let done = prepare(root, ctx);
     drop(attached);
     done
 }
@@ -511,35 +473,45 @@ fn clone_config(mut config: Value, meta: &Value) -> Value {
     config
 }
 
-// Reset-ClonedGuestIdentity: Sunshine makes a new identity and certificate when they are missing; never the
-// template's agent secret, each copy gets its own.
-fn reset_cloned_identity(volume: &Path) -> Result<(), String> {
-    let config = volume.join(r"Program Files\Sunshine\config");
+const SUNSHINE_CONFIG: &str = r"Program Files\Sunshine\config";
+const SUNSHINE_STATE_LIMIT: u64 = 1 << 20;
+
+// The web login as Sunshine stores it (httpcommon.cpp save_user_creds): the SHA-256 of password + salt, written by
+// util::hex, which puts the digest's bytes last to first, in upper case.
+fn sunshine_hash(password: &str, salt: &str) -> String {
+    crate::wire::sha256(format!("{password}{salt}").as_bytes()).iter().rev().map(|b| format!("{b:02X}")).collect()
+}
+
+// Reset-ClonedGuestIdentity: Sunshine makes a new identity and certificate when they are missing, and the copy gets
+// its own web login (`web`: user and password) instead of the template's; never the template's agent secret or its
+// answer file. Everything on the guest's volume is read and written by handle, never through a link.
+fn reset_cloned_identity(volume: &Path, web: Option<(&str, &str)>) -> Result<(), String> {
+    let config = Path::new(SUNSHINE_CONFIG);
     let state_path = config.join("sunshine_state.json");
-    let pems = [config.join(r"credentials\cacert.pem"), config.join(r"credentials\cakey.pem")];
-    for p in std::iter::once(&state_path).chain(pems.iter()) {
-        no_link(volume, p)?;
-    }
-    if state_path.exists() {
-        let mut s = js::read(&state_path)?;
-        if let Some(o) = s.as_object_mut() {
-            o.shift_remove("root");
+    let state = safe::read_json(volume, &state_path, SUNSHINE_STATE_LIMIT)?;
+    if state.is_some() || safe::is_dir(volume, config) {
+        let mut s = state.filter(Value::is_object).unwrap_or_else(|| json!({}));
+        let o = s.as_object_mut().unwrap();
+        o.shift_remove("root");
+        if let Some((user, password)) = web {
+            let salt: String = secure::random_password().chars().take(16).collect();
+            o.insert("username".into(), json!(user));
+            o.insert("password".into(), json!(sunshine_hash(password, &salt)));
+            o.insert("salt".into(), json!(salt));
         }
-        std::fs::write(&state_path, serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?.replace('\n', "\r\n")).map_err(|e| format!("{}: {e}", state_path.display()))?;
+        safe::replace_file(volume, &state_path, &serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?)?;
     }
-    for p in &pems {
-        if p.exists() {
-            std::fs::remove_file(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        }
+    for pem in [r"credentials\cacert.pem", r"credentials\cakey.pem"] {
+        safe::delete_file(volume, &config.join(pem))?;
     }
-    super::transfer::remove_agent_secret(volume)
+    super::transfer::clean_copy(volume)
 }
 
 const DISPOSABLE_RESERVE_GB: f64 = 20.0;
 const AGENT_MEMORY_GB: u64 = 4;
 
 #[allow(clippy::too_many_arguments)]
-fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, over: Option<&Value>, start: bool, disposable: bool, profile_given: bool, for_agent: bool, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, over: Option<&Value>, start: bool, disposable: bool, profile_given: bool, for_agent: bool, gpu: GpuAsk, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let base = super::templates::read(root, template)?;
     let meta = &base.meta;
     let over = if profile_given { over.cloned() } else { Some(template_machine_override(meta, over)) };
@@ -568,6 +540,7 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     if agent_copy {
         agent_copy_config(&mut config);
     }
+    let gpu = gpu.decide(disposable, agent_copy)?;
 
     // The HCS backend's Clone.
     if root.join(name).exists() {
@@ -576,13 +549,15 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     acl::init_root(root)?;
     ctx.progress(&format!("Creating the disk on top of the template '{template}'"));
     let layer = base.layers.last().cloned().ok_or("The template has no disk.")?;
-    let dir = machine_from_disk(root, name, &config, machine::DiskSource::Template(&layer))?;
+    let dir = machine_from_disk(root, name, &config, machine::DiskSource::Template(&layer), gpu)?;
+    // Each copy has its own Sunshine web login: a copy's guest can't sign in to its siblings' Sunshine.
+    let web = meta["streaming"].is_object().then(|| (meta["streaming"]["user"].as_str().filter(|u| !u.is_empty()).unwrap_or("gpuvm").to_string(), secure::random_password()));
     let agent = (|| {
         {
             let attached = disk::attach(&dir.join("disk.vhdx"), false)?;
             let vol = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", dir.join("disk.vhdx").display()))?;
             ctx.progress("Giving the copy its own streaming identity");
-            reset_cloned_identity(Path::new(&vol))?;
+            reset_cloned_identity(Path::new(&vol), web.as_ref().map(|(u, p)| (u.as_str(), p.as_str())))?;
         }
         install_agent(root, name, ctx)
     })();
@@ -596,11 +571,38 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
             return Err(e);
         }
     };
-    let saved = copy_state(name, template, &config, &dir, meta, agent, disposable, agent_copy, &super::templates::bundled_stamp());
+    let mut saved = copy_state(name, template, &config, &dir, meta, agent, disposable, agent_copy, &super::templates::bundled_stamp());
+    saved["gpuShared"] = json!(gpu);
+    if let Some((user, password)) = &web {
+        saved["streaming"]["user"] = json!(user);
+        saved["streaming"]["password"] = json!(secure::protect(password)?);
+    }
     state::save(root, name, &saved)?;
     ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
     let started = start.then(|| start_new(root, name, disposable, ctx));
     with_start(root, name, started, ctx)
+}
+
+// New-GpuVM's -Gpu: what was asked, or the default for the kind of machine. Never the GPU while Windows here lacks the
+// fix for the escape through it: asked for, that is refused; by default, the machine is made without it.
+struct GpuAsk {
+    asked: Option<bool>,
+    for_agents: bool,
+}
+
+impl GpuAsk {
+    fn decide(&self, disposable: bool, agent_copy: bool) -> Result<bool, String> {
+        decide_gpu(self.asked, gpu_share::default_for(disposable, self.for_agents || agent_copy), gpu_share::host_block())
+    }
+}
+
+pub(super) fn decide_gpu(asked: Option<bool>, default: bool, blocked: Option<String>) -> Result<bool, String> {
+    match (asked, blocked) {
+        (Some(true), Some(why)) => Err(why),
+        (Some(a), _) => Ok(a),
+        (None, Some(_)) => Ok(false),
+        (None, None) => Ok(default),
+    }
 }
 
 // An agent machine is isolated whatever its config says, and keeps the Hyper-V display for the agent.
@@ -631,7 +633,7 @@ fn copy_state(name: &str, template: &str, config: &Value, dir: &Path, meta: &Val
         "toolVersion": super::transfer::TOOL_VERSION,
         "edition": meta["edition"],
         "streaming": meta["streaming"],
-        "guest": meta["guest"],
+        "guest": super::guest_password::for_copy(&meta["guest"]),
         "pendingRename": true,
     });
     if js::truthy(&meta["gamepad"]) {
@@ -700,7 +702,7 @@ fn init_agent_use(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<
 }
 
 pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "IsoPath", "Profile", "Override", "Edition", "Credential", "Template", "Start", "Disposable", "Use", "AgentUser", "ForAgent", "Confirm", "WhatIf"])?;
+    only(args, &["Name", "IsoPath", "Profile", "Override", "Edition", "Credential", "Template", "Start", "Disposable", "Use", "AgentUser", "ForAgent", "Gpu", "Confirm", "WhatIf"])?;
     let whatif = flag(args, "WhatIf");
     let mut name = args.get("Name").and_then(Value::as_str).unwrap_or_default().to_string();
     if !name.is_empty() && !paths::valid_name(&name) {
@@ -722,6 +724,14 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     };
     let for_agent = flag(args, "ForAgent");
     let disposable = flag(args, "Disposable");
+    let gpu_ask = GpuAsk {
+        asked: match args.get("Gpu") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err("Cannot process argument transformation on parameter 'Gpu'.".into()),
+        },
+        for_agents: for_agent || use_.is_some(),
+    };
     let mut start = flag(args, "Start");
     if for_agent && template.is_none() {
         return Err("An agent session only makes copies of a template made for agents.".into());
@@ -755,7 +765,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         if whatif {
             return Ok(Vec::new());
         }
-        let made = from_template(&root, name, t, profile_name, over.as_ref(), start, disposable, args.contains_key("Profile"), for_agent, ctx)?;
+        let made = from_template(&root, name, t, profile_name, over.as_ref(), start, disposable, args.contains_key("Profile"), for_agent, gpu_ask, ctx)?;
         let Some(_) = use_ else { return Ok(made) };
         init_agent_use(&root, name, &agent_user, ctx)?;
         let started = made.first().filter(|m| m.get("started").is_some()).map(|m| json!({ "started": m["started"], "startError": m["startError"], "neededGB": m["neededGB"], "freeGB": m["freeGB"] }));
@@ -769,6 +779,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let edition = args.get("Edition").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| config["guest"]["edition"].as_str().unwrap_or_default().to_string());
     // The module asked for one in a console; the service has none to ask in.
     let Some(cred) = args.get("Credential").filter(|c| c["user"].is_string() && c["password"].is_string()) else { return Err("The VM needs a user name.".into()) };
+    let gpu_shared = gpu_ask.decide(false, false)?;
     let gpu_match = config["gpu"]["match"].as_str().unwrap_or_default().to_string();
     let host = sys::host_gpu(&gpu_match);
     let iso_full = paths::full(&iso);
@@ -801,15 +812,24 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("The folder {} already exists from an earlier attempt. Choose another name or delete it.", root.join(name).display()));
     }
     acl::init_root(&root)?;
-    let Some(gpu) = host else { return Err(format!("The GPU '{gpu_match}' wasn't found on the host.")) };
-    ctx.progress(&format!("Reading the files of driver {} for {}", gpu.driver_version, gpu.name));
-    let set = driver::file_set(&gpu.pnp_id, &gpu.driver_version)?;
+    let gpu = match host {
+        Some(g) if gpu_shared => Some(g),
+        None if gpu_shared => return Err(format!("The GPU '{gpu_match}' wasn't found on the host.")),
+        _ => None,
+    };
+    let set = match &gpu {
+        Some(g) => {
+            ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
+            Some(driver::file_set(&g.pnp_id, &g.driver_version)?)
+        }
+        None => None,
+    };
     let staging = root.join(format!(".staging-{name}.vhdx"));
     let made = (|| {
         let base = base_disk(&root, &image_file, &image, &language, ctx)?;
         let size_gb = config["vm"]["disk"]["sizeGB"].as_f64().unwrap_or(128.0) as u64;
-        machine_disk(&staging, size_gb, &base, &mut |win, ctx| prepare_guest(win, &config, &xml, streaming.as_ref(), &set, ctx), ctx)?;
-        let dir = machine_from_disk(&root, name, &config, machine::DiskSource::Own(&staging))?;
+        machine_disk(&staging, size_gb, &base, &mut |win, ctx| prepare_guest(win, &config, &xml, streaming.as_ref(), set.as_ref(), ctx), ctx)?;
+        let dir = machine_from_disk(&root, name, &config, machine::DiskSource::Own(&staging), gpu_shared)?;
         let agent = install_agent(&root, name, ctx)?;
         Ok::<(PathBuf, Value), String>((dir, agent))
     })();
@@ -834,13 +854,14 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         "config": config,
         "vmDir": dir,
         "vhdPath": dir.join("disk.vhdx"),
-        "gpu": { "name": gpu.name, "pnpDeviceId": gpu.pnp_id, "driverVersion": gpu.driver_version, "syncedAt": now() },
+        "gpu": gpu.as_ref().map(|g| json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() })),
+        "gpuShared": gpu_shared,
         "agentChannel": agent,
         "createdAt": now(),
         "toolVersion": super::transfer::TOOL_VERSION,
         "edition": image.name,
         "streaming": streaming.as_ref().map(|s| s.state.clone()).unwrap_or(Value::Null),
-        "guest": { "user": user, "password": secure::protect(password)? },
+        "guest": super::guest_password::record(&root, user, password)?,
         "pendingApps": pending,
     });
     state::save(&root, name, &saved)?;
@@ -877,13 +898,13 @@ mod tests {
             let vol = base.join(case);
             std::fs::create_dir_all(vol.join(link).parent().unwrap()).unwrap();
             junction(&vol.join(link));
-            let e = prepare_guest(&vol, &config, "<unattend/>", None, &set, &mut Ctx::new(&id, &mut sink)).unwrap_err();
-            assert!(e.contains("has a link"), "{case}: {e}");
+            let e = prepare_guest(&vol, &config, "<unattend/>", None, Some(&set), &mut Ctx::new(&id, &mut sink)).unwrap_err();
+            assert!(e.contains("is a link"), "{case}: {e}");
             assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "{case}: nothing written outside");
         }
         let vol = base.join("clean");
         std::fs::create_dir_all(vol.join(r"Windows\System32")).unwrap();
-        prepare_guest(&vol, &config, "<unattend/>", None, &set, &mut Ctx::new(&id, &mut sink)).unwrap();
+        prepare_guest(&vol, &config, "<unattend/>", None, Some(&set), &mut Ctx::new(&id, &mut sink)).unwrap();
         let acl = String::from_utf8_lossy(&std::process::Command::new(paths::system_exe("icacls.exe")).arg(vol.join(r"GpuVM\hcs-run")).output().unwrap().stdout).to_string();
         assert!(!acl.contains(r"BUILTIN\Users") && !acl.contains(r"BUILTIN\Usuarios") && acl.contains("SYSTEM") && acl.matches("(OI)(CI)(F)").count() == 2, "{acl}");
         let _ = std::process::Command::new(paths::system_exe("cmd.exe")).args(["/c", "rmdir", "/s", "/q"]).arg(&base).output();
@@ -914,11 +935,23 @@ mod tests {
         let agent = vol.join(r"ProgramData\GpuVM\Agent");
         std::fs::create_dir_all(&agent).unwrap();
         std::fs::write(agent.join("secret"), "s").unwrap();
-        reset_cloned_identity(&vol).unwrap();
+        reset_cloned_identity(&vol, None).unwrap();
         assert_eq!(js::read(&config.join("sunshine_state.json")).unwrap(), json!({ "username": "gpuvm" }));
         assert!(!config.join(r"credentials\cacert.pem").exists() && !config.join(r"credentials\cakey.pem").exists());
         assert!(!agent.join("secret").exists());
         std::fs::remove_dir_all(&vol).unwrap();
+    }
+
+    #[test]
+    fn a_new_machine_gets_the_gpu_asked_for_or_its_kinds_default_never_on_an_unpatched_host() {
+        assert_eq!(decide_gpu(None, true, None), Ok(true));
+        assert_eq!(decide_gpu(None, false, None), Ok(false));
+        assert_eq!(decide_gpu(Some(true), false, None), Ok(true));
+        assert_eq!(decide_gpu(Some(false), true, None), Ok(false));
+        let why = Some("lacks the update".to_string());
+        assert_eq!(decide_gpu(None, true, why.clone()), Ok(false));
+        assert_eq!(decide_gpu(Some(false), true, why.clone()), Ok(false));
+        assert_eq!(decide_gpu(Some(true), true, why), Err("lacks the update".to_string()));
     }
 
     #[test]
@@ -997,6 +1030,7 @@ mod copies {
         let other = copy_state("c2", "tpl", &json!({}), Path::new(r"C:\GpuVM\c2"), &plain, Value::Null, false, false, &Map::new());
         assert!(other.get("use").is_none() && other.get("agent").is_none() && other.get("disposable").is_none(), "other copies are untouched");
         assert_eq!(other["pendingRename"], json!(true));
+        assert_eq!(other["guest"], json!({ "user": "gpuvm", "rotate": true }), "each copy gets its own Windows password");
     }
 
     #[test]
@@ -1046,10 +1080,16 @@ mod copies {
         for pem in ["cacert.pem", "cakey.pem"] {
             std::fs::write(config.join("credentials").join(pem), b"pem").unwrap();
         }
-        reset_cloned_identity(&vol).unwrap();
+        std::fs::create_dir_all(vol.join(r"Windows\Panther")).unwrap();
+        std::fs::write(vol.join(r"Windows\Panther\unattend.xml"), b"<Password>").unwrap();
+        reset_cloned_identity(&vol, Some(("gpuvm", "copy-password"))).unwrap();
         let state = js::read(&config.join("sunshine_state.json")).unwrap();
-        assert!(state.get("root").is_none() && state["username"] == json!("gpuvm"), "the web credentials stay");
+        assert!(state.get("root").is_none() && state["username"] == json!("gpuvm"));
+        let salt = state["salt"].as_str().unwrap();
+        assert_eq!(salt.len(), 16);
+        assert_eq!(state["password"], json!(sunshine_hash("copy-password", salt)), "the copy's own web login, not the template's");
         assert!(!config.join(r"credentials\cakey.pem").exists() && !config.join(r"credentials\cacert.pem").exists());
+        assert!(!vol.join(r"Windows\Panther\unattend.xml").exists(), "no Windows password in the copy's answer file");
 
         // The guest replaced its config folder with a link towards the host.
         let outside = root.join("host");
@@ -1057,8 +1097,17 @@ mod copies {
         std::fs::write(outside.join(r"credentials\cakey.pem"), b"host key").unwrap();
         std::fs::remove_dir_all(&config).unwrap();
         junction(&config, &outside);
-        assert!(reset_cloned_identity(&vol).unwrap_err().contains("has a link"));
+        assert!(reset_cloned_identity(&vol, Some(("gpuvm", "x"))).unwrap_err().contains("is a link"));
         assert_eq!(std::fs::read(outside.join(r"credentials\cakey.pem")).unwrap(), b"host key");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Sunshine's own hash (src/httpcommon.cpp: util::hex(crypto::hash(password + salt))): the digest's bytes from last
+    // to first, upper case. Checked against SHA-256("abc") = ba7816bf...15ad.
+    #[test]
+    fn sunshine_hashes_its_web_login_with_the_digest_reversed() {
+        let h = sunshine_hash("ab", "c");
+        assert_eq!(h.len(), 64);
+        assert!(h.starts_with("AD1500F2") && h.ends_with("BF1678BA"), "{h}");
     }
 }

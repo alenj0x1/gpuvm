@@ -37,6 +37,7 @@ impl Drop for Pipe {
 struct Viewer {
     pipe: Pipe,
     child: crate::lowbox::LowChild,
+    sandbox: String,
     raise_until: Mutex<Option<Instant>>,
     write: Mutex<()>,
     hwnd: AtomicIsize,
@@ -127,6 +128,31 @@ pub fn raise_embedded(app: &AppHandle) {
             }
         }
     }
+}
+
+/// A picture already on screen but covered by another program comes back in front, leaving that program the keyboard.
+pub fn raise_picture(app: &AppHandle, vm: &str) {
+    let Some(viewer) = viewers().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    let hwnd = viewer.hwnd.load(Ordering::Relaxed);
+    if hwnd == 0 || !viewer.visible.load(Ordering::Relaxed) || !window_of(hwnd, viewer.child.pid) {
+        return;
+    }
+    if viewer.embed && !viewer.full_now.load(Ordering::Relaxed) {
+        crate::raise_main_quietly(app);
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || raise_embedded(&a));
+        return;
+    }
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        use tauri::Manager;
+        raise_without_focus(hwnd, false);
+        for label in [crate::status::LABEL, "agent-dock", "agent-live", crate::overlay::LABEL] {
+            if let Some(w) = a.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false)) {
+                crate::overlay::raise_over(&w, hwnd);
+            }
+        }
+    });
 }
 
 // While a picture is inside the window, out of full screen: anything that brings the main window forward afterwards
@@ -404,11 +430,29 @@ fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn open_blocking(app: AppHandle, vm: String, exe: PathBuf, arguments: Vec<String>, embed: bool, full_screen: bool) -> Result<u32, String> {
+// The machine's pairing identity, kept by the service (never on disk where the viewer or another Low process could
+// read it); the viewer gets it through an inherited pipe and holds it in memory only.
+fn viewer_identity(vm: &str) -> Result<Vec<u8>, String> {
+    let mut conn = crate::backend::connect()?;
+    let request = json!({ "id": format!("viewer-identity-{vm}"), "cmd": "Get-GpuVMViewerIdentity", "args": { "Name": vm } });
+    let result = conn.call(&request, |_| {})?;
+    if result["ok"] != true {
+        return Err(result["error"].as_str().unwrap_or("The viewer isn't paired with this machine.").to_string());
+    }
+    let data = &result["data"];
+    let identity = if data.is_array() { &data[0] } else { data };
+    if !identity["cert"].is_string() || !identity["key"].is_string() {
+        return Err("The viewer isn't paired with this machine.".into());
+    }
+    Ok(json!({ "cert": identity["cert"], "key": identity["key"] }).to_string().into_bytes())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, arguments: Vec<String>, embed: bool, full_screen: bool, identity: &[u8]) -> Result<u32, String> {
     let pipe_name = format!(r"\\.\pipe\gpuvm-viewer-{}", random_hex(16)?);
     let token = random_hex(32)?;
-    // This user only; the Low label lets the Low viewer open it.
-    let sddl = format!("D:P(A;;GA;;;{})S:(ML;;NW;;;LW)", current_user_sid()?);
+    // This user, and only through this machine's sandbox; the Low label lets the sandboxed viewer open it.
+    let sddl = format!("D:P(A;;GA;;;{})(A;;GA;;;{})S:(ML;;NW;;;LW)", current_user_sid()?, crate::lowbox::package_sid(sandbox)?);
     let mut sd = std::ptr::null_mut();
     // SAFETY: valid NUL-terminated SDDL; the descriptor is freed after the pipe is created.
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(&sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
@@ -428,10 +472,18 @@ fn open_blocking(app: AppHandle, vm: String, exe: PathBuf, arguments: Vec<String
     let pipe = Pipe(handle);
 
     const TOKEN_VAR: &str = "GPUVM_VIEWER_TOKEN";
-    let mut all = arguments.clone();
-    all.extend(["--gpuvm-pipe".into(), pipe_name.clone(), "--gpuvm-token-env".into(), TOKEN_VAR.into()]);
     let _ = APP.set(app.clone());
-    let child = crate::lowbox::spawn_low(&exe, &all, &[(TOKEN_VAR, token.as_str())])?;
+    crate::lowbox::remove_legacy_identity();
+    let mut keys = crate::lowbox::ChildPipe::new(true)?;
+    if !keys.write_all(identity) {
+        return Err("Couldn't prepare the viewer's identity.".into());
+    }
+    keys.close_ours();
+    let mut all = arguments.clone();
+    all.extend(["--gpuvm-pipe".into(), pipe_name.clone(), "--gpuvm-token-env".into(), TOKEN_VAR.into(), "--gpuvm-identity-in".into(), keys.child_value()]);
+    let child = crate::lowbox::spawn_low(sandbox, &exe, &all, &[(TOKEN_VAR, token.as_str())], &[keys.child]);
+    drop(keys);
+    let child = child?;
     let pid = child.pid;
 
     let refuse = |message: &str| -> Result<u32, String> {
@@ -460,8 +512,9 @@ fn open_blocking(app: AppHandle, vm: String, exe: PathBuf, arguments: Vec<String
     }
     drop(token);
 
-    let viewer = Arc::new(Viewer { pipe, child, raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false) });
+    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false) });
     viewers().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
+    crate::dropzone::watch(&app);
     let _ = app.emit("viewer", json!({ "vm": vm, "msg": { "type": "opened", "pid": pid } }));
     send_raw(&viewer, &crate::capture::setup_message());
 
@@ -533,7 +586,8 @@ fn open_blocking(app: AppHandle, vm: String, exe: PathBuf, arguments: Vec<String
             crate::agent::on_viewer(&app, &vm, &msg);
             crate::status::on_viewer(&app, &vm, &msg);
             crate::live::on_viewer(&app, &vm, &msg);
-            if kind == "first-frame" && !background(&vm) {
+            let sent_home = viewer.revealed.load(Ordering::Relaxed) && !viewer.visible.load(Ordering::Relaxed);
+            if kind == "first-frame" && !background(&vm) && !sent_home {
                 publish_state(&vm, "picture");
             }
             if kind == "first-frame" && background(&vm) && !viewer.first_frame.swap(true, Ordering::AcqRel) {
@@ -660,8 +714,24 @@ pub(crate) fn publish_state(vm: &str, state: &str) {
     }
 }
 
+/// A locked machine leaves the viewers' state file.
+pub(crate) fn forget_state(vm: &str) {
+    let Some(path) = viewer_state_path() else { return };
+    let _guard = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let Value::Object(mut all) = read_viewer_states() else { return };
+    if all.remove(&vm.to_lowercase()).is_none() {
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, Value::Object(all).to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
 // At start no viewer is open: a state left by a previous run would tell an agent the person sees a machine.
 pub(crate) fn reset_states() {
+    // Every machine's sandbox exists before the service pairs a viewer in it (the service never creates one).
+    crate::sandbox::start();
     let Some(path) = viewer_state_path() else { return };
     let _guard = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let Value::Object(all) = read_viewer_states() else { return };
@@ -727,7 +797,15 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
         arguments.push(format!("{hwnd},{x},{y},{w},{h}"));
     }
     let embed = arguments.iter().any(|a| a == "--gpuvm-embed");
-    if let Err(e) = open_blocking(app.clone(), vm.to_string(), exe.clone(), arguments.clone(), embed, full_screen) {
+    let identity = match crate::sandbox::sandbox_for(vm).and_then(|s| viewer_identity(vm).map(|i| (s, i))) {
+        Ok(i) => i,
+        Err(e) => {
+            WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
+            return Err(e);
+        }
+    };
+    let (sandbox, identity) = identity;
+    if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), arguments.clone(), embed, full_screen, &identity) {
         WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
         return Err(e);
     }
@@ -759,7 +837,7 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
                 crate::capture::on_recording(vm, false);
                 crate::agent::viewer_replaced(vm);
                 let args = with_embed(app, arguments.clone());
-                if let Err(e) = open_blocking(app.clone(), vm.to_string(), exe.clone(), args, embed, full_screen) {
+                if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), args, embed, full_screen, &identity) {
                     break json!({ "type": "error", "message": e });
                 }
             }
@@ -823,6 +901,28 @@ pub fn viewer_hwnd(vm: &str) -> Option<isize> {
     window_of(hwnd, viewer.child.pid).then_some(hwnd)
 }
 
+/// The machine whose picture is on screen under the pointer, not covered by another window.
+pub fn picture_at_cursor() -> Option<String> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: plain queries on the pointer and the window under it.
+    let root = unsafe {
+        if GetCursorPos(&mut p) == 0 {
+            return None;
+        }
+        GetAncestor(WindowFromPoint(p), GA_ROOT) as isize
+    };
+    if root == 0 {
+        return None;
+    }
+    let vm = viewers().as_ref()?.iter()
+        .find(|(_, v)| v.visible.load(Ordering::Relaxed) && v.hwnd.load(Ordering::Relaxed) == root && window_of(root, v.child.pid))
+        .map(|(name, _)| name.clone())?;
+    let (x, y, w, h) = crate::overlay::picture_rect(root, &vm)?;
+    (p.x >= x && p.x < x + w && p.y >= y && p.y < y + h).then_some(vm)
+}
+
 pub fn allow_viewer_foreground(vm: &str) {
     if let Some(pid) = viewers().as_ref().and_then(|v| v.get(vm)).map(|v| v.child.pid) {
         allow_foreground(pid);
@@ -869,6 +969,8 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     crate::overlay::hide_all(&app, &vm);
     let viewer = viewers().as_ref().and_then(|v| v.get(&vm).cloned()).ok_or("This machine's viewer isn't open.")?;
     viewer.visible.store(false, Ordering::Relaxed);
+    // Sent Home before its first picture: it isn't revealed late.
+    viewer.revealed.store(true, Ordering::Relaxed);
     // Connected behind Home is not the person seeing it: an agent's open_viewer has to bring it back.
     publish_state(&vm, "hidden");
     crate::status::refresh(&app);
@@ -1066,6 +1168,16 @@ pub fn foreground_vm() -> Option<String> {
     let foreground = unsafe { GetForegroundWindow() } as isize;
     let all = viewers();
     all.as_ref()?.iter().find(|(_, v)| v.hwnd.load(Ordering::Relaxed) == foreground && window_of(foreground, v.child.pid)).map(|(name, _)| name.clone())
+}
+
+/// The sandbox the machine's open viewer runs in.
+pub fn sandbox_of(vm: &str) -> Option<String> {
+    viewers().as_ref()?.get(vm).map(|v| v.sandbox.clone())
+}
+
+/// The sandboxes open viewers run in.
+pub fn open_sandboxes() -> Vec<String> {
+    viewers().as_ref().map(|v| v.values().map(|x| x.sandbox.clone()).collect()).unwrap_or_default()
 }
 
 #[tauri::command]

@@ -71,7 +71,7 @@ fn powershell_environment() -> Result<Vec<(String, String)>, String> {
 }
 
 // Windows PowerShell (part of Windows) runs a fixed script; its last line is the answer.
-fn windows_powershell(script: &str) -> Result<String, String> {
+pub(crate) fn windows_powershell(script: &str) -> Result<String, String> {
     let exe = paths::system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
     let env = powershell_environment()?;
     let modules = &env.iter().find(|(k, _)| k == "PSModulePath").map(|(_, v)| v.clone()).unwrap_or_default();
@@ -121,7 +121,7 @@ type Register<'a> = dyn FnMut(&Path, &str, &Value, &mut Ctx) -> Result<Value, St
 
 // GpuVM's machine around the disk, and its agent; the record goes again when the agent can't be installed.
 fn register(root: &Path, name: &str, config: &Value, ctx: &mut Ctx) -> Result<Value, String> {
-    machine_from_disk(root, name, config, machine::DiskSource::InPlace)?;
+    machine_from_disk(root, name, config, machine::DiskSource::InPlace, true)?;
     install_agent(root, name, ctx).inspect_err(|_| {
         let _ = std::fs::remove_file(root.join(name).join("hcs-machine.json"));
     })

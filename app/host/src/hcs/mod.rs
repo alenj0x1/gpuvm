@@ -12,6 +12,8 @@ pub mod ops;
 pub mod relay;
 pub mod safe;
 pub mod spec;
+pub mod viewer_net;
+pub mod wan;
 pub mod wfp;
 
 #[cfg(test)]

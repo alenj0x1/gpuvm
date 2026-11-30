@@ -17,6 +17,10 @@ if (-not $cancel) {
         if (-not $ok) { try { $p.Kill() } catch { }; $err = "tar $(if ($p.HasExited) { $p.ExitCode } else { 'still running' }): $("$($stderr.Result)".Trim())" }
     }
     else { $ok = $true }
+    if ($ok) {
+        try { Restore-GpuVMNames -Staging $r.staging -Map (Join-Path (Split-Path $r.archive -Parent) 'names.json') }
+        catch { $ok = $false; $err = "$($_.Exception.Message)" }
+    }
 }
 Remove-GpuVMFolder -Path (Split-Path $r.archive -Parent)
 $names = @()

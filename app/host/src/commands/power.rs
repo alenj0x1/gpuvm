@@ -63,7 +63,22 @@ pub fn sync_isolation(root: &Path, name: &str, saved: Option<&Value>, ctx: &mut 
         ctx.warning(&format!("The VM '{name}' is running: it keeps network isolation until it starts again."));
         return Ok(());
     }
-    machine::set(&mut m, None, None, None, Some(want))
+    machine::set(&mut m, None, None, None, Some(want)).map(drop)
+}
+
+// The machine's record follows its GPU setting while it is off; a running machine changes when it starts again.
+pub fn sync_gpu(root: &Path, name: &str, saved: &Value) -> Result<(), String> {
+    let Ok(mut m) = machine::load(root, name) else { return Ok(()) };
+    let want = crate::core::gpu_share::shared(saved);
+    if want == has_gpu(&m) || machine::running(&m).is_some() {
+        return Ok(());
+    }
+    let gpu = if want {
+        crate::hcs::cli::gpu_choice(super::transfer::gpu_choice(&saved["config"]), &crate::hcs::ops::partitionable_gpus())?
+    } else {
+        Some(crate::hcs::cli::NO_GPU.to_string())
+    };
+    machine::set(&mut m, None, None, Some(gpu), None).map(drop)
 }
 
 // A power change: with the GPU's turn when the machine has the GPU, and (when asked) until Windows answers.
@@ -107,9 +122,33 @@ impl<G, Turn: FnOnce(&mut Ctx) -> G, Up: FnMut() -> bool> Steps<G, Turn, Up> {
     }
 }
 
+// A machine whose agent is older than the one this GpuVM ships gets the new one before it starts: its disk is written
+// only with it off. Machines made before an agent version learn its new methods this way.
+fn refresh_agent_if_old(root: &Path, name: &str, saved: Option<&Value>, ctx: &mut Ctx) {
+    let Some(channel) = saved.map(|s| &s["agentChannel"]).filter(|c| c.is_object()) else { return };
+    let Ok((exe, Some(bundled))) = super::transfer::agent_package() else { return };
+    if !super::agent_setup::older(channel["version"].as_str().unwrap_or_default(), &bundled) {
+        return;
+    }
+    ctx.progress("Updating GpuVM's agent in the machine");
+    let done = load(root, name).and_then(|m| machine::refresh_agent(&m, &exe)).and_then(|_| {
+        let mut s = state::load(root, name)?;
+        s["agentChannel"]["version"] = json!(bundled);
+        s["agentChannel"]["updatedAt"] = json!(super::transfer::now());
+        state::save(root, name, &s)
+    });
+    if let Err(e) = done {
+        ctx.warning(&format!("Couldn't update GpuVM's agent in the machine: {e}"));
+    }
+}
+
 pub fn start_machine(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
     let saved = state::load(root, name).ok();
+    refresh_agent_if_old(root, name, saved.as_ref(), ctx);
     sync_isolation(root, name, saved.as_ref(), ctx)?;
+    if let Some(s) = &saved {
+        sync_gpu(root, name, s)?;
+    }
     let mut m = load(root, name)?;
     let started = machine::start(&mut m)?;
     if let Err(gpu) = &started.gpu {

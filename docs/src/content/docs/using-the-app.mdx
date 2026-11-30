@@ -68,7 +68,7 @@ Each game and mode keeps its best score.
 
 2. **Starting point:** **Install Windows**, **From template** (when you have [templates](#templates)) or **From a file** (a machine [exported](#export-and-import) as `.gpuvm`), and a profile: **Balanced** (`balanced`), **Maximum performance** (`max-performance`, the default) or one of your own. The profile fills in everything below, including its ISO, apps and use; see [Profiles](/docs/profiles/). From a template the machine is ready in seconds and only needs the name; Windows, its apps, cleanup level and password come from the template.
 
-3. **Resources:** threads, memory and disk. The disk stops at what fits on the drive once every machine's disk there is full, keeping 20 GB for Windows.
+3. **Resources:** threads, memory, disk and GPU. The disk stops at what fits on the drive once every machine's disk there is full, keeping 20 GB for Windows. **GPU** is **Shared with your PC** for your own machines and **None** for disposable machines and machines for agents; you can change it.
 
 4. **Windows and account:** the **Windows image** (the ISOs you already used or added first, then the ones in your Downloads and Desktop folders, or **Find another ISO**), the **User** (`gpuvm` by default; up to 20 letters, numbers, dots or hyphens, names Windows reserves are rejected) and the **Password**, at least 6 characters, typed twice.
 
@@ -172,7 +172,7 @@ The **Capture** widget and these shortcuts work on the machine's picture:
 | **Ctrl+Alt+Shift+R** | Starts or stops recording. |
 | **Ctrl+Alt+Shift+B** | Saves the last 30 seconds. |
 
-They are saved without re-encoding, in `Pictures\GpuVM\<machine>` and `Videos\GpuVM\<machine>`. **Settings → Captures** changes the folders and turns on **Save the last 30 s** (off by default: the viewer keeps those seconds in memory, about 130 MB at 35 Mb/s).
+They are saved without re-encoding, in `Pictures\GpuVM\<machine>` and `Videos\GpuVM\<machine>`; those of a machine with a [password lock](/docs/lock/#captures) stay inside its encrypted disk instead. **Settings → Captures** changes the folders and turns on **Save the last 30 s** (off by default: the viewer keeps those seconds in memory, about 130 MB at 35 Mb/s).
 
 ## Status notch
 
@@ -191,8 +191,14 @@ The **Machine** section, for machines created with GpuVM:
 - **Disk:** grows the disk (it can't shrink). A dynamic disk grows as the machine writes, so the slider stops at what fits once every machine's disk on that drive is full, keeping 20 GB for Windows; the bar below shows this machine's disk, the room reserved for the others and what would be left. A machine built on a template has the template's size. Windows' C: drive grows on its own the next time it opens.
 - **Network:**
   - **Internet only** (the default): the machine reaches neither this PC nor your local network, except for what the stream needs. The machine gets a network of its own with only this PC, and its internet goes through GpuVM's service, which only connects to public addresses. The rules live outside the machine, so an infected machine can't remove them. See [Network isolation](/docs/architecture/#network-isolation).
-  - **Internet and local network**: the machine reaches this PC and the rest of your network. Use it only when you need it, for example for a NAS.
+  - **Internet and local network**: the machine reaches the other devices on your network, but not this PC. Use it only when you need it, for example for a NAS.
+- **GPU:**
+  - **Shared with your PC**: faster graphics, games and GPU apps; the machine talks to your PC's graphics driver and kernel. The default for your own machines.
+  - **None**: basic graphics drawn by the processor, and the picture still streams (encoded in software). The machine can't reach your PC's graphics driver. The default for disposable machines and machines for agents.
+
+  No machine gets the GPU while this PC's Windows lacks the July 2026 security update for the shared GPU (CVE-2026-50382), or when GpuVM can't confirm it has it; the option says why and stays on **None**. See [The GPU, per machine](/docs/architecture/#the-gpu-per-machine).
 - **Shared disks** (when you have one): each disk with what it is for, how full it is and where it is connected. See [Shared disks](#shared-disks).
+- **Lock with a password** (Windows Pro, Enterprise or Education): encrypts the machine's disk, restore points, captures and settings on this PC, so it only opens with your password or its recovery key. Once it has a lock, this is where **Lock now**, **Change password**, **Remove the lock** and its **Captures** are. See [Password lock](/docs/lock/).
 
 Processor, memory, GPU and disk need the machine off: if it's running the button reads **Shut down and apply**, which validates, shuts it down, applies and starts it again. If it can't start again (for example, not enough free memory), the previous settings are restored. **Discard** drops what you changed.
 
@@ -279,6 +285,14 @@ On the cube, while this section is in view:
 
 If GpuVM doesn't have the machine's Windows password (for example, after rebuilding its state with `repair`), the page shows a card asking for it, for the machine's user. It is saved encrypted with DPAPI and lets GpuVM fix things inside the machine through GpuVM's agent (without network and without asking you): waiting for setup to finish, moving the session back to the GPU display, setting the display resolution, installing gamepad support and answering administrator prompts. Machines created from the app already have it.
 
+Once GpuVM has it, the **Windows** section starts with a **Windows password** row for the machine's account:
+
+- **Show** reveals it in place and **Copy** copies it. The copy is marked private: GpuVM never sends it into a machine, Windows keeps it out of its clipboard history and cloud clipboard, and it is emptied after 30 seconds unless you copied something else meanwhile.
+- **New password** gives a running machine a new random password (32 characters), changed inside Windows by GpuVM's agent with the old one, so what Windows keeps under the account's password stays readable. The automatic sign-in follows it.
+- **Update the saved password** (the pencil) is for when you changed the password yourself inside the machine: GpuVM checks the new one against the account while the machine runs, and saves it.
+
+**Each copy of a template has its own password.** A new copy starts with its template's account and password and gets a new random one as soon as its Windows is ready, whether you open it or not and with the app closed too (the GpuVM service does it while you are signed in to Windows): when the account is signed in, or ten minutes after it started when that account doesn't sign in on its own (a copy for agents signs in as `agent`). Copies made before this keep the template's password. The row says when other machines have the same password, the template's source machine included while a copy still has it, and **New password** gives that machine its own. Only the GpuVM app can show or change a machine's password: the console, agents and MCP are refused.
+
 ## Driver notice
 
 If the machine's NVIDIA driver differs from the host's, a notice says so. It updates on its own the next time you start the machine from the app, or right away with **Update now** or **Shut down and update**.
@@ -323,7 +337,7 @@ Each template card shows the machine it came from, its size and the machines bui
 
 ### Disposable machines
 
-**Open disposable** on a template card makes a copy that is deleted with its disk when it shuts down, to try something without touching your machines. **Disposable** under **Create machine → From template** does the same. [Agents](/docs/agents/) work on disposable machines too.
+**Open disposable** on a template card makes a copy that is deleted with its disk when it shuts down, to try something without touching your machines. **Disposable** under **Create machine → From template** does the same. [Agents](/docs/agents/) work on disposable machines too. Disposable machines are made without the GPU unless you pick it.
 
 ## Export and import
 
@@ -357,7 +371,9 @@ The copy only goes from this PC to the disk. Before writing, GpuVM checks that t
   - **When closing the window:** **Quit completely** (the default) or **Stay in the tray**: closing the window hides it and GpuVM keeps running next to the clock, so jobs in progress continue. The tray icon's menu has **Open GpuVM** and **Quit**; a left click on it opens the window again.
   - **When quitting GpuVM:** **Leave them on** (the default) or **Shut them down**: quitting shuts down every running GpuVM machine cleanly, like the Start menu inside Windows, and frees its memory. GpuVM closes at once; the shutdown continues in the background.
   - **Going back to Home from a machine:** **Keep it connected** (the default: opening it again goes straight back to its picture, and meanwhile it uses a little of this PC's GPU) or **Disconnect it**.
-- **Machines** (with more than one monitor): **Open machines on** Windows' main monitor (the default) or a monitor by its name. Each machine can have its own in its options. In full screen, the machine's picture goes to that monitor.
+- **Machines:**
+  - **Open machines on** (with more than one monitor): Windows' main monitor (the default) or a monitor by its name. Each machine can have its own in its options. In full screen, the machine's picture goes to that monitor.
+  - **Lock after inactivity:** how long a machine with a [password lock](/docs/lock/#when-it-locks) can go unused before it shuts down and locks: **Never**, 5, 15 or 30 minutes (the default), 1 or 2 hours. On Windows Home it says the lock needs another edition.
 - **Agents:** **Take control**, **Time to answer** and **Session limit**. See [Agents](/docs/agents/).
 - **Captures:** the screenshots and videos folders and **Save the last 30 s** ([Captures](#captures)).
 - **Service**, the Windows service that runs the machines for the app:

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-pub const METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp"];
+pub const METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp", "sys.password"];
 const MAX_FILE: usize = 16 << 20;
 const OUTPUT_CAP: usize = 1 << 20;
 const OUTPUT_TAIL: usize = 256 << 10;
@@ -98,6 +98,7 @@ pub fn handle(method: &str, params: &Value, blob: Option<Vec<u8>>) -> Reply {
         }
         "sys.net" => crate::net::configure(params).map(|v| (v, None)).map_err(failed),
         "sys.kvp" => kvp(params),
+        "sys.password" => crate::password::change(params),
         _ => Err(bad("unknown method")),
     }
 }

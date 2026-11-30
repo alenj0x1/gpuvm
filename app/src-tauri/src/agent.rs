@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
 
@@ -68,9 +68,11 @@ fn release_view(app: &AppHandle, clients: &[Value]) {
         }
     };
     *lock(&AGENT_VIEW_READY) = Some(name.clone());
-    // Not over a request waiting for the person: a click meant for another window must never land on it. Nor over
-    // a picture already on screen, which the page only brings forward.
-    if !crate::viewer::picture_on_screen(&name) {
+    // Not over a request waiting for the person: a click meant for another window must never land on it. A picture
+    // already on screen comes forward here, whatever the page is doing (it may still be opening the machine).
+    if crate::viewer::picture_on_screen(&name) {
+        crate::viewer::raise_picture(app, &name);
+    } else {
         if WAITING.load(Ordering::Relaxed) == 0 {
             crate::raise_main_quietly(app);
         } else if let Some(w) = app.get_webview_window("main") {
@@ -345,17 +347,7 @@ enum Rect {
 }
 
 fn build(app: &AppHandle, label: &str) -> Option<tauri::WebviewWindow> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into())).additional_browser_args(crate::BROWSER_ARGS).general_autofill_enabled(false)
-        .title("GpuVM")
-        .decorations(false)
-        .transparent(true).no_redirection_bitmap(true)
-        .shadow(false)
-        .resizable(false)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(false)
-        .build()
-        .ok()
+    crate::overlay::build_overlay(app, label, false)
 }
 
 fn show_dock(app: &AppHandle, request: Value) {
@@ -799,6 +791,7 @@ async fn start_recording(app: &AppHandle, vm: &str) {
             if !found["data"].as_array().is_some_and(|l| l.iter().any(|m| m["State"] == "Running")) {
                 return Err(String::new());
             }
+            crate::sandbox::sandbox_for(&vm2)?;
             let request = json!({ "id": format!("agent-rec-{vm2}"), "cmd": "Connect-GpuVM", "args": { "Name": vm2, "Viewer": true } });
             let result = conn.call(&request, |_| {})?;
             if result["ok"] != true {
@@ -811,7 +804,10 @@ async fn start_recording(app: &AppHandle, vm: &str) {
             Err(e) => {
                 // Turned off or deleted while it was opening: nothing went wrong.
                 let closed = e.is_empty() || e.ends_with("is off. Open it from GpuVM to turn it on.") || e.ends_with("no longer exists.")
-                    || e.contains("unable to find a virtual machine with name");
+                    || e.contains("unable to find a virtual machine with name")
+                    // Destroyed while opening: its address already belongs to another machine, whose pin refused it
+                    // (a real mismatch still shows when the person opens the machine).
+                    || e.contains("showed another certificate");
                 if !closed {
                     eprintln!("agent recording {vm}: couldn't open the viewer: {e}");
                 }
@@ -871,6 +867,11 @@ pub fn on_capture_saved(app: &AppHandle, vm: &str, saved: &Value) {
         close_if_ours(vm, rec.ours);
     }
     let _ = app.emit("agents-changed", json!({}));
+}
+
+/// A locked machine's recordings are in its vault: the list forgets them.
+pub fn forget_recordings(vm: &str) {
+    lock(&RECORDINGS).retain(|r| !r["machine"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(vm)));
 }
 
 #[tauri::command]

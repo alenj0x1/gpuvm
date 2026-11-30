@@ -1,11 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  IconAdjustments, IconBrandWindows, IconAlertTriangle, IconAppWindow, IconApps, IconArrowsMaximize, IconBolt, IconCheck, IconChevronRight, IconClipboardText, IconClock, IconCpu, IconDeviceDesktop, IconDeviceFloppy, IconDeviceGamepad2, IconDots, IconDownload, IconExternalLink, IconFileExport, IconFolders, IconGauge, IconKey, IconLayoutBoard, IconLayoutGrid, IconLink, IconList, IconLoader2, IconNetwork, IconPalette, IconPencil, IconPlayerPause, IconPlayerPlay, IconPlayerTrackNext, IconPlugConnected, IconPlugOff, IconPlus, IconPointer, IconPower, IconRectangle, IconRefresh, IconRotate360, IconRefreshAlert, IconScreenShare, IconSearch, IconShieldCheck, IconSparkles, IconTemplate, IconTopologyStar3, IconTrash, IconWaveSine, IconWorld, IconUser, IconUserShield,
+  IconAdjustments, IconBrandWindows, IconAlertTriangle, IconAppWindow, IconApps, IconArrowsMaximize, IconBolt, IconBoltOff, IconCheck, IconChevronRight, IconClipboardText, IconClock, IconCopy, IconCpu, IconDeviceDesktop, IconDeviceFloppy, IconDeviceGamepad2, IconDots, IconDownload, IconExternalLink, IconEye, IconEyeOff, IconFileExport, IconFolders, IconGauge, IconKey, IconLayoutBoard, IconLayoutGrid, IconLink, IconList, IconLoader2, IconNetwork, IconPalette, IconPencil, IconPlayerPause, IconPlayerPlay, IconPlayerTrackNext, IconPlugConnected, IconPlugOff, IconPlus, IconPointer, IconPower, IconRectangle, IconRefresh, IconRotate360, IconRefreshAlert, IconScreenShare, IconSearch, IconShieldCheck, IconSparkles, IconTemplate, IconTopologyStar3, IconTrash, IconWaveSine, IconWorld, IconUser, IconUserShield,
 } from "@tabler/icons-react";
 import type { AppInfo, CleanupLevelId, DiskBudget, SharedDiskInfo, DisplayMode, HostInfo, MouseMode, Sample, StreamSettings, VmOverview } from "./types";
 import { usePrefs } from "./prefs";
-import { AGENT_USE, AppLogo, FpsPicker, MonitorPicker, resolveMonitor, useMonitors, CODECS, RESOLUTIONS, USES, streamUseOf, useCleanupLevels, profileLabel } from "./pickers";
+import { AGENT_USE, AppLogo, gpuBlockedText, FpsPicker, MonitorPicker, resolveMonitor, useMonitors, CODECS, RESOLUTIONS, USES, streamUseOf, useCleanupLevels, profileLabel } from "./pickers";
 import { MachineIcon, patternClick, patternVariant, setPatternVariant } from "./machineIcon";
 import { CLEANUP_REMOVED, MachineCube, cubeOf, type CubeView } from "./MachineCube";
 import { Customize, useDecorEdit } from "./Customize";
@@ -17,8 +17,9 @@ import { RestorePoints } from "./RestorePoints";
 import { Scene, nextSceneStyle, sceneStyle } from "./Scene";
 import { CleanupFlow, CleanupItems, LEVEL_LOOK } from "./CleanupFlow";
 import { Sparkline, series } from "./Chart";
-import { CheckMark, Dropdown, Segmented, Slider, formatUptime, portalRoot, scrollToSection, stateText, useScrollFade } from "./ui";
+import { CheckMark, Dropdown, Segmented, Slider, formatUptime, humanError, portalRoot, scrollToSection, stateText, useScrollFade } from "./ui";
 import { MachineAgent } from "./Agents";
+import { LockOptions } from "./Lock";
 import { useAgents } from "./agentStore";
 import { api, pickExportFile, vmNameError } from "./api";
 import { locale, t, tn, translateModule } from "./i18n";
@@ -52,7 +53,7 @@ const tabLabel = (tab: VmTab) => ({ machine: t("Machine"), agent: t("Agent"), di
 
 export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRemoved, onRenamed }: Props) {
   const [variant, setVariant] = useState(() => patternVariant(vm.name));
-  const [preview, setPreview] = useState<{ cpu?: number; memoryGB?: number; diskGB?: number; cleanup?: CleanupLevelId }>({});
+  const [preview, setPreview] = useState<{ cpu?: number; memoryGB?: number; diskGB?: number; gpu?: boolean; cleanup?: CleanupLevelId }>({});
   const [previewApps, setPreviewApps] = useState<string[]>([]);
   const [draftName, setDraftName] = useState<string | null>(null);
   const [renameOpen, setRenameOpen] = useState(false);
@@ -172,8 +173,8 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
           sub={running ? t("{n} GB in use", { n: vm.memoryDemandGB }) : t("Fixed at start")}
           spark={running ? series(samples, (s) => (s.mem / Math.max(vm.memoryAssignedGB, 0.1)) * 100) : []} color="var(--chart-mem)" />
         <Stat icon={<IconBolt size={15} />} label="GPU"
-          value={vm.hasGpu ? (running ? `${vm.gpuPercent} %` : t("Shared with your PC")) : t("No GPU")}
-          sub={vm.gpuName ?? t("Basic graphics only")} spark={running && vm.hasGpu ? series(samples, (s) => s.gpu) : []} color="var(--chart-gpu)" />
+          value={vm.hasGpu ? (running ? `${vm.gpuPercent} %` : t("Shared with your PC")) : t("None|gpu")}
+          sub={(vm.hasGpu && vm.gpuName) || t("Basic graphics only")} spark={running && vm.hasGpu ? series(samples, (s) => s.gpu) : []} color="var(--chart-gpu)" />
         <Stat icon={<IconClock size={15} />} label={t("Uptime")} value={running ? formatUptime(vm.uptimeSeconds) : "—"}
           sub={running ? (vm.address ?? t("Waiting for network")) : t("No network")}
           spark={running ? series(samples, (s) => (s.cpu + (vm.hasGpu ? s.gpu : s.cpu)) / 2) : []} color="var(--text)" />
@@ -208,6 +209,7 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
           <Options part="machine" vm={vm} host={host} busy={busy} startJob={startJob} run={run} onPreview={(r) => setPreview((p) => ({ ...p, ...r }))} />
           <SharedDisks vm={vm} busy={busy} startJob={startJob} />
           <RestorePoints vm={vm} busy={busy} startJob={startJob} run={run} />
+          <LockOptions vm={vm} busy={!!busy} run={run} />
         </section>
       )}
       {tabs.includes("agent") && (
@@ -222,6 +224,7 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
       )}
       {tabs.includes("windows") && (
         <section className="vm-section" ref={(el) => { sectionRefs.current.windows = el; }}>
+          <WindowsPassword vm={vm} busy={busy} startJob={startJob} />
           {vm.options && <Cleanup vm={vm} busy={busy} startJob={startJob} onPreview={(cleanup) => setPreview((p) => ({ ...p, cleanup }))} />}
           <Apps vm={vm} busy={busy} startJob={startJob} onPreview={setPreviewApps} />
         </section>
@@ -251,12 +254,12 @@ export function VmView({ vm, vms = [], host, samples, busy, startJob, run, onRem
             power: running ? "on" : vm.state === "Starting" || vm.state === "Stopping" ? "starting" : "off",
             cores: preview.cpu ?? vm.options.cpu,
             memoryGB: preview.memoryGB ?? vm.options.memoryGB,
-            hasGpu: vm.hasGpu,
+            hasGpu: preview.gpu ?? vm.hasGpu,
             diskGB: preview.diskGB ?? vm.options.diskGB,
             usage: { cpu: vm.cpuPercent, gpu: vm.gpuPercent, mem: (vm.memoryDemandGB / Math.max(vm.memoryAssignedGB, 0.1)) * 100, disk: 0 },
             apps: previewApps,
             removed: CLEANUP_REMOVED[preview.cleanup ?? vm.options.cleanup] ?? 0,
-          }} ambient={space.ambient} spaceName={space.name} time={space.time} name={draftName || vm.name} decorOf={vm.name} spin={decorEdit.spins} edit={{ ...decorEdit.edit, holdStill: active === "custom", view: active === "custom" ? cubeView : null }} others={vms.filter((v) => v.name !== vm.name && spaceOf(v.name).id === space.id).map((v) => ({ name: v.name, machine: cubeOf(v) }))} />
+          }} ambient={space.ambient} spaceName={space.name} time={space.time} name={draftName || vm.name} decorOf={vm.name} spin={decorEdit.spins} edit={{ ...decorEdit.edit, holdStill: active === "custom", view: active === "custom" ? cubeView : null }} others={vms.filter((v) => v.name !== vm.name && !v.locked && spaceOf(v.name).id === space.id).map((v) => ({ name: v.name, machine: cubeOf(v) }))} />
         </aside>
       )}
       </div>
@@ -311,6 +314,76 @@ export function SharedDisks({ vm, busy, startJob }: Pick<Props, "vm" | "busy" | 
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+function WindowsPassword({ vm, busy, startJob }: Pick<Props, "vm" | "busy" | "startJob">) {
+  const [shown, setShown] = useState<{ user: string; password: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [saving, setSaving] = useState(false);
+  useEffect(() => { setShown(null); setCopied(false); setError(""); setEditing(false); setTyped(""); }, [vm.name]);
+  const changing = busy?.cmd === "Reset-GpuVMGuestPassword";
+  const running = vm.state === "Running";
+  const read = () => api.guestPassword(vm.name).catch((e) => { setError(humanError(e)); return null; });
+  const desc = error || (shown ? shown.password : vm.guestPasswordShared
+    ? t("Other machines have the same password. A new one keeps it to this machine.")
+    : t("Only this machine has it."));
+  return (
+    <div className="card">
+      <div className="opt-rows">
+        <OptionRow icon={<IconKey size={17} />} title={t("Windows password")} value={shown?.user} desc={desc} below={editing && (
+          <form className="notice-form" onSubmit={async (e) => {
+            e.preventDefault();
+            if (!typed) { setError(t("Type the password")); return; }
+            setError("");
+            setSaving(true);
+            try {
+              const current = await api.guestPassword(vm.name);
+              await api.saveGuestPassword(vm.name, current.user, typed);
+              setEditing(false);
+              setTyped("");
+              setShown(null);
+            } catch (err) { setError(humanError(err)); }
+            setSaving(false);
+          }}>
+            <div className="field-stack">
+              <input type="password" autoFocus aria-label={t("Password set inside the machine")} placeholder={t("Password set inside the machine")} value={typed}
+                onChange={(e) => { setTyped(e.target.value); setError(""); }} />
+            </div>
+            <button type="button" className="btn ghost" onClick={() => { setEditing(false); setTyped(""); setError(""); }}>{t("Cancel")}</button>
+            <button className="btn" type="submit" disabled={saving || !typed}>
+              {saving ? <IconLoader2 size={16} className="spin" /> : <IconDeviceFloppy size={16} />}{saving ? t("Saving") : t("Save")}
+            </button>
+          </form>
+        )}>
+          <button className="icon-btn" aria-label={shown ? t("Hide") : t("Show")} title={shown ? t("Hide") : t("Show")}
+            onClick={async () => { setError(""); if (shown) setShown(null); else setShown(await read()); }}>
+            {shown ? <IconEyeOff size={17} /> : <IconEye size={17} />}
+          </button>
+          <button className="icon-btn" aria-label={t("Update the saved password")} title={t("Update the saved password")} aria-expanded={editing}
+            onClick={() => { setEditing((v) => !v); setTyped(""); setError(""); }}>
+            <IconPencil size={17} />
+          </button>
+          <button className="btn" onClick={async () => {
+            setError("");
+            const r = await read();
+            if (!r) return;
+            try {
+              await api.copySecret(r.password);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 2000);
+            } catch (e) { setError(humanError(e)); }
+          }}>{copied ? <IconCheck size={16} /> : <IconCopy size={16} />}{copied ? t("Copied") : t("Copy")}</button>
+          <button className="btn" disabled={!!busy || !running} title={running ? undefined : t("Start the machine to change it")}
+            onClick={() => { setShown(null); setError(""); startJob(vm.name, "Reset-GpuVMGuestPassword", { Name: vm.name }); }}>
+            {changing ? <IconLoader2 size={16} className="spin" /> : <IconRefresh size={16} />}{changing ? translateModule(busy!.message) : t("New password")}
+          </button>
+        </OptionRow>
       </div>
     </div>
   );
@@ -949,7 +1022,7 @@ function OptionRow({ icon, title, value, desc, wide, section, sub, below, childr
 
 function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props, "vm" | "host" | "busy" | "startJob" | "run"> & {
   part: "machine" | "display";
-  onPreview?: (r: { cpu: number; memoryGB: number; diskGB: number }) => void;
+  onPreview?: (r: { cpu: number; memoryGB: number; diskGB: number; gpu?: boolean }) => void;
 }) {
   const initial = {
     cpu: vm.options!.cpu, memoryGB: vm.options!.memoryGB, diskGB: vm.options!.diskGB,
@@ -962,6 +1035,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     codec: vm.client?.codec ?? "auto",
     bitrateKbps: vm.client?.bitrateKbps ?? 0,
     networkIsolation: vm.options!.networkIsolation ?? true,
+    gpuShared: vm.options!.gpuShared ?? true,
     monitor: vm.client?.monitor ?? "default",
     forAgents: vm.use === "agent" || (vm.forAgents ?? false),
     agentUser: (vm.agentUser ?? vm.agent?.user ?? "agent") as "agent" | "own",
@@ -970,7 +1044,9 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const [saved, setSaved] = useState(false);
   const key = JSON.stringify(initial);
   useEffect(() => setDraft(JSON.parse(key)), [key]);
-  useEffect(() => onPreview?.({ cpu: draft.cpu, memoryGB: draft.memoryGB, diskGB: draft.diskGB }), [draft.cpu, draft.memoryGB, draft.diskGB]);
+  const gpuShown = draft.gpuShared && !vm.options!.gpuBlocked;
+  useEffect(() => onPreview?.({ cpu: draft.cpu, memoryGB: draft.memoryGB, diskGB: draft.diskGB, gpu: draft.gpuShared === initial.gpuShared ? undefined : gpuShown }),
+    [draft.cpu, draft.memoryGB, draft.diskGB, gpuShown]);
   useEffect(() => { if (!saved) return; const t = setTimeout(() => setSaved(false), 2500); return () => clearTimeout(t); }, [saved]);
 
   const hostCpu = host?.logicalProcessors ?? 12;
@@ -991,6 +1067,9 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const shownUse = customUse ? null : use;
   const [advanced, setAdvanced] = useState(false);
   const networkDirty = draft.networkIsolation !== initial.networkIsolation;
+  const gpuBlocked = vm.options!.gpuBlocked ?? null;
+  const gpuBlockedKind = vm.options!.gpuBlockedKind ?? null;
+  const gpuDirty = draft.gpuShared !== initial.gpuShared;
   const monitorDirty = draft.monitor !== initial.monitor;
   const agentDirty = draft.forAgents !== initial.forAgents || draft.agentUser !== initial.agentUser;
   const monitors = useMonitors();
@@ -1000,6 +1079,12 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const save = async () => {
     if (clientDirty && !(await run(vm.name, t("Saving"), () => api.setClient(vm.name, draft.resolution, draft.fps, draft.displayMode !== initial.displayMode ? draft.displayMode : undefined, streamChanges)))) return;
     if (networkDirty && !(await run(vm.name, t("Changing network"), () => api.setNetworkIsolation(vm.name, draft.networkIsolation)))) return;
+    if (gpuDirty && !off) {
+      const override = vmDirty ? { Override: { vm: { cpu: { count: draft.cpu }, memoryGB: draft.memoryGB, disk: { sizeGB: draft.diskGB } } } } : {};
+      startJob(vm.name, "Set-GpuVMGpu", { Name: vm.name, Shared: draft.gpuShared, ShutdownIfRunning: true, ...override });
+      return;
+    }
+    if (gpuDirty && !(await run(vm.name, t("Applying"), () => api.setGpu(vm.name, draft.gpuShared)))) return;
     if (monitorDirty && !(await run(vm.name, t("Saving"), () => api.setMonitor(vm.name, draft.monitor)))) return;
     if (draft.forAgents !== initial.forAgents) {
       const user = draft.agentUser;
@@ -1036,11 +1121,22 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
         </OptionRow>
         <OptionRow icon={<IconWorld size={17} />} title={t("Network")} desc={draft.networkIsolation
           ? t("The VM can't reach this PC or your local network. If it gets infected, it can't get out.")
-          : t("The VM can reach this PC and the others on your network. Use it only if you need, say, a NAS.")}>
+          : t("The VM can reach the other devices on your network, but not this PC. Use it only if you need, say, a NAS.")}>
           <Segmented value={draft.networkIsolation} onChange={(networkIsolation) => setDraft({ ...draft, networkIsolation })} options={[
             { value: true, label: <><IconWorld size={15} />{t("Internet only")}</> },
             { value: false, label: <><IconNetwork size={15} />{t("Internet and local network")}</> },
           ]} />
+        </OptionRow>
+        <OptionRow icon={<IconBolt size={17} />} title="GPU" desc={gpuBlocked
+          ? gpuBlockedText(gpuBlockedKind)
+          : draft.gpuShared ? t("Faster graphics, but the machine talks to your PC's graphics driver.")
+          : t("Basic graphics. The machine can't reach your PC's graphics driver.")}>
+          <div className={`segment-row${gpuBlocked ? " disabled" : ""}`}>
+            <Segmented value={draft.gpuShared && !gpuBlocked} onChange={(gpuShared) => !gpuBlocked && setDraft({ ...draft, gpuShared })} options={[
+              { value: true, label: <><IconBolt size={15} />{t("Shared with your PC")}</> },
+              { value: false, label: <><IconBoltOff size={15} />{t("None|gpu")}</> },
+            ]} />
+          </div>
         </OptionRow>
           </>
         )}
@@ -1148,15 +1244,15 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
           </>
         )}
       </div>
-      {(vmDirty || clientDirty || networkDirty || monitorDirty || agentDirty || saved) && (
+      {(vmDirty || clientDirty || networkDirty || gpuDirty || monitorDirty || agentDirty || saved) && (
         <div className="options-foot">
-          {saved && !vmDirty && !clientDirty && !networkDirty && !monitorDirty && !agentDirty ? (
+          {saved && !vmDirty && !clientDirty && !networkDirty && !gpuDirty && !monitorDirty && !agentDirty ? (
             <span className="saved"><IconCheck size={16} />{t("Saved|settings")}</span>
           ) : (
             <>
               <button className="btn ghost" onClick={() => setDraft(initial)}>{t("Discard")}</button>
               <button className="primary compact" disabled={!!busy} onClick={save}>
-                <IconDeviceFloppy size={16} />{vmDirty && !off ? t("Shut down and apply") : t("Save")}
+                <IconDeviceFloppy size={16} />{(vmDirty || gpuDirty) && !off ? t("Shut down and apply") : t("Save")}
               </button>
             </>
           )}

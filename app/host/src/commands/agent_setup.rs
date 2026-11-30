@@ -348,6 +348,7 @@ pub fn install(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<Val
         ctx.warning(&format!("Couldn't turn the machine's Hyper-V display on: {e}"));
     }
     timing.insert("firstSetup".into(), ms(&watch));
+    super::guest_password::rotate_if_pending(root, name, ctx);
     let sign_in_as = if user == "own" { "previous" } else { "agent" };
     timing.insert("session".into(), ms(&watch));
     let setup = guestops::last(&run(name, AGENT_INSTALL, &[json!("setup"), json!(package.hash)])?);
@@ -453,6 +454,14 @@ pub fn agent_stale(saved: &Value, bundled: Option<&str>) -> bool {
     }
 }
 
+/// Whether an agent's version is older than the one this GpuVM ships (an unknown one counts as older).
+pub fn older(have: &str, bundled: &str) -> bool {
+    match (version_of(have), version_of(bundled)) {
+        (Some(a), Some(b)) => a < b,
+        _ => have != bundled,
+    }
+}
+
 // [version] of the leading "1.2" to "1.2.3.4": missing parts are below 0, as .NET compares them.
 fn version_of(v: &str) -> Option<Vec<i64>> {
     let mut parts = Vec::new();
@@ -515,6 +524,15 @@ pub fn update_if_stale(root: &Path, name: &str, ctx: &mut Ctx) -> Result<bool, S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_or_unknown_agent_is_updated() {
+        assert!(older("0.5.1", "0.6.0"));
+        assert!(older("", "0.6.0"));
+        assert!(!older("0.6.0", "0.6.0"));
+        assert!(!older("0.7.0", "0.6.0"));
+        assert!(older("0.5.10", "0.6"));
+    }
 
     #[test]
     fn agent_staleness_follows_the_module() {

@@ -138,7 +138,7 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
 
 fn take(vm: &str, name: &str) -> Result<(PathBuf, &'static str), String> {
     let (kind, shown, ext) = parse_name(name).ok_or("name")?;
-    let captures = crate::lowbox::viewer_data().ok_or("folder")?.join("Captures");
+    let captures = crate::sandbox::data_of(vm).ok_or("folder")?.join("Captures");
     let source = captures.join(name);
     // A junction anywhere on the way (the viewer can replace its own folders) would show up as another path.
     let expected = format!("\\\\?\\{}", source.to_string_lossy()).to_lowercase();
@@ -198,7 +198,11 @@ fn take(vm: &str, name: &str) -> Result<(PathBuf, &'static str), String> {
     // Made of what the guest sent: marked as from the internet, like a delivery.
     let mut zone = target.clone().into_os_string();
     zone.push(":Zone.Identifier");
-    let _ = std::fs::write(&zone, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    // Unmarked, it would open as a file of this PC: without the mark it isn't kept.
+    if std::fs::write(&zone, "[ZoneTransfer]\r\nZoneId=3\r\n").is_err() {
+        let _ = std::fs::remove_file(&target);
+        return Err("zone".into());
+    }
     // The viewer's copy is deleted through the handle that was read (the same file, whatever its name says now).
     let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: valid handle opened with DELETE access; the struct outlives the call.
@@ -236,6 +240,10 @@ pub fn on_file(app: &AppHandle, vm: &str, msg: &Value) {
     std::thread::spawn(move || {
         let _done = Done;
         let name = msg["file"].as_str().unwrap_or("");
+        if crate::lock::has_lock(&vm) {
+            into_vault(&app, &vm, name, &msg);
+            return;
+        }
         match take(&vm, name) {
             Ok((path, kind)) => {
                 let shown = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -256,6 +264,158 @@ pub fn on_file(app: &AppHandle, vm: &str, msg: &Value) {
             }
         }
     });
+}
+
+// A machine with a lock keeps its captures in its vault: the service moves the viewer's file in (or deletes it when
+// the vault is closed); the app never copies it to Pictures. Exporting one is the explicit Export-GpuVMCapture.
+fn into_vault(app: &AppHandle, vm: &str, name: &str, msg: &Value) {
+    let Some((kind, _, _)) = parse_name(name) else { return };
+    let Some(source) = crate::sandbox::data_of(vm).map(|d| d.join("Captures").join(name)) else { return };
+    match crate::lock::save_capture(vm, &source) {
+        Ok(kept) => {
+            let saved = json!({
+                "vm": vm, "kind": kind, "path": Value::Null, "inVault": true, "name": kept["file"], "bytes": kept["bytes"],
+                "thumb": clean_thumb(&msg["thumb"]), "durationMs": msg["durationMs"].as_f64().unwrap_or(0.0).max(0.0),
+                "width": msg["width"].as_u64().unwrap_or(0).min(16384), "height": msg["height"].as_u64().unwrap_or(0).min(16384), "at": now_ms(),
+            });
+            with_state(vm, |s| s.last = Some(saved.clone()));
+            let _ = app.emit("capture-saved", saved.clone());
+            crate::agent::on_capture_saved(app, vm, &saved);
+        }
+        Err(_) => {
+            if let Ok(file) = open_no_follow(&source) {
+                delete_through(&file);
+            }
+            let _ = app.emit("viewer", json!({ "vm": vm, "msg": { "type": "capture-error", "kind": "move", "reason": "locked" } }));
+        }
+    }
+}
+
+fn delete_through(file: &std::fs::File) {
+    let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: valid handle opened with DELETE access; the struct outlives the call.
+    unsafe {
+        SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, &mut disposition as *mut _ as _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32);
+    }
+}
+
+/// A locked machine: its last capture is forgotten, and when its viewer isn't open the unclaimed and partial capture
+/// files in its viewer's folder go too (only then is it sure none is being written).
+pub fn forget(vm: &str) {
+    if let Some(all) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        all.remove(vm);
+    }
+    if crate::viewer::sandbox_of(vm).is_some() {
+        return;
+    }
+    let Some(dir) = crate::sandbox::data_of(vm).map(|d| d.join("Captures")) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let leftover = parse_name(&name).is_some() || name.strip_suffix(".part").is_some_and(|n| parse_name(n).is_some());
+        if leftover && e.file_type().is_ok_and(|t| t.is_file()) {
+            if let Ok(file) = open_no_follow(&e.path()) {
+                delete_through(&file);
+            }
+        }
+    }
+}
+
+// A capture or a partial one, by the viewer's names: what the folder is for (the rest is the viewer's own).
+fn capture_file(name: &str) -> Option<bool> {
+    let whole = name.strip_suffix(".part").unwrap_or(name);
+    parse_name(whole).map(|(_, _, ext)| ext == "mp4")
+}
+
+/// The captures the viewers' shared folder of earlier versions still holds (never claimed, or partial), moved into
+/// `recovered` in GpuVM's Pictures and Videos folders before that folder goes: they belong to no machine it can name
+/// (one may be locked), and a person's files are never deleted quietly. True when none is left there.
+pub fn recover_legacy(viewer: &Path) -> bool {
+    recover_into(viewer, &|video| default_folder(video).map(|f| f.join("recovered")))
+}
+
+fn recover_into(viewer: &Path, to: &dyn Fn(bool) -> Option<PathBuf>) -> bool {
+    let mut left = false;
+    for dir in ["Captures", "Temp"].map(|d| viewer.join(d)) {
+        // A link in place of the folder (or of anything in it) goes itself, never what it points to.
+        if is_link(&dir) {
+            left |= !remove_link(&dir);
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            if is_link(&path) {
+                left |= !remove_link(&path);
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(video) = capture_file(&name) else { continue };
+            if to(video).ok_or("folder").and_then(|base| recover_one(&path, &name, &base)).is_err() {
+                left = true;
+            }
+        }
+    }
+    !left
+}
+
+fn is_link(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+// Opened as the reparse point itself (never its target) and deleted when that handle closes.
+fn remove_link(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_DELETE, FILE_SHARE_WRITE};
+    const DELETE: u32 = 0x0001_0000;
+    let opened = std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path);
+    drop(opened);
+    std::fs::symlink_metadata(path).is_err()
+}
+
+fn recover_one(source: &Path, name: &str, base: &Path) -> Result<PathBuf, &'static str> {
+    let expected = format!("\\\\?\\{}", source.to_string_lossy()).to_lowercase();
+    let mut file = open_no_follow(source).map_err(|_| "open")?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: valid handle and out struct.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return Err("open");
+    }
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | 0x10) != 0 {
+        return Err("link");
+    }
+    // A second name of a file kept elsewhere: only this name goes (the file and its other names stay), never copied.
+    if info.nNumberOfLinks != 1 {
+        delete_through(&file);
+        drop(file);
+        return if std::fs::symlink_metadata(source).is_err() { Ok(PathBuf::new()) } else { Err("link") };
+    }
+    if final_path(&file).as_deref() != Some(expected.as_str()) {
+        return Err("link");
+    }
+    std::fs::create_dir_all(base).map_err(|_| "folder")?;
+    let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
+    let (mut out, target) = (1..1000)
+        .find_map(|i| {
+            let file_name = if i == 1 { name.to_string() } else { format!("{stem} ({i}).{ext}") };
+            let p = base.join(file_name);
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&p).ok().map(|f| (f, p))
+        })
+        .ok_or("exists")?;
+    let copied = std::io::copy(&mut file, &mut out).and_then(|_| out.flush());
+    drop(out);
+    let mut zone = target.clone().into_os_string();
+    zone.push(":Zone.Identifier");
+    if copied.is_err() || std::fs::write(&zone, "[ZoneTransfer]\r\nZoneId=3\r\n").is_err() {
+        let _ = std::fs::remove_file(&target);
+        return Err("copy");
+    }
+    delete_through(&file);
+    Ok(target)
 }
 
 pub fn setup_message() -> Value {
@@ -411,5 +571,72 @@ mod tests {
         assert!(clean_thumb(&json!("data:image/svg+xml;base64,PHN2Zz4=")).is_null());
         assert!(clean_thumb(&json!("data:image/jpeg;base64,\"><script>")).is_null());
         assert!(clean_thumb(&json!(format!("data:image/jpeg;base64,{}", "A".repeat(20000)))).is_null());
+    }
+
+    #[test]
+    fn captures_left_in_the_shared_folder_are_moved_never_deleted() {
+        // The long form of the path: a file is moved only from where its real path says it is.
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = PathBuf::from(temp.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = temp.join(format!("gpuvm-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (viewer, out) = (root.join("Viewer"), root.join("out"));
+        std::fs::create_dir_all(viewer.join("Captures")).unwrap();
+        std::fs::create_dir_all(viewer.join("Temp")).unwrap();
+        std::fs::write(viewer.join("Captures").join("shot-20261129-101010-1.png"), b"png").unwrap();
+        std::fs::write(viewer.join("Temp").join("clip-20261129-101010-2.mp4.part"), b"part").unwrap();
+        std::fs::write(viewer.join("Captures").join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir_all(out.join("shots")).unwrap();
+        std::fs::write(out.join("shots").join("shot-20261129-101010-1.png"), b"older").unwrap();
+        let to = |video: bool| Some(out.join(if video { "videos" } else { "shots" }));
+        assert!(recover_into(&viewer, &to));
+        assert_eq!(std::fs::read(out.join("shots").join("shot-20261129-101010-1 (2).png")).unwrap(), b"png", "a file already there is never replaced");
+        assert_eq!(std::fs::read(out.join("shots").join("shot-20261129-101010-1.png")).unwrap(), b"older");
+        assert_eq!(std::fs::read(out.join("videos").join("clip-20261129-101010-2.mp4.part")).unwrap(), b"part");
+        assert!(std::fs::read_to_string(out.join("videos").join("clip-20261129-101010-2.mp4.part:Zone.Identifier")).unwrap().contains("ZoneId=3"));
+        assert!(!viewer.join("Captures").join("shot-20261129-101010-1.png").exists() && !viewer.join("Temp").join("clip-20261129-101010-2.mp4.part").exists());
+        assert!(viewer.join("Captures").join("notes.txt").exists(), "only captures are taken");
+        // Without a folder to go to, nothing moves and the shared folder is kept.
+        std::fs::write(viewer.join("Captures").join("replay-20261129-101010-3.mp4"), b"r").unwrap();
+        assert!(!recover_into(&viewer, &|_| None));
+        assert!(viewer.join("Captures").join("replay-20261129-101010-3.mp4").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // Links put in the shared folder (in place of a capture, or of the folder itself) are removed, never followed.
+    #[test]
+    fn links_in_the_shared_folder_go_and_what_they_point_to_stays() {
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = PathBuf::from(temp.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = temp.join(format!("gpuvm-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (viewer, target, out) = (root.join("Viewer"), root.join("target"), root.join("out"));
+        std::fs::create_dir_all(viewer.join("Captures")).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep.txt"), b"x").unwrap();
+        std::fs::write(target.join("shot-20261129-101010-1.png"), b"png").unwrap();
+        let junction = |link: &Path| {
+            std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(&target).output().unwrap().status.success()
+        };
+        // A junction in place of Temp, and one with a capture's name inside Captures.
+        assert!(junction(&viewer.join("Temp")));
+        assert!(junction(&viewer.join("Captures").join("clip-20261129-101010-2.mp4")));
+        // A hard link with a capture's name: a second name of a file kept elsewhere.
+        std::fs::hard_link(target.join("shot-20261129-101010-1.png"), viewer.join("Captures").join("shot-20261129-101010-4.png")).unwrap();
+        let symlink = std::os::windows::fs::symlink_file(target.join("shot-20261129-101010-1.png"), viewer.join("Captures").join("shot-20261129-101010-3.png")).is_ok();
+        let to = |video: bool| Some(out.join(if video { "videos" } else { "shots" }));
+        assert!(recover_into(&viewer, &to), "a link kept the shared folder from going");
+        assert!(std::fs::symlink_metadata(viewer.join("Temp")).is_err());
+        assert!(std::fs::symlink_metadata(viewer.join("Captures").join("clip-20261129-101010-2.mp4")).is_err());
+        if symlink {
+            assert!(std::fs::symlink_metadata(viewer.join("Captures").join("shot-20261129-101010-3.png")).is_err());
+        } else {
+            eprintln!("symbolic links aren't allowed here: that case is skipped");
+        }
+        assert!(std::fs::symlink_metadata(viewer.join("Captures").join("shot-20261129-101010-4.png")).is_err(), "the hard link's name stayed");
+        assert!(target.join("keep.txt").exists(), "a link's target was touched");
+        assert_eq!(std::fs::read(target.join("shot-20261129-101010-1.png")).unwrap(), b"png", "the hard-linked file lost its data");
+        assert!(!out.exists(), "something was copied through a link");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -11,7 +11,7 @@ use serde_json::{json, Map, Value};
 use super::points;
 use super::power::{self, power_state};
 use crate::core::{acl, gb, json as js, paths, profile, round, safefile, secure, state, sys, time, zip};
-use crate::hcs::{cli, disk, machine, ops};
+use crate::hcs::{cli, disk, machine, ops, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
 const FORMAT: i64 = 1;
@@ -217,60 +217,36 @@ fn export_path(full: &str, root: &Path) -> Result<String, String> {
     Ok(full.to_string())
 }
 
-pub(super) fn is_link(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    meta.file_attributes() & 0x400 != 0
-}
-
-fn holds_link(dir: &Path) -> Result<bool, String> {
-    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let meta = std::fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        if is_link(&meta) || (meta.is_dir() && holds_link(&entry.path())?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-// Remove-GuestAgentSecret: on a copy of a machine's disk, the agent's secret, id, staging and logs go.
+// Remove-GuestAgentSecret: on a copy of a machine's disk, the agent's secret, id, staging and logs go. Walked by
+// handle: a link the guest left there is deleted as a link, never followed.
 pub(super) fn remove_agent_secret(volume: &Path) -> Result<(), String> {
-    let dir = volume.join(r"ProgramData\GpuVM\Agent");
-    let mut cur = volume.to_path_buf();
-    for part in ["ProgramData", "GpuVM", "Agent", "secret"] {
-        cur.push(part);
-        match std::fs::symlink_metadata(&cur) {
-            Err(_) => break,
-            Ok(m) if is_link(&m) => return Err(format!("The VM's disk has a link at {}; nothing is written through it so nothing lands outside the VM.", cur.display())),
-            Ok(_) => {}
-        }
-    }
-    if !dir.exists() {
-        return Ok(());
-    }
-    let _held = crate::hcs::safe::existing_plain(volume, Path::new(r"ProgramData\GpuVM\Agent"))?;
-    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let meta = std::fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        if is_link(&meta) {
-            return Err(format!("{name} on the disk is a link; nothing is deleted through it."));
-        }
+    let dir = Path::new(r"ProgramData\GpuVM\Agent");
+    let Some(items) = safe::list(volume, dir)? else { return Ok(()) };
+    for (name, kind) in items {
         let lower = name.to_lowercase();
-        if ["secret", "vmid", "staging"].contains(&lower.as_str()) || lower.ends_with(".log") {
-            if meta.is_dir() {
-                if holds_link(&entry.path())? {
-                    return Err(format!("{name} on the disk holds a link; nothing is deleted through it."));
-                }
-                std::fs::remove_dir_all(entry.path()).map_err(|e| format!("{name}: {e}"))?;
-            } else {
-                let mut p = meta.permissions();
-                #[allow(clippy::permissions_set_readonly_false)]
-                p.set_readonly(false);
-                let _ = std::fs::set_permissions(entry.path(), p);
-                std::fs::remove_file(entry.path()).map_err(|e| format!("{name}: {e}"))?;
-            }
+        if !(["secret", "vmid", "staging"].contains(&lower.as_str()) || lower.ends_with(".log")) {
+            continue;
         }
+        let path = dir.join(&name);
+        match kind {
+            safe::Entry::Link => safe::delete_link(volume, &path),
+            safe::Entry::Folder => safe::remove_tree(volume, &path),
+            safe::Entry::File => safe::delete_file(volume, &path),
+        }
+        .map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Where Windows Setup keeps the answer file it ran with; GpuVM's holds the Windows password in plain text.
+const ANSWER_FILES: [&str; 4] = [r"Windows\Panther\unattend.xml", r"Windows\Panther\Unattend\unattend.xml", r"Windows\Panther\Unattend\autounattend.xml", r"Windows\System32\Sysprep\unattend.xml"];
+
+/// What a copy of a machine's disk (a template, an export, a template's copy) must not carry: the agent's secret
+/// and the answer file with the Windows password, if the guest's own setup didn't delete it yet.
+pub(super) fn clean_copy(volume: &Path) -> Result<(), String> {
+    remove_agent_secret(volume)?;
+    for f in ANSWER_FILES {
+        safe::delete_file(volume, Path::new(f))?;
     }
     Ok(())
 }
@@ -320,7 +296,7 @@ fn export_core(args: &Args, ctx: &mut Ctx, name: &str, target: &str, file: &mut 
     {
         let attached = disk::attach(&temp, false)?;
         let volume = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", temp.display()))?;
-        remove_agent_secret(Path::new(&volume))?;
+        clean_copy(Path::new(&volume))?;
     }
     let before = std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0);
     ctx.progress("Giving back the space Windows no longer uses");
@@ -455,15 +431,16 @@ pub fn gpu_choice(config: &Value) -> &'static str {
 }
 
 // New-HcsMachineFromDisk -Own: the machine is made around a disk file that moves into its folder.
-pub fn machine_from_disk(root: &Path, name: &str, config: &Value, source: machine::DiskSource) -> Result<PathBuf, String> {
+pub fn machine_from_disk(root: &Path, name: &str, config: &Value, source: machine::DiskSource, gpu_shared: bool) -> Result<PathBuf, String> {
     let memory = (config["vm"]["memoryGB"].as_f64().unwrap_or(0.0) as u64) * 1024;
     let cpus = config["vm"]["cpu"]["count"].as_u64().unwrap_or(0) as u32;
-    let gpu = cli::gpu_choice(gpu_choice(config), &ops::partitionable_gpus())?;
+    let gpu = if gpu_shared { cli::gpu_choice(gpu_choice(config), &ops::partitionable_gpus())? } else { Some(cli::NO_GPU.to_string()) };
     machine::create_from(root, name, source, memory, cpus, gpu, Vec::new())?;
     Ok(root.join(name))
 }
 
-fn import_core(args: &Args, ctx: &mut Ctx, a: &mut Archive, root: &Path, vm_name: &str, config: &Value, staging: &Path) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+fn import_core(args: &Args, ctx: &mut Ctx, a: &mut Archive, root: &Path, vm_name: &str, config: &Value, staging: &Path, gpu: bool) -> Result<(), String> {
     let disk_bytes = a.manifest.disk_bytes as u64;
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let (bytes, sha) = {
@@ -497,7 +474,7 @@ fn import_core(args: &Args, ctx: &mut Ctx, a: &mut Archive, root: &Path, vm_name
     }
     let web_password = secure::random_password();
     ctx.progress(&format!("Registering the machine '{vm_name}'"));
-    let vm_dir = machine_from_disk(root, vm_name, config, machine::DiskSource::Own(staging))?;
+    let vm_dir = machine_from_disk(root, vm_name, config, machine::DiskSource::Own(staging), gpu)?;
     let agent = install_agent(root, vm_name, ctx)?;
     super::settings::apply(root, vm_name, config, ctx)?;
     let m = &a.manifest;
@@ -511,6 +488,7 @@ fn import_core(args: &Args, ctx: &mut Ctx, a: &mut Archive, root: &Path, vm_name
         "vmDir": vm_dir,
         "vhdPath": vm_dir.join("disk.vhdx"),
         "gpu": { "name": null, "pnpDeviceId": null, "driverVersion": m.driver_version, "syncedAt": null },
+        "gpuShared": gpu,
         "createdAt": now(),
         "importedAt": now(),
         "importedFrom": { "name": m.name, "exportedAt": m.exported_at, "toolVersion": m.tool_version },
@@ -522,11 +500,12 @@ fn import_core(args: &Args, ctx: &mut Ctx, a: &mut Archive, root: &Path, vm_name
         "pendingApps": m.pending_apps,
         "installedApps": m.installed_apps,
         "agentChannel": agent,
-        "guest": { "user": cred["user"], "password": secure::protect(cred["password"].as_str().unwrap_or_default())? },
+        "guest": super::guest_password::record(root, cred["user"].as_str().unwrap_or_default(), cred["password"].as_str().unwrap_or_default())?,
     });
     let _ = a.manifest.format;
     let _ = &a.manifest.profile;
-    state::save(root, vm_name, &state)
+    state::save(root, vm_name, &state)?;
+    power::sync_gpu(root, vm_name, &state)
 }
 
 fn in_set<'a>(param: &str, value: &'a str, set: &[&'static str]) -> Result<&'static str, String> {
@@ -569,8 +548,14 @@ pub fn initialize_agent_use(root: &Path, name: &str, user: &str, ctx: &mut Ctx) 
 }
 
 pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Path", "Name", "Profile", "Override", "Credential", "Start", "Use", "AgentUser", "Confirm", "WhatIf"])?;
+    only(args, &["Path", "Name", "Profile", "Override", "Credential", "Start", "Use", "AgentUser", "Gpu", "Confirm", "WhatIf"])?;
     let agent_user = agent_use_args(args)?;
+    let asked = match args.get("Gpu") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("Cannot process argument transformation on parameter 'Gpu'.".into()),
+    };
+    let gpu = super::create::decide_gpu(asked, crate::core::gpu_share::default_for(false, agent_user.is_some()), crate::core::gpu_share::host_block())?;
     let path = str_arg(args, "Path")?;
     if let Some(n) = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
         if !paths::valid_name(n) {
@@ -626,7 +611,7 @@ pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     let staging = root.join(format!(".staging-import-{vm_name}.vhdx"));
     let _ = std::fs::remove_file(&staging);
-    if let Err(e) = import_core(args, ctx, &mut a, &root, &vm_name, &config, &staging) {
+    if let Err(e) = import_core(args, ctx, &mut a, &root, &vm_name, &config, &staging, gpu) {
         ctx.progress("The import failed; cleaning up what was made");
         if let Ok(m) = machine::load(&root, &vm_name) {
             let _ = machine::delete(&m);
@@ -767,8 +752,33 @@ mod tests {
         let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(agent.join(r"staging\in")).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
         assert!(made);
         std::fs::write(outside.join("keep"), b"x").unwrap();
-        assert_eq!(remove_agent_secret(&vol).unwrap_err(), "staging on the disk holds a link; nothing is deleted through it.");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(agent.join("secret")).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made);
+        // Links are deleted as links: what they point at stays.
+        remove_agent_secret(&vol).unwrap();
+        assert!(!agent.join("staging").exists() && std::fs::symlink_metadata(agent.join("secret")).is_err());
         assert!(outside.join("keep").exists());
+        // The guest made the agent's folder itself a link: nothing is listed or deleted through it.
+        std::fs::remove_dir_all(&agent).unwrap();
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&agent).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made);
+        std::fs::write(outside.join("secret"), b"host").unwrap();
+        assert!(remove_agent_secret(&vol).is_err());
+        assert!(outside.join("secret").exists());
+        let _ = std::fs::remove_dir_all(&vol);
+    }
+
+    #[test]
+    fn a_copy_loses_the_answer_file_with_the_windows_password() {
+        let vol = std::env::temp_dir().join(format!("gpuvm-answer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vol);
+        std::fs::create_dir_all(vol.join(r"Windows\Panther\Unattend")).unwrap();
+        std::fs::write(vol.join(r"Windows\Panther\unattend.xml"), b"<Password>").unwrap();
+        std::fs::write(vol.join(r"Windows\Panther\Unattend\unattend.xml"), b"<Password>").unwrap();
+        std::fs::write(vol.join(r"Windows\Panther\setupact.log"), b"log").unwrap();
+        clean_copy(&vol).unwrap();
+        assert!(!vol.join(r"Windows\Panther\unattend.xml").exists() && !vol.join(r"Windows\Panther\Unattend\unattend.xml").exists());
+        assert!(vol.join(r"Windows\Panther\setupact.log").exists());
         let _ = std::fs::remove_dir_all(&vol);
     }
 }

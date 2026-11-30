@@ -1113,7 +1113,8 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
         }
         all.push({ x: front.x + (star.x - front.x) * e, y: front.y + (star.y - front.y) * e, z: front.z + (star.z - front.z) * e, s: front.s + (star.s - front.s) * e });
       }
-      if (swap.from >= 0 && swap.t < 1) {
+      // A machine that goes during the swap can leave it pointing past the others.
+      if (swap.from >= 0 && swap.from + 1 < all.length && swap.t < 1) {
         const k = swap.from + 1, e2 = swap.t * swap.t * (3 - 2 * swap.t), slot = all[k], home = all[0];
         const mix = (a: Spot, b: Spot, t: number): Spot => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t, s: a.s + (b.s - a.s) * t });
         all[0] = mix(slot, home, e2);

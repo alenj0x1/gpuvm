@@ -62,7 +62,7 @@ export default defineConfig({
         {
           label: 'Guides',
           translations: { es: 'Guías' },
-          items: ['using-the-app', 'agents', 'streaming', 'profiles'],
+          items: ['using-the-app', 'lock', 'agents', 'streaming', 'profiles'],
         },
         {
           label: 'Reference',

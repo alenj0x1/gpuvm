@@ -294,7 +294,7 @@ export const stateLabel: Record<string, string> = {
 /** Prefer it to stateLabel, which is read once at import and stays in Spanish. */
 export const stateText = (state: string) => ({
   Running: t("On"), Off: t("Off"), Paused: t("Paused"), Saved: t("Saved"), Starting: t("Starting"),
-  Stopping: t("Shutting down"), Saving: t("Saving state"), Pausing: t("Pausing"), Resuming: t("Resuming"),
+  Stopping: t("Shutting down"), Saving: t("Saving state"), Pausing: t("Pausing"), Resuming: t("Resuming"), Locked: t("Locked"),
 } as Record<string, string>)[state] ?? state;
 
 export function useScrollFade<T extends HTMLElement>(axis: "x" | "y" = "y") {

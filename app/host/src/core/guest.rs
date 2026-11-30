@@ -68,7 +68,7 @@ fn encoded(script: &str) -> String {
 fn envelope(name: &str, text: &str) -> Result<Vec<Value>, String> {
     let reply: Value = serde_json::from_str(text).map_err(|_| format!("The answer from '{name}' is missing or too large."))?;
     if reply["ok"] != json!(true) {
-        return Err(reply["error"].as_str().unwrap_or_default().to_string());
+        return Err(self::text(&reply["error"], 400));
     }
     Ok(match &reply["output"] {
         Value::Array(items) => items.clone(),
@@ -140,7 +140,7 @@ pub fn run(name: &str, script: &str, args: &[Value], timeout_sec: u64) -> Result
         let bytes = back?.1.ok_or_else(|| format!("The answer from '{name}' is missing or too large."))?;
         return envelope(name, &String::from_utf8_lossy(&bytes));
     }
-    let err: String = run["stderr"].as_str().unwrap_or_default().trim().chars().take(300).collect();
+    let err = text(&run["stderr"], 400).trim().to_string();
     Err(if err.is_empty() { format!("The answer from '{name}' is missing or too large.") } else { err })
 }
 
@@ -175,15 +175,14 @@ fn send_in_pieces(source: &std::path::Path, write: &mut Writer) -> Result<(), St
     }
 }
 
-// The module's ConvertTo-GuestString: a bounded text without control characters, from a value the guest sent.
+// The module's ConvertTo-GuestString: a bounded plain text from a value the guest sent.
 pub fn text(v: &Value, max: usize) -> String {
-    let s = match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
+    match v {
+        Value::String(s) => super::plain::plain(s, max),
+        Value::Number(n) => super::plain::plain(&n.to_string(), max),
         Value::Bool(b) => if *b { "True".into() } else { "False".into() },
-        _ => return String::new(),
-    };
-    s.chars().map(|c| if c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}') { ' ' } else { c }).take(max).collect()
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +211,10 @@ mod tests {
         assert_eq!(envelope("vm", r#"{"ok":true,"output":[1,"a"]}"#).unwrap(), vec![json!(1), json!("a")]);
         assert_eq!(envelope("vm", r#"{"ok":true,"output":[]}"#).unwrap(), Vec::<Value>::new());
         assert_eq!(envelope("vm", r#"{"ok":false,"error":"boom"}"#).unwrap_err(), "boom");
+        let forged = json!({ "ok": false, "error": format!("x\r\n[service] fake line\u{202e}{}", "y".repeat(5000)) }).to_string();
+        let e = envelope("vm", &forged).unwrap_err();
+        assert!(e.starts_with("x  [service] fake line") && !e.contains('\u{202e}') && e.chars().count() == 400, "{e}");
+        assert_eq!(envelope("vm", r#"{"ok":false,"error":{"a":1}}"#).unwrap_err(), "");
         assert!(envelope("vm", "nope").is_err());
     }
 
@@ -263,7 +266,7 @@ mod tests {
 
     #[test]
     fn guest_text_is_bounded_and_plain() {
-        assert_eq!(text(&json!("a\u{7}b\u{200b}c"), 200), "a b c");
+        assert_eq!(text(&json!("a\u{7}b\u{200b}c\u{2067}d"), 200), "a bcd");
         assert_eq!(text(&json!("abcdef"), 3), "abc");
         assert_eq!(text(&json!(5), 10), "5");
         assert_eq!(text(&json!({ "x": 1 }), 10), "");

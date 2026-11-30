@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Listener, Manager};
 
 pub const LABEL: &str = "agent-live";
 const THINKING: Duration = Duration::from_millis(1800);
@@ -171,10 +171,7 @@ fn overlay_send(app: &AppHandle, vm: &str, event: &Value) {
             if let Some(w) = existing {
                 crate::overlay::destroy_and_wait(app, w);
             }
-            let Ok(w) = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into())).additional_browser_args(crate::BROWSER_ARGS).general_autofill_enabled(false)
-                .title("GpuVM").decorations(false).transparent(true).no_redirection_bitmap(true).shadow(false).resizable(false)
-                .skip_taskbar(true).focused(false).visible(false).build() else { return };
-            let _ = w.set_ignore_cursor_events(true);
+            let Some(w) = crate::overlay::build_overlay(app, LABEL, true) else { return };
             *lock(&OVER) = Some(Over { vm: vm.to_string(), ready: false, pending: Vec::new() });
             w
         }

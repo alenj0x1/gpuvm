@@ -12,6 +12,9 @@ use crate::win::wide;
 
 pub const WEB_PORT: u16 = 47990;
 const STREAM_PORT: u16 = 47989;
+// The largest answers GpuVM reads: Sunshine's log through the API, and serverinfo.
+const MAX_API_ANSWER: usize = 16 << 20;
+const MAX_SERVERINFO: usize = 1 << 20;
 
 pub struct Api {
     pub address: String,
@@ -112,6 +115,11 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
         }
         let mut feature = WINHTTP_DISABLE_REDIRECTS;
         WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&mut feature as *mut u32).cast(), 4);
+        // A machine answering 401 with NTLM or Negotiate never gets this user's Windows logon.
+        let mut autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+        if WinHttpSetOption(request.0, WINHTTP_OPTION_AUTOLOGON_POLICY, (&mut autologon as *mut u32).cast(), 4) == 0 {
+            return Err(os_error("autologon policy"));
+        }
         let h = wide(headers);
         let (data, len) = match payload {
             Some(p) => (p.as_ptr() as *const core::ffi::c_void, p.len() as u32),
@@ -128,6 +136,7 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
         let mut status = 0u32;
         let mut size = 4u32;
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut status as *mut u32).cast(), &mut size, std::ptr::null_mut());
+        let limit = if secure { MAX_API_ANSWER } else { MAX_SERVERINFO };
         let mut out = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
         loop {
@@ -135,8 +144,11 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
             if WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got) == 0 {
                 return Err(os_error("read"));
             }
-            if got == 0 || out.len() > 64 << 20 {
+            if got == 0 {
                 break;
+            }
+            if out.len() + got as usize > limit {
+                return Err(format!("Sunshine at {address} answered more than {} MB; the answer was refused.", limit >> 20));
             }
             out.extend_from_slice(&buf[..got as usize]);
         }

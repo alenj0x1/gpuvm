@@ -68,7 +68,7 @@ Cada juego y modo guarda su mejor marca.
 
 2. **Punto de partida:** **Instalar Windows**, **Desde plantilla** (si tienes [plantillas](#plantillas)) o **Desde archivo** (una máquina [exportada](#exportar-e-importar) como `.gpuvm`), y un perfil: **Equilibrado** (`balanced`), **Máximo rendimiento** (`max-performance`, el predeterminado) o uno tuyo. El perfil llena todo lo de abajo, incluidos su ISO, sus apps y su tipo de uso; consulta [Perfiles](/docs/es/profiles/). Desde una plantilla la máquina queda lista en segundos y solo necesita el nombre; Windows, sus apps, el nivel de limpieza y la contraseña vienen de la plantilla.
 
-3. **Recursos:** hilos, memoria y disco. El disco llega hasta lo que cabe en la unidad con todos los discos de las máquinas llenos, dejando 20 GB para Windows.
+3. **Recursos:** hilos, memoria, disco y GPU. El disco llega hasta lo que cabe en la unidad con todos los discos de las máquinas llenos, dejando 20 GB para Windows. La **GPU** queda **Compartida con tu PC** en tus máquinas y en **Ninguna** en las desechables y las de agentes; puedes cambiarla.
 
 4. **Windows y cuenta:** la **Imagen de Windows** (primero los ISOs que ya usaste o agregaste, después los de tus carpetas Descargas y Escritorio, o **Buscar otro ISO**), el **Usuario** (`gpuvm` por defecto; hasta 20 letras, números, puntos o guiones; se rechazan los nombres que Windows reserva) y la **Contraseña**, de al menos 6 caracteres, escrita dos veces.
 
@@ -172,7 +172,7 @@ El widget **Captura** y estos atajos funcionan sobre la imagen de la máquina:
 | **Ctrl+Alt+Shift+R** | Empieza o detiene la grabación. |
 | **Ctrl+Alt+Shift+B** | Guarda los últimos 30 segundos. |
 
-Se guardan sin volver a codificar, en `Pictures\GpuVM\<máquina>` y `Videos\GpuVM\<máquina>` (Imágenes y Videos). **Ajustes → Capturas** cambia las carpetas y activa **Guardar los últimos 30 s** (desactivado por defecto: el visor guarda esos segundos en memoria, unos 130 MB a 35 Mb/s).
+Se guardan sin volver a codificar, en `Pictures\GpuVM\<máquina>` y `Videos\GpuVM\<máquina>` (Imágenes y Videos); las de una máquina con [bloqueo con contraseña](/docs/es/lock/#capturas) se quedan dentro de su disco cifrado. **Ajustes → Capturas** cambia las carpetas y activa **Guardar los últimos 30 s** (desactivado por defecto: el visor guarda esos segundos en memoria, unos 130 MB a 35 Mb/s).
 
 ## Muesca de estado
 
@@ -191,8 +191,14 @@ La sección **Máquina**, para las máquinas creadas con GpuVM:
 - **Disco:** amplía el disco (no se puede achicar). Un disco dinámico crece a medida que la máquina escribe, así que el deslizador llega hasta lo que cabe con todos los discos de las máquinas de esa unidad llenos, dejando 20 GB para Windows; la barra de abajo muestra el disco de esta máquina, lo reservado para las demás y lo que quedaría libre. Una máquina sobre una plantilla mide lo mismo que ella. El disco C: de Windows crece solo la próxima vez que se abre.
 - **Red:**
   - **Solo internet** (la predeterminada): la máquina no llega a este equipo ni a tu red local, salvo a lo que necesita el stream. La máquina recibe una red propia solo con este equipo, y su internet pasa por el servicio de GpuVM, que solo se conecta a direcciones públicas. Las reglas viven fuera de la máquina, así que una máquina infectada no puede quitarlas. Consulta [Aislamiento de red](/docs/es/architecture/#aislamiento-de-red).
-  - **Internet y red local:** la máquina llega a este equipo y al resto de tu red. Úsala solo si la necesitas, por ejemplo para un NAS.
+  - **Internet y red local:** la máquina llega a los demás equipos de tu red, pero no a este. Úsala solo si la necesitas, por ejemplo para un NAS.
+- **GPU:**
+  - **Compartida con tu PC:** gráficos más rápidos, juegos y apps de GPU; la máquina se comunica con el driver y el kernel de gráficos de tu PC. La predeterminada en tus máquinas.
+  - **Ninguna:** gráficos básicos que dibuja el procesador, y la imagen se sigue transmitiendo (codificada por software). La máquina no llega al driver de gráficos de tu PC. La predeterminada en las máquinas desechables y las de agentes.
+
+  Ninguna máquina recibe la GPU mientras Windows en este equipo no tenga la actualización de seguridad de julio de 2026 para la GPU compartida (CVE-2026-50382), o si GpuVM no puede confirmar que la tiene; la opción dice por qué y queda en **Ninguna**. Consulta [La GPU, por máquina](/docs/es/architecture/#la-gpu-por-máquina).
 - **Discos compartidos** (si tienes alguno): cada disco con para qué es, cuánto ocupa y dónde está conectado. Consulta [Discos compartidos](#discos-compartidos).
+- **Bloquear con contraseña** (Windows Pro, Enterprise o Education): cifra el disco, los puntos de restauración, las capturas y los ajustes de la máquina en este equipo, para que solo se abra con tu contraseña o su clave de recuperación. Con el bloqueo puesto, aquí están **Bloquear ahora**, **Cambiar contraseña**, **Quitar el bloqueo** y sus **Capturas**. Consulta [Bloqueo con contraseña](/docs/es/lock/).
 
 Procesador, memoria, GPU y disco necesitan la máquina apagada: si está encendida, el botón dice **Apagar y aplicar**, que valida, la apaga, aplica y la vuelve a encender. Si no puede volver a encenderla (por ejemplo, por falta de memoria libre), restaura la configuración anterior. **Descartar** deshace lo que cambiaste.
 
@@ -279,6 +285,14 @@ En el cubo, mientras esta sección está a la vista:
 
 Si GpuVM no tiene la contraseña de Windows de la máquina (por ejemplo, después de reconstruir su estado con `repair`), la página muestra una tarjeta que la pide, para el usuario de la máquina. Se guarda cifrada con DPAPI y le permite a GpuVM corregir cosas dentro de la máquina a través del agente de GpuVM (sin red y sin preguntarte): esperar a que termine la configuración inicial, devolver la sesión a la pantalla de la GPU, ajustar la resolución de la pantalla, instalar el soporte de mandos y responder los avisos de administrador. Las máquinas creadas desde la app ya la tienen.
 
+Cuando GpuVM la tiene, la sección **Windows** empieza con una fila **Contraseña de Windows** para la cuenta de la máquina:
+
+- **Mostrar** la deja ver ahí mismo y **Copiar** la copia. La copia va marcada como privada: GpuVM nunca la envía a una máquina, Windows la deja fuera de su historial y de su portapapeles en la nube, y se vacía a los 30 segundos salvo que hayas copiado otra cosa entretanto.
+- **Nueva contraseña** le da a una máquina encendida una contraseña aleatoria nueva (32 caracteres), que el agente de GpuVM cambia dentro de Windows con la anterior, así lo que Windows guarda bajo la contraseña de la cuenta sigue legible. El inicio de sesión automático la sigue.
+- **Actualizar la contraseña guardada** (el lápiz) es para cuando cambiaste tú la contraseña dentro de la máquina: GpuVM comprueba la nueva con la cuenta mientras la máquina está encendida, y la guarda.
+
+**Cada copia de una plantilla tiene su propia contraseña.** Una copia nueva empieza con la cuenta y la contraseña de su plantilla y recibe una aleatoria nueva en cuanto su Windows está listo, la abras o no y también con la app cerrada (lo hace el servicio de GpuVM mientras tienes la sesión de Windows iniciada): cuando la cuenta inició sesión, o diez minutos después de encender si esa cuenta no inicia sesión sola (una copia para agentes entra como `agent`). Las copias hechas antes conservan la contraseña de la plantilla. La fila indica cuándo otras máquinas tienen la misma contraseña, incluida la máquina de origen de la plantilla mientras una copia la conserve, y **Nueva contraseña** le da a esa máquina la suya. Solo la app de GpuVM puede mostrar o cambiar la contraseña de una máquina: la consola, los agentes y el MCP no pueden.
+
 ## Aviso del driver
 
 Si el driver de NVIDIA de la máquina es distinto al del host, un aviso lo indica. Se actualiza solo la próxima vez que enciendas la máquina desde la app, o en el momento con **Actualizar ahora** o **Apagar y actualizar**.
@@ -323,7 +337,7 @@ Cada tarjeta de plantilla muestra la máquina de la que salió, cuánto ocupa y 
 
 ### Máquinas desechables
 
-**Abrir desechable** en la tarjeta de una plantilla crea una copia que se borra con su disco al apagarse, para probar algo sin tocar tus máquinas. **Desechable**, en **Crear máquina → Desde plantilla**, hace lo mismo. Los [agentes](/docs/es/agents/) también trabajan en máquinas desechables.
+**Abrir desechable** en la tarjeta de una plantilla crea una copia que se borra con su disco al apagarse, para probar algo sin tocar tus máquinas. **Desechable**, en **Crear máquina → Desde plantilla**, hace lo mismo. Los [agentes](/docs/es/agents/) también trabajan en máquinas desechables. Las máquinas desechables se crean sin GPU, salvo que la elijas.
 
 ## Exportar e importar
 
@@ -357,7 +371,9 @@ La copia solo va de este equipo al disco. Antes de escribir, GpuVM revisa que el
   - **Al cerrar la ventana:** **Salir por completo** (el predeterminado) o **Quedarse en la bandeja**: cerrar la ventana la oculta y GpuVM sigue abierta junto al reloj, así que los trabajos en curso continúan. El menú del ícono de la bandeja tiene **Abrir GpuVM** y **Salir**; un clic izquierdo sobre él vuelve a abrir la ventana.
   - **Al salir de GpuVM:** **Dejarlas encendidas** (el predeterminado) o **Apagarlas**: al salir se apagan de forma ordenada todas las máquinas de GpuVM encendidas, como desde el menú Inicio de Windows, y se libera su memoria. GpuVM se cierra al instante; el apagado sigue en segundo plano.
   - **Al volver a Inicio desde una máquina:** **Mantenerla conectada** (el predeterminado: al abrirla de nuevo vuelves directo a su imagen, y mientras tanto usa un poco de la GPU de este equipo) o **Desconectarla**.
-- **Máquinas** (con más de un monitor): **Abrir las máquinas en** el monitor principal de Windows (el predeterminado) o en un monitor por su nombre. Cada máquina puede tener el suyo en sus opciones. En pantalla completa, la imagen de la máquina va a ese monitor.
+- **Máquinas:**
+  - **Abrir las máquinas en** (con más de un monitor): el monitor principal de Windows (el predeterminado) o un monitor por su nombre. Cada máquina puede tener el suyo en sus opciones. En pantalla completa, la imagen de la máquina va a ese monitor.
+  - **Bloquear tras inactividad:** cuánto tiempo puede pasar sin uso una máquina con [bloqueo con contraseña](/docs/es/lock/#cuándo-se-bloquea) antes de apagarse y bloquearse: **Nunca**, 5, 15 o 30 minutos (por defecto), 1 o 2 horas. En Windows Home indica que el bloqueo necesita otra edición.
 - **Agentes:** **Tomar el control**, **Tiempo para responder** y **Límite por sesión**. Consulta [Agentes](/docs/es/agents/).
 - **Capturas:** las carpetas de capturas y videos, y **Guardar los últimos 30 s** ([Capturas](#capturas)).
 - **Servicio**, el servicio de Windows que maneja las máquinas para la app:

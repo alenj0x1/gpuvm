@@ -42,7 +42,7 @@ public static class E2E {
   // Owned windows (the notch, the docks) don't show in UI Automation's list of the desktop's children.
   public static IntPtr[] WindowsOf(uint pid) { var list = new List<IntPtr>(); EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h)) list.Add(h); return true; }, IntPtr.Zero); return list.ToArray(); }
   // Windows draws a caption on GpuVM's small windows as a white "GpuVM" title bar.
-  public static int Captioned(uint pid) { int n = 0; foreach (var h in WindowsOf(pid)) { var r = Rect(h); long style = (long)GetWindowLongPtr(h, -16); if (r[2] < 900 && r[2] > 20 && (style & 0xC00000) == 0xC00000) n++; } return n; }
+  public static int Captioned(uint pid) { int n = 0; foreach (var h in WindowsOf(pid)) { var r = Rect(h); long style = (long)GetWindowLongPtr(h, -16); if (r[2] < 900 && r[2] > 20 && r[0] > -20000 && r[1] > -20000 && (style & 0xC00000) == 0xC00000) n++; } return n; }
   // GpuVM's overlays and cards are transparent (WS_EX_NOREDIRECTIONBITMAP); its main window isn't.
   public static bool Transparent(IntPtr h) { return ((long)GetWindowLongPtr(h, -20) & 0x200000) != 0; }
   public static int[] Pixel(int x, int y) { IntPtr dc = GetDC(IntPtr.Zero); uint p = GetPixel(dc, x, y); ReleaseDC(IntPtr.Zero, dc); return new[] { (int)(p & 0xFF), (int)((p >> 8) & 0xFF), (int)((p >> 16) & 0xFF) }; }
@@ -378,6 +378,7 @@ function Get-GpuVMSharedDisk { [CmdletBinding()] param() Invoke-GpuVMCli Get-Gpu
 function Remove-GpuVMSharedDisk { [CmdletBinding(SupportsShouldProcess)] param([string]$Name) Invoke-GpuVMCli Remove-GpuVMSharedDisk @{ Name = $Name } -Confirms $Name }
 function Get-GpuVMAdminPrompt { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMAdminPrompt }
 function Get-GpuVMAgentSettings { [CmdletBinding()] param() Invoke-GpuVMCli Get-GpuVMAgentSettings }
+function Get-GpuVMViewerSandbox { [CmdletBinding()] param([string]$Name) Invoke-GpuVMCli Get-GpuVMViewerSandbox @{ Name = $Name } }
 
 # Where GpuVM keeps its machines: the installed base profile says.
 function Get-GpuVMMachinesRoot {

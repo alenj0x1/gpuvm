@@ -360,7 +360,8 @@ export function ActionsWidget({ size, fullScreen, overlay, onHome, onFullscreen,
   );
 }
 
-export interface SavedCapture { kind: "shot" | "clip" | "replay"; path: string; name: string; thumb: string | null; durationMs: number; at: number }
+/** A capture of a machine with a lock is kept in its encrypted disk: it has no path on this PC. */
+export interface SavedCapture { kind: "shot" | "clip" | "replay"; path: string | null; name: string; thumb: string | null; durationMs: number; at: number; inVault?: boolean }
 export interface CaptureState {
   recording: boolean;
   since: number;
@@ -419,17 +420,19 @@ export function CaptureWidget({ size, state, onShot, onRecord, onReplay, onOpen,
         <div className="vp-capture-last"><span className="vp-error">{state.error}</span></div>
       ) : last ? (
         <div className="vp-capture-last">
-          <button type="button" className="vp-capture-thumb" title={t("Open")} aria-label={t("Open {name}", { name: last.name })} onClick={() => onOpen(last)}>
+          <button type="button" className="vp-capture-thumb" title={last.path ? t("Open") : undefined} aria-label={t("Open {name}", { name: last.name })} disabled={!last.path} onClick={() => last.path && onOpen(last)}>
             {last.thumb ? <img src={last.thumb} alt="" draggable={false} /> : last.kind === "shot" ? <IconPhoto size={16} /> : <IconVideo size={16} />}
             {last.kind !== "shot" && last.durationMs > 0 && <small>{clock(last.durationMs)}</small>}
           </button>
           <span className="vp-machine-text">
             <span className="name" title={last.name}>{last.name}</span>
-            <span className="sub">{when}</span>
+            <span className="sub">{last.inVault ? `${when} · ${t("In its encrypted disk")}` : when}</span>
           </span>
-          <button type="button" className="vp-icon" title={t("Show in folder")} aria-label={t("Show in folder")} onClick={() => onReveal(last)}>
-            <IconFolder size={15} />
-          </button>
+          {last.path && (
+            <button type="button" className="vp-icon" title={t("Show in folder")} aria-label={t("Show in folder")} onClick={() => onReveal(last)}>
+              <IconFolder size={15} />
+            </button>
+          )}
         </div>
       ) : (
         <div className="vp-capture-last empty"><span className="vp-empty-icon"><IconPhoto size={16} /></span><strong>{t("No captures yet")}</strong></div>

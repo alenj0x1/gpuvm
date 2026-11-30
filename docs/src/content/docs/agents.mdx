@@ -33,7 +33,7 @@ Each connected client shows in **Agents → Connected agents** with its name, th
 
 </Steps>
 
-An agent creates disposable machines from those templates with `create_disposable`, at most 3 per session. A disposable machine is deleted with its disk when it shuts down. An agent can also take one of your agent machines with `take_machine`; only disposable machines it created can be destroyed.
+An agent creates disposable machines from those templates with `create_disposable`, at most 3 per session. They start without your PC's GPU unless the agent passes `gpu: true`; an agent can't give the GPU to a machine any other way. A disposable machine is deleted with its disk when it shuts down. An agent can also take one of your agent machines with `take_machine`; only disposable machines it created can be destroyed.
 
 ### The agent's Windows user
 
@@ -79,7 +79,7 @@ Over the machine's picture:
 
 **Agents → History**, and the **Agent** section of each machine's page, list every session: which agent, on which machines, when, how long, how many actions, commands, approvals and files delivered, whether you took control, and its recording.
 
-Every agent session is recorded: H.264 at 30 frames per second, about 0.3 to 1 GB per hour of agent work. **Watch recording** plays it.
+Every agent session is recorded: H.264 at 30 frames per second, about 0.3 to 1 GB per hour of agent work. **Watch recording** plays it. The recordings of a machine with a [password lock](/docs/lock/) stay inside its encrypted disk.
 
 ## Session limit
 
@@ -90,7 +90,7 @@ Agent sessions have no limit by default; they show what they did (*212 actions �
 | Tool | What it does |
 |---|---|
 | `list_templates` | The templates a disposable machine can be created from. |
-| `create_disposable` | Creates a disposable machine from a template, starts it and takes it. |
+| `create_disposable` | Creates a disposable machine from a template, starts it and takes it. Optional `cpu`, `memoryGB` and `gpu` (default `false`). |
 | `list_machines` | GpuVM machines, their state and whether an agent can use them. |
 | `take_machine` | Takes a machine for this connection, starting it if needed. |
 | `release_machine` | Releases a machine for the person or another agent. |
@@ -124,6 +124,8 @@ Input tools and `screenshot` take `delayMs` (up to 10 s) to wait for a window in
 ## Security boundary
 
 GpuVM's gate limits only what goes through MCP: the agent's standard user, the requests you answer in GpuVM, files leaving only through the Outbox, and your control over the picture. A client that also has a shell on this PC, like Claude Code with Bash, acts as you on this PC: GpuVM can't limit what it does outside MCP.
+
+A machine with a [password lock](/docs/lock/) that is locked can't be used by any agent: every tool on it answers that only you can unlock it, in GpuVM.
 
 <Aside type="caution">
 Screen text and command output from the machine reach the model. Treat what an agent did in a machine like anything that comes from the internet.

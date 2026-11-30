@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
 
@@ -29,6 +29,30 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static BUILDING: AtomicBool = AtomicBool::new(false);
+
+// Refreshed from several threads: a second build while the first is still being made registers a second window under
+// the label, and the first stays on screen with what it showed last. One builds.
+fn build(app: &AppHandle) -> Option<tauri::WebviewWindow> {
+    if BUILDING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let built = crate::overlay::build_overlay(app, LABEL, false);
+    BUILDING.store(false, Ordering::Release);
+    built
+}
+
+/// The notch is built as GpuVM starts, before any picture, so nothing is made as a picture appears. It never takes the
+/// foreground (`overlay::build_overlay`).
+pub fn prewarm(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        if crate::viewer::any_open() || app.get_webview_window(LABEL).is_some() {
+            return;
+        }
+        let _ = build(&app);
+    });
+}
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,14 +188,7 @@ pub fn refresh(app: &AppHandle) {
             // Refreshed from several threads: a second build while the first is still being made registers a second
             // window under the label, and the first stays on screen with what it showed last. One builds; it sends
             // what is current once its window exists.
-            if BUILDING.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into())).additional_browser_args(crate::BROWSER_ARGS).general_autofill_enabled(false)
-                .title("GpuVM").decorations(false).transparent(true).no_redirection_bitmap(true).shadow(false).resizable(false)
-                .skip_taskbar(true).focused(false).visible(false).build();
-            BUILDING.store(false, Ordering::Release);
-            let Ok(w) = built else { return };
+            let Some(w) = build(app) else { return };
             with(|s| s.size = (0.0, 0.0));
             if app.get_webview_window(LABEL).is_some() {
                 return refresh(app);

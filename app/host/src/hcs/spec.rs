@@ -105,6 +105,18 @@ pub fn gpu_request(gpu: Option<&str>) -> Value {
     json!({ "ResourcePath": "VirtualMachine/ComputeTopology/Gpu", "RequestType": "Update", "Settings": settings })
 }
 
+/// What a start asks for after the machine runs: the GPU request, or why there is none (a machine set without the GPU,
+/// or a host that can't share it safely).
+pub fn gpu_request_for(gpu: Option<&str>, blocked: Option<&str>) -> Result<Value, String> {
+    if gpu == Some(super::cli::NO_GPU) {
+        return Err("no GPU (set so)".into());
+    }
+    if let Some(why) = blocked {
+        return Err(why.to_string());
+    }
+    Ok(gpu_request(gpu))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +145,7 @@ mod tests {
         assert_eq!(vm["StopOnReset"], json!(false));
         assert_eq!(vm["ComputeTopology"]["Memory"]["SizeInMB"], json!(4096));
         assert_eq!(vm["ComputeTopology"]["Processor"]["Count"], json!(4));
+        assert!(vm["ComputeTopology"]["Processor"].get("Weight").is_none(), "the root scheduler refuses per-machine weights");
         assert_eq!(vm["Devices"]["Scsi"]["Primary"]["Attachments"]["0"]["Path"], json!(r"C:\GpuVM\m1\disk.vhdx"));
         assert_eq!(vm["Chipset"]["Uefi"]["SecureBootTemplateId"], json!(SECURE_BOOT_WINDOWS));
         assert!(vm["Devices"]["VideoMonitor"].is_object());
@@ -168,5 +181,15 @@ mod tests {
         assert_eq!(one["Settings"]["AssignmentRequest"][r"\\?\PCI#VEN_10DE#x"], json!(65535));
         assert_eq!(gpu_request(None)["Settings"]["AssignmentMode"], json!("Default"));
         assert_eq!(one["ResourcePath"], json!("VirtualMachine/ComputeTopology/Gpu"));
+    }
+
+    #[test]
+    fn a_machine_without_the_gpu_never_asks_for_it() {
+        assert!(spec().document()["VirtualMachine"]["ComputeTopology"].get("Gpu").is_none(), "the GPU is only ever a request after the start");
+        assert_eq!(gpu_request_for(Some(crate::hcs::cli::NO_GPU), None).unwrap_err(), "no GPU (set so)");
+        assert_eq!(gpu_request_for(Some(crate::hcs::cli::NO_GPU), Some("unpatched")).unwrap_err(), "no GPU (set so)");
+        assert_eq!(gpu_request_for(None, Some("unpatched")).unwrap_err(), "unpatched");
+        assert_eq!(gpu_request_for(Some(r"\\?\PCI#VEN_10DE#x"), Some("unpatched")).unwrap_err(), "unpatched");
+        assert_eq!(gpu_request_for(None, None).unwrap(), gpu_request(None));
     }
 }

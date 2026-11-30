@@ -117,6 +117,31 @@ pub fn append(entry: &Value) {
     }
 }
 
+fn names_machine(entry: &Value, name: &str) -> bool {
+    entry["machine"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(name))
+        || entry["machines"].as_array().is_some_and(|a| a.iter().any(|m| m.as_str().is_some_and(|m| m.eq_ignore_ascii_case(name))))
+}
+
+/// A locked machine leaves the agents' feed and history (sessions on it, their tasks and steps).
+pub fn forget_machine(name: &str) {
+    FEED.lock().unwrap_or_else(|e| e.into_inner()).list.retain(|e| !names_machine(e, name));
+    let _guard = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    forget_in(&history_path(), name);
+}
+
+fn forget_in(path: &std::path::Path, name: &str) {
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let kept: Vec<&str> = text.lines().filter(|l| !serde_json::from_str::<Value>(l).is_ok_and(|e| names_machine(&e, name))).collect();
+    if kept.len() == text.lines().count() {
+        return;
+    }
+    let tmp = path.with_extension("jsonl.new");
+    let body = if kept.is_empty() { String::new() } else { kept.join("\n") + "\n" };
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
 pub fn read(limit: usize) -> Value {
     let _guard = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let text = std::fs::read_to_string(history_path()).unwrap_or_default();
@@ -139,6 +164,24 @@ mod tests {
         assert_eq!(s[2]["keys"], "ctrl+shift+end");
         assert_eq!(s[3]["strokes"][0].as_array().unwrap().len(), 3);
         assert!(shapes("exec.run", &json!({ "file": "x" })).is_none());
+    }
+
+    #[test]
+    fn a_locked_machine_leaves_the_history_and_the_feed() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-history-{}", crate::win::random_hex()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.jsonl");
+        std::fs::write(&path, "{\"machines\":[\"Secret\"],\"task\":\"t1\"}\n{\"machines\":[\"other\"],\"task\":\"t2\"}\nnot json\n").unwrap();
+        forget_in(&path, "secret");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("Secret") && text.contains("t2") && text.contains("not json"));
+        push(json!({ "machine": "feed-secret", "phase": "start" }));
+        push(json!({ "machine": "feed-other", "phase": "start" }));
+        FEED.lock().unwrap().list.retain(|e| !names_machine(e, "feed-secret"));
+        let feed = wait(0, Duration::from_millis(1));
+        let all = feed["events"].as_array().unwrap();
+        assert!(!all.iter().any(|e| e["machine"] == "feed-secret") && all.iter().any(|e| e["machine"] == "feed-other"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

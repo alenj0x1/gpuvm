@@ -85,6 +85,7 @@ switch (scenario) {
     offers = [
       deliver("o1", "report.md", 18_432, "Results of the installer test, with 6 screenshots", 40),
       deliver("o2", "installer-test-screenshots.zip", 4_831_221, "Screenshots of every step", 3),
+      deliver("o2b", "Quarterly report for the board meeting final version signed copy.pdf                .exe", 734_208, "The signed copy of the quarterly report you asked for", 5),
       deliver("o3", "a-file-with-a-very-long-name-that-should-never-leave-its-row-in-the-review-list.log", 1_203_399_000, null, 900, "pending", "lab-02"),
       deliver("o4", "viewer-build.log", 381_220, "The build output", 1800, "accepted", "lab-02"),
       deliver("o5", "settings.png", 241_002, "The settings page after the change", 3600, "refused", "lab-03"),

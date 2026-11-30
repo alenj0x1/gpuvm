@@ -62,10 +62,19 @@ fn the_wait_for_windows_ends_when_the_machine_is_deleted_or_off() {
 fn an_address_outside_the_host_network_is_refused_and_link_local_ignored() {
     let nets = [(Ipv4Addr::new(192, 168, 185, 1), 24)];
     let ips = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let found = choose_endpoint("m1", ips(&["169.254.3.4", "192.168.185.2"]), &nets).unwrap().unwrap();
+    let found = choose_endpoint("m1", ips(&["169.254.3.4", "192.168.185.2"]), &nets, None).unwrap().unwrap();
     assert_eq!((found.address.as_str(), found.host_address.as_str()), ("192.168.185.2", "192.168.185.1"));
-    let e = choose_endpoint("m1", ips(&["10.1.2.3"]), &nets).err().unwrap();
+    let e = choose_endpoint("m1", ips(&["10.1.2.3"]), &nets, None).err().unwrap();
     assert!(e.contains("10.1.2.3") && e.contains("192.168.185.1/24") && e.contains("won't connect"), "{e}");
-    assert!(choose_endpoint("m1", ips(&["169.254.3.4", "not an ip", "192.168.185.1"]), &nets).is_err(), "the host's own address isn't the machine's");
-    assert!(choose_endpoint("m1", ips(&["169.254.3.4", "fe80::1"]), &nets).unwrap().is_none(), "nothing usable yet: keep waiting");
+    assert!(choose_endpoint("m1", ips(&["169.254.3.4", "not an ip", "192.168.185.1"]), &nets, None).is_err(), "the host's own address isn't the machine's");
+    assert!(choose_endpoint("m1", ips(&["169.254.3.4", "fe80::1"]), &nets, None).unwrap().is_none(), "nothing usable yet: keep waiting");
+}
+
+#[test]
+fn an_isolated_machine_is_reached_only_at_its_assigned_address() {
+    let nets = [(Ipv4Addr::new(192, 168, 185, 1), 24)];
+    let ips = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let found = choose_endpoint("m1", ips(&["192.168.185.7", "192.168.185.2"]), &nets, Some("192.168.185.2")).unwrap().unwrap();
+    assert_eq!(found.address, "192.168.185.2");
+    assert!(choose_endpoint("m1", ips(&["192.168.185.7"]), &nets, Some("192.168.185.2")).unwrap().is_none(), "another address it reports is never taken");
 }

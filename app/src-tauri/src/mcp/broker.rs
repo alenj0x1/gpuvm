@@ -246,7 +246,7 @@ pub fn create_disposable(run: &Run, args: &Value, pause: &dyn Fn(Duration)) -> R
         _ => new_name(args["template"].as_str().unwrap_or("agent")),
     };
     let mut new = json!({ "Template": s(args, "template"), "Name": name, "Disposable": true,
-        "Connection": s(args, "connection") });
+        "Connection": s(args, "connection"), "Gpu": args["gpu"].as_bool().unwrap_or(false) });
     let mut vm = serde_json::Map::new();
     if let Some(cpu) = args["cpu"].as_u64() {
         vm.insert("cpu".into(), json!({ "count": cpu }));
@@ -510,9 +510,22 @@ mod tests {
         let sent = calls.lock().unwrap()[0].1.clone();
         let mut keys: Vec<&str> = sent.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort();
-        assert_eq!(keys, ["Connection", "Disposable", "Name", "Override", "Template"]);
+        assert_eq!(keys, ["Connection", "Disposable", "Gpu", "Name", "Override", "Template"]);
         assert_eq!(sent["Override"], json!({ "vm": { "cpu": { "count": 2 }, "memoryGB": 4 } }));
+        assert_eq!(sent["Gpu"], json!(false), "no GPU unless asked");
         assert_eq!(names(&calls).iter().filter(|c| *c == "Install-GpuVMAgent").count(), 1);
+    }
+
+    #[test]
+    fn create_asks_for_the_gpu_only_when_told() {
+        let (calls, run) = script(|cmd, args| match cmd {
+            "New-GpuVM" => Ok((Reply::of(json!({ "name": args["Name"], "started": true })), vec![])),
+            _ => Err(BrokerError::new("budget", "The session's budget is used up.")),
+        });
+        let _ = create_disposable(&run, &json!({ "template": "t", "name": "g1", "gpu": true, "connection": "c1" }), NO_PAUSE);
+        let _ = create_disposable(&run, &json!({ "template": "t", "name": "g2", "gpu": "yes", "connection": "c1" }), NO_PAUSE);
+        let sent: Vec<Value> = calls.lock().unwrap().iter().filter(|c| c.0 == "New-GpuVM").map(|c| c.1["Gpu"].clone()).collect();
+        assert_eq!(sent, [json!(true), json!(false)]);
     }
 
     #[test]

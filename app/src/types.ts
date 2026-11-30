@@ -71,6 +71,8 @@ export interface VmOverview {
   streaming: boolean;
   paired: boolean;
   guestCredential: boolean;
+  guestPasswordShared?: boolean;
+  guestPasswordPending?: boolean;
   disposable?: boolean;
   restorePoints?: number;
   address: string | null;
@@ -79,7 +81,10 @@ export interface VmOverview {
   use?: string | null;
   agentUser?: "agent" | "own" | null;
   client: ClientSettings | null;
-  options: { cpu: number; memoryGB: number; diskGB: number; diskType: string; diskFreeGB: number; networkIsolation: boolean; cleanup: CleanupLevelId; diskBudget?: DiskBudget | null } | null;
+  /** A locked machine: only its name and icon can be read. */
+  locked?: boolean;
+  icon?: string | null;
+  options: { cpu: number; memoryGB: number; diskGB: number; diskType: string; diskFreeGB: number; networkIsolation: boolean; cleanup: CleanupLevelId; diskBudget?: DiskBudget | null; gpuShared?: boolean; gpuBlocked?: string | null; gpuBlockedKind?: "outdated" | "unknown" | null } | null;
 }
 
 export type DisplayMode = "fullscreen" | "windowed" | "borderless";
@@ -130,6 +135,7 @@ export interface TemplateInfo {
   usedBy: string[];
   stale?: boolean;
   updating?: boolean;
+  use?: string | null;
 }
 
 export interface SharedDiskInfo {
@@ -145,7 +151,7 @@ export interface SharedDiskInfo {
 export interface HomeInfo {
   lastOpened: { name: string; at: string } | null;
   host: { memoryTotalGB: number; memoryFreeGB: number; diskFreeGB: number; topProcesses: { name: string; gb: number }[] };
-  machines: { name: string; state: string; memoryGB: number; needGB: number; fits: boolean; fitGB: number }[];
+  machines: { name: string; state: string; memoryGB: number; needGB: number; fits: boolean; fitGB: number; locked?: boolean }[];
   attention: { vm: string | null; kind: string; text: string; label: string; cmd: string | null; args: Record<string, unknown> | null }[];
 }
 
@@ -176,8 +182,10 @@ export interface DiskInfo {
   path: string;
   sizeGB: number;
   fileGB: number;
+  /** "Vault" for a machine with a lock: path is its vault file and fileGB what that file takes on this PC. */
   type: string | null;
   vm: string | null;
+  locked?: boolean;
   restorable: boolean;
   profile: string | null;
   edition: string | null;
@@ -206,6 +214,9 @@ export interface HostInfo {
   logicalProcessors: number;
   memoryGB: number;
   gpuName: string | null;
+  /** Why this PC can't share its GPU with any machine (Windows lacks a security fix). */
+  gpuBlocked?: string | null;
+  gpuBlockedKind?: "outdated" | "unknown" | null;
   disk?: DiskBudget | null;
 }
 
@@ -289,3 +300,22 @@ export interface AgentRecording { machine: string; client: string; clientName: s
 
 export interface RestorePoint { id: string; label: string | null; createdAt: string; sizeGB: number | null; missing: boolean; current: boolean }
 export interface RestorePointList { points: RestorePoint[]; max: number; changesGB: number | null; restoredFrom: { id: string; at: string } | null }
+
+export type LockState = "plain" | "locked" | "unlocked" | "damaged";
+
+export interface LockMachine { name: string; state: LockState; icon?: string | null; waitMs?: number | null; outside?: { sharedDisks: string[]; downloads: boolean } }
+
+export interface WipeStatus { running: boolean; drive?: string; phase?: number; phases?: number; percent?: number; stopped?: boolean; error?: string | null }
+
+export interface LockStatus {
+  edition: { supported: boolean; product: string | null; reason: string | null };
+  settings: { idleMinutes: number; minPasswordChars: number };
+  machines: LockMachine[];
+  wipe: WipeStatus;
+}
+
+/** A capture kept in an unlocked machine's vault. */
+export interface VaultCapture { name: string; file: string; bytes: number | null; at: number | null }
+
+/** A lock command's whole answer: the error code and the wait are kept for the page to show. */
+export interface LockReply<T = unknown> { ok: boolean; data: T[]; error?: string | null; code?: string | null; waitMs?: number | null }

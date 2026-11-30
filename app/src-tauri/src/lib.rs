@@ -10,11 +10,13 @@ mod overlay;
 mod dropzone;
 mod clipboard;
 mod viewer;
+mod sandbox;
 #[cfg(debug_assertions)]
 mod direct;
 mod agent;
 mod claude;
 mod live;
+mod lock;
 mod status;
 mod mcp;
 
@@ -122,6 +124,7 @@ async fn ps_run(webview: tauri::WebviewWindow, state: State<'_, AppState>, cmd: 
     }
     let args = args.unwrap_or(json!({}));
     let result = query(&state, json!({ "id": next_id(&state), "cmd": cmd, "args": args })).await?;
+    sandbox::sweep_soon(cmd);
     let Some(code) = result["consent"].as_str().map(str::to_string) else { return into_data(result) };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let parameters = format!("--consent {code}");
@@ -162,8 +165,13 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
         }
         if with_viewer {
             viewer::publish_state(&vm_name, "preparing");
+            // The service pairs the viewer in the machine's sandbox; a refusal (a locked machine) comes from Connect.
+            if let Err(e) = sandbox::sandbox_for(&vm_name) {
+                eprintln!("viewer sandbox: {vm_name}: {e}");
+            }
         }
         let mut outcome = conn.call(&request, |event| emit(event.clone()));
+        sandbox::sweep_soon(request["cmd"].as_str().unwrap_or(""));
         if let Some(code) = outcome.as_ref().ok().and_then(|r| r["consent"].as_str()).map(str::to_string) {
             let confirmed = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| {
                 backend::run_elevated(&exe, &format!("--consent {code}"), "You canceled the administrator permission; nothing was deleted.")
@@ -549,11 +557,19 @@ pub fn run() {
     log_to_file();
     carry_old_app_data();
     tauri::Builder::default()
+        // The plugin calls this from its window's WM_COPYDATA, which Windows delivers while the main thread waits on
+        // another window, also inside Tauri's own handlers (a window being destroyed): a window call made right here
+        // re-entered Tauri and panicked ("RefCell already mutably borrowed"). Queued to the event loop instead.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            match view_arg(&args) {
-                Some(name) => agent::request_view(app, &name),
-                None => show_main(app),
-            }
+            let view = view_arg(&args);
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || match view {
+                    Some(name) => agent::request_view(&handle, &name),
+                    None => show_main(&handle),
+                });
+            });
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { stop_service_on_quit: AtomicBool::new(true), ..Default::default() })
@@ -586,9 +602,11 @@ pub fn run() {
                 agent::request_view(app.handle(), &name);
             }
             clipboard::start(app.handle());
+            lock::start_activity();
+            status::prewarm(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![ps, job, prompt::admin_prompts, prompt::card_answer, agent::agent_dock_request, agent::agent_dock_answer, agent::agent_dock_resume, status::status_resize, status::status_state, status::status_action, status::set_status_prefs, agent::set_agent_prefs, agent::mcp_exe_path, agent::agent_recordings, agent::pending_agent_view, agent::agent_view_taken, claude::claude_code_state, claude::connect_claude_code, agent::agent_settings_changed, viewer::viewer_send, viewer::viewer_is_open, viewer::viewer_home, viewer::viewer_show, viewer::viewer_list, viewer::viewer_gone, viewer::viewer_reveal, viewer::viewer_covered, overlay::viewer_panel_resize, overlay::viewer_panel_close, overlay::viewer_panel_vm, dropzone::transfer_start, dropzone::transfer_cancel, dropzone::transfer_list, dropzone::viewer_drop_hide, dropzone::viewer_drop_state, clipboard::clipboard_items, clipboard::clipboard_send, clipboard::clipboard_auto, clipboard::clipboard_clear, capture::set_capture_prefs, capture::capture_folders, capture::capture_open, capture::capture_reveal, capture::capture_open_folder, capture::capture_state, capture::capture_get_hevc, repair_service, relaunch_as_admin, service_status, start_service, stop_service, set_service_mode, set_service_startup, set_close_to_tray, set_stop_vms_on_quit, set_language, notices::set_notices_after_quit, diag::log_ui_error, diag::save_diagnostics])
+        .invoke_handler(tauri::generate_handler![ps, job, prompt::admin_prompts, prompt::card_answer, agent::agent_dock_request, agent::agent_dock_answer, agent::agent_dock_resume, status::status_resize, status::status_state, status::status_action, status::set_status_prefs, agent::set_agent_prefs, agent::mcp_exe_path, agent::agent_recordings, agent::pending_agent_view, agent::agent_view_taken, claude::claude_code_state, claude::connect_claude_code, agent::agent_settings_changed, viewer::viewer_send, viewer::viewer_is_open, viewer::viewer_home, viewer::viewer_show, viewer::viewer_list, viewer::viewer_gone, viewer::viewer_reveal, viewer::viewer_covered, overlay::viewer_panel_resize, overlay::viewer_panel_close, overlay::viewer_panel_vm, dropzone::transfer_start, dropzone::transfer_cancel, dropzone::transfer_list, dropzone::viewer_drop_hide, dropzone::viewer_drop_state, clipboard::clipboard_items, clipboard::clipboard_send, clipboard::clipboard_auto, clipboard::clipboard_clear, clipboard::copy_secret, capture::set_capture_prefs, capture::capture_folders, capture::capture_open, capture::capture_reveal, capture::capture_open_folder, capture::capture_state, capture::capture_get_hevc, lock::forget_locked_machine, lock::lock_ps, lock::lock_save_key, repair_service, relaunch_as_admin, service_status, start_service, stop_service, set_service_mode, set_service_startup, set_close_to_tray, set_stop_vms_on_quit, set_language, notices::set_notices_after_quit, diag::log_ui_error, diag::save_diagnostics])
         .build(tauri::generate_context!())
         .expect("failed to start GpuVM")
         .run(|app, event| {
@@ -604,6 +622,7 @@ pub fn run() {
                 if state.stop_vms_on_quit.load(Ordering::Relaxed) {
                     stop_vms_in_background();
                 }
+                lock::lock_all_on_quit();
                 if state.stop_service_on_quit.load(Ordering::Relaxed) {
                     stop_service_when_idle();
                 }

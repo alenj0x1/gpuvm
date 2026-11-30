@@ -161,36 +161,36 @@ fn fill(job: &OfferJob, handle: &Handle) -> Result<u64, String> {
         d
     };
     let mut file = unsafe { File::from_raw_handle(dup) };
+    copy(&mut |offset, length| job.read(offset, length), &mut file, job.size)
+}
+
+const CHANGED: &str = "The file changed after it was approved, so it wasn't saved.";
+
+// The size the person approved is the size that is saved: a guest that reports one size to be approved and then
+// sends another gets nothing saved.
+type Reader<'a> = dyn FnMut(u64, u64) -> Result<(Option<u64>, Vec<u8>), String> + 'a;
+
+fn copy(read: &mut Reader, file: &mut impl Write, approved: u64) -> Result<u64, String> {
+    if approved > agent::MAX_OFFER {
+        return Err("Files over 2 GB can't leave the machine this way.".into());
+    }
     let started = std::time::Instant::now();
     let mut offset = 0u64;
-    let mut announced: Option<u64> = None;
     loop {
-        let (total, bytes) = job.read(offset, agent::CHUNK)?;
+        let (total, bytes) = read(offset, agent::CHUNK)?;
         if bytes.len() as u64 > agent::CHUNK {
             return Err("The guest sent more than asked.".into());
         }
-        let total = match (announced, total) {
-            (None, Some(t)) => {
-                announced = Some(t);
-                t
-            }
-            (Some(a), Some(t)) if a != t => return Err("The file changed while it was copied.".into()),
-            (Some(a), _) => a,
-            (None, None) => u64::MAX,
-        };
-        if total != u64::MAX && total > agent::MAX_OFFER || offset + bytes.len() as u64 > agent::MAX_OFFER {
-            return Err("Files over 2 GB can't leave the machine this way.".into());
-        }
-        if offset + bytes.len() as u64 > total {
-            return Err("The guest sent more than the file's size.".into());
+        if total.is_some_and(|t| t != approved) || offset + bytes.len() as u64 > approved {
+            return Err(CHANGED.into());
         }
         file.write_all(&bytes).map_err(|e| e.to_string())?;
         offset += bytes.len() as u64;
-        if offset == total || (total == u64::MAX && (bytes.len() as u64) < agent::CHUNK) {
+        if offset == approved {
             return Ok(offset);
         }
         if bytes.is_empty() {
-            return Err("The file ended before its size.".into());
+            return Err(CHANGED.into());
         }
         if too_slow(started.elapsed(), offset) {
             return Err("The machine sent the file too slowly; the copy was stopped.".into());
@@ -240,5 +240,34 @@ mod tests {
         assert!(too_slow(Duration::from_secs(31), 10));
         assert!(!too_slow(Duration::from_secs(40), 20 << 20));
         assert!(too_slow(Duration::from_secs(MAX_SECS + 1), u64::MAX));
+    }
+
+    // A guest serving `data`, saying the file's size is `said` (None: it doesn't say).
+    fn guest(data: Vec<u8>, said: Option<u64>) -> impl FnMut(u64, u64) -> Result<(Option<u64>, Vec<u8>), String> {
+        move |offset, length| {
+            let start = (offset as usize).min(data.len());
+            let end = (start + length as usize).min(data.len());
+            Ok((said, data[start..end].to_vec()))
+        }
+    }
+
+    #[test]
+    fn only_the_approved_size_is_saved() {
+        let ten = vec![7u8; 10];
+        let mut out = Vec::new();
+        assert_eq!(copy(&mut guest(ten.clone(), Some(10)), &mut out, 10), Ok(10));
+        assert_eq!(out, ten);
+        assert_eq!(copy(&mut guest(ten.clone(), None), &mut Vec::new(), 10), Ok(10));
+        assert_eq!(copy(&mut guest(Vec::new(), Some(0)), &mut Vec::new(), 0), Ok(0));
+        // Approved as 4 bytes, then sent as 10.
+        assert_eq!(copy(&mut guest(ten.clone(), Some(10)), &mut Vec::new(), 4).unwrap_err(), CHANGED);
+        assert_eq!(copy(&mut guest(ten.clone(), Some(4)), &mut Vec::new(), 4).unwrap_err(), CHANGED);
+        let mut out = Vec::new();
+        assert_eq!(copy(&mut guest(ten.clone(), None), &mut out, 4).unwrap_err(), CHANGED);
+        assert!(out.is_empty(), "nothing past the approved size is written");
+        // Smaller than approved.
+        assert_eq!(copy(&mut guest(vec![1u8; 3], None), &mut Vec::new(), 4).unwrap_err(), CHANGED);
+        assert_eq!(copy(&mut guest(vec![1u8; 3], Some(3)), &mut Vec::new(), 4).unwrap_err(), CHANGED);
+        assert!(copy(&mut guest(Vec::new(), None), &mut Vec::new(), agent::MAX_OFFER + 1).is_err(), "over the limit");
     }
 }

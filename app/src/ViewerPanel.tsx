@@ -92,7 +92,7 @@ export function ViewerPanel({ machine, onSwitched, onResize, sample }: {
         if (p.msg.type === "window") setFullScreen(!!p.msg.fullScreen);
       }),
       listen<SavedCapture & { vm: string }>("capture-saved", (p) => {
-        setCapture(p.vm, { last: { kind: p.kind, path: p.path, name: p.name, thumb: p.thumb, durationMs: p.durationMs, at: Date.now() }, error: "" });
+        setCapture(p.vm, { last: { kind: p.kind, path: p.path, name: p.name, thumb: p.thumb, durationMs: p.durationMs, at: Date.now(), inVault: p.inVault }, error: "" });
       }),
     ];
     return () => { offs.forEach((o) => o.then((f) => f())); };

@@ -1,0 +1,425 @@
+//! BitLocker on one volume through WMI's Win32_EncryptableVolume (root\CIMV2\Security\MicrosoftVolumeEncryption),
+//! the documented interface the BitLocker PowerShell module itself calls. COM is used through hand-written vtables,
+//! as elsewhere in the host. Secrets passed in (passphrases, recovery keys) are wiped from the BSTRs before they are
+//! freed.
+
+use std::ffi::c_void;
+
+use windows_sys::core::{BSTR, GUID, HRESULT};
+use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, SysStringLen};
+use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, SAFEARRAY};
+use windows_sys::Win32::System::Ole::{SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
+use windows_sys::Win32::System::Variant::{VariantClear, VARIANT};
+
+const CLSID_WBEM_LOCATOR: GUID = GUID::from_u128(0x4590f811_1d3a_11d0_891f_00aa004b2e24);
+const IID_IWBEM_LOCATOR: GUID = GUID::from_u128(0xdc12a687_737f_11cf_884d_00aa004b2e24);
+const NAMESPACE: &str = r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption";
+const CLASS: &str = "Win32_EncryptableVolume";
+const RPC_C_AUTHN_WINNT: u32 = 10;
+const WBEM_FLAG_FORWARD_ONLY_RETURN_IMMEDIATELY: i32 = 0x30;
+const WBEM_INFINITE: i32 = -1;
+
+const VT_NULL: u16 = 1;
+const VT_I4: u16 = 3;
+const VT_BSTR: u16 = 8;
+const VT_BOOL: u16 = 11;
+const VT_ARRAY: u16 = 0x2000;
+
+pub const FVE_E_FAILED_AUTHENTICATION: u32 = 0x8031_0027;
+pub const E_ACCESSDENIED: u32 = 0x8007_0005;
+pub const FVE_E_NOT_ACTIVATED: u32 = 0x8031_0008;
+pub const ENCRYPTION_XTS_AES_256: u32 = 7;
+pub const PROTECTOR_NUMERICAL_PASSWORD: u32 = 3;
+pub const PROTECTOR_PASSPHRASE: u32 = 8;
+const CONVERSION_FLAG_USED_SPACE_ONLY: u32 = 1;
+// PrepareVolumeEx: software encryption (never a drive's own hardware encryption) of used space only.
+const INIT_SOFTWARE_USED_SPACE: u32 = 1 | 256;
+
+/// A failed call: what was asked and the HRESULT (from COM, or a method's ReturnValue).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FveError {
+    pub what: String,
+    pub code: u32,
+}
+
+impl std::fmt::Display for FveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "BitLocker {} failed: {} (0x{:08X})", self.what, describe(self.code), self.code)
+    }
+}
+
+fn describe(code: u32) -> &'static str {
+    match code {
+        FVE_E_FAILED_AUTHENTICATION => "the password or recovery key is wrong",
+        E_ACCESSDENIED => "access is denied (something still has files open on the volume)",
+        FVE_E_NOT_ACTIVATED => "BitLocker isn't on for this volume",
+        0x8031_0000 => "the volume is locked",
+        0x8031_0001 => "the volume isn't locked",
+        0x8031_0089 | 0x8031_008A => "Windows' policy refused the password",
+        0x8004_1003 => "access denied by WMI (GpuVM must run as an administrator)",
+        0x8004_100E | 0x8004_0154 => "BitLocker isn't available on this edition of Windows",
+        _ => "Windows error",
+    }
+}
+
+type Result<T> = std::result::Result<T, FveError>;
+
+fn fail<T>(what: &str, code: u32) -> Result<T> {
+    Err(FveError { what: what.to_string(), code })
+}
+
+fn check(what: &str, hr: HRESULT) -> Result<()> {
+    if hr < 0 { fail(what, hr as u32) } else { Ok(()) }
+}
+
+struct Com(*mut c_void);
+
+impl Com {
+    unsafe fn method<F: Copy>(&self, index: usize) -> F {
+        let vtbl = *(self.0 as *const *const usize);
+        std::mem::transmute_copy(&*vtbl.add(index))
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(2);
+                release(self.0);
+            }
+        }
+    }
+}
+
+struct Bstr(BSTR);
+
+impl Bstr {
+    fn new(s: &str) -> Bstr {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        let b = Bstr(unsafe { SysAllocStringLen(w.as_ptr(), w.len() as u32) });
+        wipe_u16(w);
+        b
+    }
+}
+
+impl Drop for Bstr {
+    fn drop(&mut self) {
+        wipe_bstr(self.0);
+        unsafe { SysFreeString(self.0) };
+    }
+}
+
+fn wipe_u16(mut w: Vec<u16>) {
+    for c in w.iter_mut() {
+        unsafe { std::ptr::write_volatile(c, 0) };
+    }
+}
+
+fn wipe_bstr(b: BSTR) {
+    if b.is_null() {
+        return;
+    }
+    let len = unsafe { SysStringLen(b) } as usize;
+    for i in 0..len {
+        unsafe { std::ptr::write_volatile((b as *mut u16).add(i), 0) };
+    }
+}
+
+fn bstr_text(b: BSTR) -> String {
+    if b.is_null() {
+        return String::new();
+    }
+    let len = unsafe { SysStringLen(b) } as usize;
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(b, len) })
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+// VARIANT's layout on 64-bit Windows: the type, three reserved words, then 16 bytes of value.
+#[repr(C)]
+struct Var {
+    vt: u16,
+    reserved: [u16; 3],
+    data: [usize; 2],
+}
+
+impl Var {
+    fn empty() -> Var {
+        Var { vt: 0, reserved: [0; 3], data: [0; 2] }
+    }
+    fn text(s: &str) -> Var {
+        let b = Bstr::new(s);
+        let mut v = Var::empty();
+        v.vt = VT_BSTR;
+        v.data[0] = b.0 as usize;
+        std::mem::forget(b);
+        v
+    }
+    fn null() -> Var {
+        Var { vt: VT_NULL, ..Var::empty() }
+    }
+    fn u32(n: u32) -> Var {
+        let mut v = Var::empty();
+        v.vt = VT_I4;
+        v.data[0] = n as usize;
+        v
+    }
+    fn boolean(b: bool) -> Var {
+        let mut v = Var::empty();
+        v.vt = VT_BOOL;
+        v.data[0] = if b { 0xffff } else { 0 };
+        v
+    }
+    fn as_u32(&self) -> Option<u32> {
+        (self.vt == VT_I4).then_some(self.data[0] as u32)
+    }
+    fn as_string(&self) -> Option<String> {
+        (self.vt == VT_BSTR).then(|| bstr_text(self.data[0] as BSTR))
+    }
+    fn as_strings(&self) -> Vec<String> {
+        if self.vt != (VT_ARRAY | VT_BSTR) || self.data[0] == 0 {
+            return Vec::new();
+        }
+        let sa = self.data[0] as *const SAFEARRAY;
+        let (mut lo, mut hi) = (0i32, -1i32);
+        unsafe {
+            SafeArrayGetLBound(sa, 1, &mut lo);
+            SafeArrayGetUBound(sa, 1, &mut hi);
+        }
+        (lo..=hi).filter_map(|i| {
+            let mut b: BSTR = std::ptr::null_mut();
+            if unsafe { SafeArrayGetElement(sa, &i, (&mut b as *mut BSTR).cast()) } < 0 {
+                return None;
+            }
+            let s = bstr_text(b);
+            unsafe { SysFreeString(b) };
+            Some(s)
+        }).collect()
+    }
+}
+
+impl Drop for Var {
+    fn drop(&mut self) {
+        if self.vt == VT_BSTR {
+            wipe_bstr(self.data[0] as BSTR);
+        }
+        unsafe { VariantClear((self as *mut Var).cast::<VARIANT>()) };
+    }
+}
+
+struct ComThread(bool);
+
+impl ComThread {
+    fn enter() -> ComThread {
+        let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
+        // S_OK and S_FALSE need a matching CoUninitialize; RPC_E_CHANGED_MODE (an STA thread) works as it is.
+        ComThread(hr >= 0)
+    }
+}
+
+impl Drop for ComThread {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn secure(proxy: &Com, what: &str) -> Result<()> {
+    check(what, unsafe { CoSetProxyBlanket(proxy.0, RPC_C_AUTHN_WINNT, 0, std::ptr::null(), RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, std::ptr::null(), EOAC_NONE as u32) })
+}
+
+/// A connection to the BitLocker WMI provider. Fields drop in order: the COM objects before the thread leaves COM.
+pub struct Fve {
+    services: Com,
+    class: Com,
+    _thread: ComThread,
+}
+
+/// One volume BitLocker knows, by its WMI object path.
+pub struct Volume<'a> {
+    fve: &'a Fve,
+    path: String,
+}
+
+struct Out(Com);
+
+impl Out {
+    fn get(&self, name: &str) -> Var {
+        let mut v = Var::empty();
+        unsafe {
+            let get: unsafe extern "system" fn(*mut c_void, *const u16, i32, *mut Var, *mut i32, *mut i32) -> HRESULT = self.0.method(4);
+            get(self.0.0, wide(name).as_ptr(), 0, &mut v, std::ptr::null_mut(), std::ptr::null_mut());
+        }
+        v
+    }
+}
+
+impl Fve {
+    pub fn connect() -> Result<Fve> {
+        let thread = ComThread::enter();
+        unsafe {
+            let mut p = std::ptr::null_mut();
+            check("connect (WMI locator)", CoCreateInstance(&CLSID_WBEM_LOCATOR, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWBEM_LOCATOR, &mut p))?;
+            let locator = Com(p);
+            let connect: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, BSTR, BSTR, i32, BSTR, *mut c_void, *mut *mut c_void) -> HRESULT = locator.method(3);
+            let ns = Bstr::new(NAMESPACE);
+            let mut svc = std::ptr::null_mut();
+            check("connect (namespace)", connect(locator.0, ns.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut svc))?;
+            let services = Com(svc);
+            secure(&services, "connect (security)")?;
+            let get_object: unsafe extern "system" fn(*mut c_void, BSTR, i32, *mut c_void, *mut *mut c_void, *mut c_void) -> HRESULT = services.method(6);
+            let class_name = Bstr::new(CLASS);
+            let mut cls = std::ptr::null_mut();
+            check("connect (class)", get_object(services.0, class_name.0, 0, std::ptr::null_mut(), &mut cls, std::ptr::null_mut()))?;
+            Ok(Fve { services, class: Com(cls), _thread: thread })
+        }
+    }
+
+    /// The volume with this `\\?\Volume{...}\` path, if BitLocker lists it (a volume appears a moment after its disk).
+    pub fn volume(&self, device: &str) -> Result<Option<Volume<'_>>> {
+        unsafe {
+            let exec: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, i32, *mut c_void, *mut *mut c_void) -> HRESULT = self.services.method(20);
+            let (lang, query) = (Bstr::new("WQL"), Bstr::new(&format!("SELECT * FROM {CLASS}")));
+            let mut e = std::ptr::null_mut();
+            check("list volumes", exec(self.services.0, lang.0, query.0, WBEM_FLAG_FORWARD_ONLY_RETURN_IMMEDIATELY, std::ptr::null_mut(), &mut e))?;
+            let en = Com(e);
+            secure(&en, "list volumes (security)")?;
+            let next: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void, *mut u32) -> HRESULT = en.method(4);
+            loop {
+                let (mut obj, mut n) = (std::ptr::null_mut(), 0u32);
+                let hr = next(en.0, WBEM_INFINITE, 1, &mut obj, &mut n);
+                if hr < 0 {
+                    return fail("list volumes", hr as u32);
+                }
+                if n == 0 {
+                    return Ok(None);
+                }
+                let item = Out(Com(obj));
+                let id = item.get("DeviceID").as_string().unwrap_or_default();
+                if id.eq_ignore_ascii_case(device) {
+                    let path = item.get("__PATH").as_string().unwrap_or_default();
+                    if path.is_empty() {
+                        return fail("list volumes (path)", 0x8000_4005);
+                    }
+                    return Ok(Some(Volume { fve: self, path }));
+                }
+            }
+        }
+    }
+}
+
+impl Volume<'_> {
+    fn call(&self, method: &str, inputs: &[(&str, Var)]) -> Result<Out> {
+        unsafe {
+            let mut params: Option<Com> = None;
+            if !inputs.is_empty() {
+                let get_method: unsafe extern "system" fn(*mut c_void, *const u16, i32, *mut *mut c_void, *mut *mut c_void) -> HRESULT = self.fve.class.method(19);
+                let (mut sig_in, mut sig_out) = (std::ptr::null_mut(), std::ptr::null_mut());
+                check(method, get_method(self.fve.class.0, wide(method).as_ptr(), 0, &mut sig_in, &mut sig_out))?;
+                let (sig_in, _sig_out) = (Com(sig_in), Com(sig_out));
+                let spawn: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT = sig_in.method(15);
+                let mut inst = std::ptr::null_mut();
+                check(method, spawn(sig_in.0, 0, &mut inst))?;
+                let inst = Com(inst);
+                let put: unsafe extern "system" fn(*mut c_void, *const u16, i32, *const Var, i32) -> HRESULT = inst.method(5);
+                for (name, value) in inputs {
+                    check(method, put(inst.0, wide(name).as_ptr(), 0, value, 0))?;
+                }
+                params = Some(inst);
+            }
+            let exec: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, i32, *mut c_void, *mut c_void, *mut *mut c_void, *mut c_void) -> HRESULT = self.fve.services.method(24);
+            let (path, name) = (Bstr::new(&self.path), Bstr::new(method));
+            let mut out = std::ptr::null_mut();
+            let in_ptr = params.as_ref().map_or(std::ptr::null_mut(), |p| p.0);
+            check(method, exec(self.fve.services.0, path.0, name.0, 0, std::ptr::null_mut(), in_ptr, &mut out, std::ptr::null_mut()))?;
+            let out = Out(Com(out));
+            match out.get("ReturnValue").as_u32() {
+                Some(0) => Ok(out),
+                Some(code) => fail(method, code),
+                None => fail(method, 0x8000_4005),
+            }
+        }
+    }
+
+    pub fn locked(&self) -> Result<bool> {
+        Ok(self.call("GetLockStatus", &[])?.get("LockStatus").as_u32() == Some(1))
+    }
+
+    /// (ConversionStatus, EncryptionPercentage): 1 is fully encrypted.
+    pub fn conversion(&self) -> Result<(u32, u32)> {
+        let out = self.call("GetConversionStatus", &[])?;
+        Ok((out.get("ConversionStatus").as_u32().unwrap_or(u32::MAX), out.get("EncryptionPercentage").as_u32().unwrap_or(0)))
+    }
+
+    pub fn encryption_method(&self) -> Result<u32> {
+        Ok(self.call("GetEncryptionMethod", &[])?.get("EncryptionMethod").as_u32().unwrap_or(0))
+    }
+
+    pub fn prepare(&self) -> Result<()> {
+        self.call("PrepareVolumeEx", &[("DiscoveryVolumeType", Var::text("<default>")), ("InitializationFlags", Var::u32(INIT_SOFTWARE_USED_SPACE))]).map(drop)
+    }
+
+    pub fn add_passphrase(&self, passphrase: &str) -> Result<String> {
+        let out = self.call("ProtectKeyWithPassphrase", &[("FriendlyName", Var::null()), ("PassPhrase", Var::text(passphrase))])?;
+        Ok(out.get("VolumeKeyProtectorID").as_string().unwrap_or_default())
+    }
+
+    /// A recovery password BitLocker makes itself (48 digits); returns the protector's id and the password.
+    pub fn add_recovery_password(&self) -> Result<(String, zeroize::Zeroizing<String>)> {
+        let out = self.call("ProtectKeyWithNumericalPassword", &[("FriendlyName", Var::null()), ("NumericalPassword", Var::null())])?;
+        let id = out.get("VolumeKeyProtectorID").as_string().unwrap_or_default();
+        let got = self.call("GetKeyProtectorNumericalPassword", &[("VolumeKeyProtectorID", Var::text(&id))])?;
+        let v = got.get("NumericalPassword");
+        let password = zeroize::Zeroizing::new(v.as_string().unwrap_or_default());
+        Ok((id, password))
+    }
+
+    pub fn encrypt(&self) -> Result<()> {
+        self.call("Encrypt", &[("EncryptionMethod", Var::u32(ENCRYPTION_XTS_AES_256)), ("EncryptionFlags", Var::u32(CONVERSION_FLAG_USED_SPACE_ONLY))]).map(drop)
+    }
+
+    pub fn unlock_with_passphrase(&self, passphrase: &str) -> Result<()> {
+        self.call("UnlockWithPassphrase", &[("PassPhrase", Var::text(passphrase))]).map(drop)
+    }
+
+    pub fn unlock_with_recovery_password(&self, numerical: &str) -> Result<()> {
+        self.call("UnlockWithNumericalPassword", &[("NumericalPassword", Var::text(numerical))]).map(drop)
+    }
+
+    /// Locks without forcing: refused while anything has a file open on the volume.
+    pub fn lock(&self) -> Result<()> {
+        self.call("Lock", &[("ForceDismount", Var::boolean(false))]).map(drop)
+    }
+
+    pub fn protectors(&self, kind: u32) -> Result<Vec<String>> {
+        Ok(self.call("GetKeyProtectors", &[("KeyProtectorType", Var::u32(kind))])?.get("VolumeKeyProtectorID").as_strings())
+    }
+
+    pub fn delete_protector(&self, id: &str) -> Result<()> {
+        self.call("DeleteKeyProtector", &[("VolumeKeyProtectorID", Var::text(id))]).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variant_matches_windows_layout() {
+        assert_eq!(std::mem::size_of::<Var>(), std::mem::size_of::<VARIANT>());
+        assert_eq!(Var::u32(0x8031_0027).as_u32(), Some(0x8031_0027));
+        assert_eq!(Var::text("Gv1-ab").as_string().as_deref(), Some("Gv1-ab"));
+        assert_eq!(Var::null().as_string(), None);
+    }
+
+    #[test]
+    fn errors_name_the_common_causes() {
+        let e = FveError { what: "UnlockWithPassphrase".into(), code: FVE_E_FAILED_AUTHENTICATION };
+        assert!(e.to_string().contains("wrong"));
+        assert!(e.to_string().contains("0x80310027"));
+    }
+}

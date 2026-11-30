@@ -360,11 +360,12 @@ impl Attached {
         self.volume_with(Path::new(r"Windows\System32\config\SOFTWARE"), wait)
     }
 
-    /// The volume on this disk that has the file `relative`, waiting up to `wait` for the volumes to mount.
+    /// The volume on this disk that has the file `relative`, waiting up to `wait` for the volumes to mount. Checked by
+    /// handle: a guest's link on the way (to a network share or a pipe) is never followed.
     pub fn volume_with(&self, relative: &Path, wait: Duration) -> Option<String> {
         let until = Instant::now() + wait;
         loop {
-            let found = volumes_on_disk(self.number).into_iter().find(|v| Path::new(v).join(relative).is_file());
+            let found = volumes_on_disk(self.number).into_iter().find(|v| super::safe::is_file(Path::new(v), relative));
             if found.is_some() || Instant::now() >= until {
                 return found;
             }

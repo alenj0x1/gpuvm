@@ -6,6 +6,7 @@ import {
 } from "@tabler/icons-react";
 import { agents, inTauri } from "./api";
 import { actionThumb, bytes, clientOn, middlePath, refreshAgents, useAgents } from "./agentStore";
+import { AgentSaid, FileName, FileRisk } from "./agentText";
 import { MachineIcon } from "./machineIcon";
 import { CheckMark, humanError, portalRoot } from "./ui";
 import { locale, t, tn, translateModule } from "./i18n";
@@ -216,11 +217,13 @@ export function RequestRow({ r, showMachine = true, onView }: { r: AgentRequest;
       <div className="ag-request-text">
         {r.kind === "send"
           ? <strong className="ellipsis">{t("{name} wants to copy to {machine}", { name: r.clientName, machine: r.machine })}</strong>
-          : <strong className="ellipsis">{translateModule(r.title)}{r.file && <span className="ag-request-size">{bytes(r.file.sizeBytes, locale())}</span>}</strong>}
+          : <strong className="ellipsis">{r.file ? <>{t("Deliver|offer")} <FileName name={r.file.name} /></> : translateModule(r.title)}{r.file && <span className="ag-request-size">{bytes(r.file.sizeBytes, locale())}</span>}</strong>}
+        {r.file && <FileRisk name={r.file.name} />}
         {send?.paths.map((p) => <span key={p} className="ag-request-path" title={p}>{middlePath(p)}</span>)}
         <span className="ellipsis">{send
-          ? [send.files > 1 ? t("{n} files", { n: send.files }) : null, bytes(send.bytes, locale()), r.reason].filter(Boolean).join(" · ")
-          : [showMachine ? `${r.clientName} · ${r.machine}` : r.clientName, r.reason].filter(Boolean).join(" · ")}</span>
+          ? [send.files > 1 ? t("{n} files", { n: send.files }) : null, bytes(send.bytes, locale())].filter(Boolean).join(" · ")
+          : showMachine ? `${r.clientName} · ${r.machine}` : r.clientName}</span>
+        <AgentSaid text={r.reason} />
         {error && <span className="error-text">{error}</span>}
       </div>
       {r.human
@@ -287,9 +290,10 @@ function OfferRow({ o, showMachine }: { o: AgentOffer; showMachine: boolean }) {
     <div className={`ag-offer ${o.state}`}>
       <span className="ag-offer-icon"><I size={17} /></span>
       <div className="ag-offer-text">
-        <strong className="ellipsis" title={o.name}>{o.name}</strong>
+        <strong><FileName name={o.name} /></strong>
         <span className="ellipsis">{[bytes(o.sizeBytes, locale()), showMachine ? `${o.clientName} · ${o.machine}` : o.clientName, since(o.createdAt)].join(" · ")}</span>
-        {o.note && <span className="ag-offer-note" title={o.note}>{o.note}</span>}
+        {(o.state === "pending" || o.state === "copying") && <FileRisk name={o.name} />}
+        <AgentSaid text={o.note} />
         {status && <span className={`ag-offer-status ${o.state}`}>{o.state === "accepted" && <IconCheck size={13} />}{o.state === "copying" && <IconLoader2 size={13} className="spin" />}{status}</span>}
         {error && <span className="error-text">{error}</span>}
       </div>

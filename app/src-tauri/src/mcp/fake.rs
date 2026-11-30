@@ -38,10 +38,13 @@ pub struct State {
     pub calls: Vec<String>,
     pub notes: Vec<String>,
     pub last_approval: Value,
+    pub last_create: Value,
     pub timeouts: Vec<Option<u64>>,
     pub answer_late: bool,
     pub send_changed: bool,
     pub next_no_display: bool,
+    /// Machines with a password lock, locked now, and whether agents use them (only those are listed, as locked).
+    pub locked: Vec<(String, bool)>,
     next: u32,
 }
 
@@ -151,9 +154,12 @@ impl Broker for FakeBroker {
                     "desktop": if m.secure_desktop { "secure" } else { "default" }, "screenChangedAt": m.screen_changed_at,
                     "takenBy": m.taken_by.as_ref().map(|c| json!({ "connection": c, "client": { "name": "fake client", "version": "1" } })),
                     "paused": if m.paused { json!({ "by": if m.paused_by == "human" { "agent" } else { "person" }, "reason": m.paused_by, "message": "" }) } else { Value::Null } })).collect();
+                let mut list = list;
+                list.extend(st.locked.iter().filter(|(_, agent)| *agent).map(|(n, _)| json!({ "name": n, "state": "locked" })));
                 return Ok(Reply::of(Value::Array(list)));
             }
             "machine.create" => {
+                st.last_create = args.clone();
                 let template = s(&args, "template");
                 if template != "win11-agent" {
                     return Err(err("not_found", &format!("There is no template named {template}.")));
@@ -191,6 +197,9 @@ impl Broker for FakeBroker {
             _ => {}
         }
         let name = s(&args, "name").to_string();
+        if st.locked.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+            return Err(err("locked", &format!("'{name}' is locked: unlock it in GpuVM first.")));
+        }
         let idx = st.machines.iter().position(|m| m.name == name)
             .ok_or_else(|| err("not_found", &format!("There is no machine named {name}.")))?;
         let max_steps = st.max_steps;

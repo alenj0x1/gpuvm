@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { IconCheck, IconDeviceDesktop, IconFileDownload, IconFileUpload, IconHistory, IconLoader2, IconLock, IconRobot, IconShieldLock, IconTrash, IconWorld, IconX, type Icon } from "@tabler/icons-react";
 import { inTauri } from "./api";
 import { bytes, middlePath, sendOf } from "./agentStore";
+import { AgentSaid, FileName, FileRisk } from "./agentText";
 import { humanError } from "./ui";
 import { useReportDockSize } from "./dockSize";
 import { locale, t, translateModule } from "./i18n";
@@ -22,6 +23,7 @@ function sample(kind: string | null): AgentRequest | null {
   const base = { id: "r1", client: "c1", clientName: "Claude Code", machine: "win-agent", createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 54000).toISOString() };
   switch (kind) {
     case "deliver": return { ...base, kind: "deliver", title: "Deliver report.md", reason: "Results of the installer test", file: { name: "report.md", sizeBytes: 18432 } };
+    case "deliver-exe": return { ...base, kind: "deliver", title: "", reason: "The signed copy of the quarterly report you asked for", file: { name: "Quarterly report for the board meeting final version signed copy.pdf                .exe", sizeBytes: 734_208 } };
     case "revert": return { ...base, kind: "revert", title: "Go back to the restore point Before installing", reason: "The installer left the machine broken" };
     case "human": return { ...base, kind: "admin", title: "Windows asks for a password", reason: null, human: true };
     case "send": return { ...base, kind: "send", title: "", reason: "The installer to test", send: { paths: ["C:\\Users\\you\\Downloads\\GpuVM_0.9.0_x64-setup.exe"], bytes: 48_234_496, files: 1 } };
@@ -89,8 +91,8 @@ export function AgentDock() {
   const send = request.kind === "send" ? (request.send ?? sendOf(request as unknown as Record<string, unknown>)) : null;
   const title = request.kind === "send" ? t("{name} wants to copy to {machine}", { name: request.clientName, machine: request.machine }) : translateModule(request.title);
   const detail = send
-    ? [send.files > 1 ? t("{n} files", { n: send.files }) : null, bytes(send.bytes, locale()), request.reason].filter(Boolean).join(" · ")
-    : [request.clientName, request.reason, request.file && bytes(request.file.sizeBytes, locale())].filter(Boolean).join(" · ");
+    ? [send.files > 1 ? t("{n} files", { n: send.files }) : null, bytes(send.bytes, locale())].filter(Boolean).join(" · ")
+    : [request.clientName, request.file && bytes(request.file.sizeBytes, locale())].filter(Boolean).join(" · ");
   const canAllow = request.kind !== "send" || !!send;
 
   if (request.human) {
@@ -127,9 +129,11 @@ export function AgentDock() {
         onContextMenu={(e) => { e.preventDefault(); if (ready) setMenu({ x: e.clientX, y: e.clientY }); }}>
         <span className={`dock-icon${risky ? " ag-dock-risky" : request.kind === "network" ? " ag-dock-warn" : ""}`}><I size={18} /></span>
         <div className="dock-text">
-          <strong id="ag-dock-title" title={title}>{title}</strong>
+          <strong id="ag-dock-title" title={title}>{request.file ? <>{t("Deliver|offer")} <FileName name={request.file.name} /></> : title}</strong>
           {send?.paths.map((p) => <span key={p} className="ag-dock-path" title={p}>{middlePath(p, 50)}</span>)}
           <span id="ag-dock-detail">{detail}</span>
+          {request.file && <FileRisk name={request.file.name} />}
+          <AgentSaid text={request.reason} />
           {error && <span className="dock-error">{error}</span>}
         </div>
         <span className="ag-dock-left" title={t("Refused by itself when the time runs out")}>{t("{n} s", { n: left })}</span>

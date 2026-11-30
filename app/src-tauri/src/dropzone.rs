@@ -78,6 +78,11 @@ fn tell(app: &AppHandle, state: &'static str, id: Option<&str>) {
 }
 
 pub fn on_drag(app: &AppHandle, vm: &str) {
+    show_zone(app, vm, true);
+}
+
+/// `confirm`: hidden again when the drag doesn't come into it soon (a viewer's notice); the watcher hides it itself.
+fn show_zone(app: &AppHandle, vm: &str, confirm: bool) {
     let Some(viewer) = crate::viewer::viewer_hwnd(vm) else { return };
     let Some((x, y, w, h)) = crate::overlay::picture_rect(viewer, vm) else { return };
     let Some(window) = drop_window(app) else { return };
@@ -100,6 +105,9 @@ pub fn on_drag(app: &AppHandle, vm: &str) {
             }
         }
     }
+    if !confirm {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(UNCONFIRMED);
@@ -108,6 +116,72 @@ pub fn on_drag(app: &AppHandle, vm: &str) {
             hide(&app);
         }
     });
+}
+
+const WATCH_EVERY: Duration = Duration::from_millis(50);
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// The window holding the mouse in the foreground thread, when it is OLE's drag loop (a drag of files or text from
+/// any program); 0 otherwise. A window moved by its title bar or a selection drawn with the mouse never matches.
+fn ole_drag_capture() -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetGUIThreadInfo, GUITHREADINFO};
+    // SAFETY: plain queries; the struct is sized as the call requires.
+    unsafe {
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if GetGUIThreadInfo(0, &mut info) == 0 || info.hwndCapture.is_null() {
+            return 0;
+        }
+        let mut class = [0u16; 32];
+        let n = GetClassNameW(info.hwndCapture, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        if String::from_utf16_lossy(&class[..n]) == "CLIPBRDWNDCLASS" { info.hwndCapture as isize } else { 0 }
+    }
+}
+
+/// The viewer runs in an AppContainer, whose windows drags from this PC's programs never reach: while a picture is
+/// open GpuVM watches for a drag that comes over it and puts its own drop area there.
+pub fn watch(app: &AppHandle) {
+    if WATCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(WATCH_EVERY);
+        if !crate::viewer::any_open() {
+            WATCHING.store(false, Ordering::Release);
+            // A viewer that opened just now found this watcher still running: it keeps going for it.
+            if crate::viewer::any_open() && !WATCHING.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            return;
+        }
+        let dragging = ole_drag_capture() != 0;
+        // Shown for a drag that hasn't come into the drop area yet.
+        let waiting = zone().shown_at.is_some() && !HOVER.load(Ordering::Relaxed);
+        if waiting {
+            if !dragging || !cursor_over(CATCHER.load(Ordering::Relaxed)) {
+                hide(&app);
+            }
+            continue;
+        }
+        if dragging {
+            if let Some(vm) = crate::viewer::picture_at_cursor() {
+                show_zone(&app, &vm, false);
+            }
+        }
+    });
+}
+
+fn cursor_over(hwnd: isize) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindowVisible};
+    let mut p = POINT { x: 0, y: 0 };
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain queries on our own window and the pointer.
+    unsafe {
+        hwnd != 0 && IsWindowVisible(hwnd as HWND) != 0 && GetCursorPos(&mut p) != 0 && GetWindowRect(hwnd as HWND, &mut r) != 0
+            && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
+    }
 }
 
 const CARD: (f64, f64) = (300.0, 76.0);

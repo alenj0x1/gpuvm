@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use windows_sys::Win32::Security::Cryptography::*;
@@ -201,6 +202,45 @@ fn session_key(k: &[u8; 32], ng: &str, nh: &str) -> [u8; 32] {
 
 pub fn printable(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len() <= max && s.bytes().all(|b| (0x20..0x7f).contains(&b))
+}
+
+/// A stream whose receive timeout can be changed between reads.
+pub trait RecvTimeout {
+    fn set_recv_timeout(&mut self, timeout: Duration);
+}
+
+/// One deadline for a whole exchange: each read waits only for the time left, then fails, so a peer trickling a byte
+/// at a time can't stretch it.
+pub struct Deadline<S> {
+    inner: S,
+    until: Instant,
+}
+
+impl<S> Deadline<S> {
+    pub fn new(inner: S, within: Duration) -> Self {
+        Deadline { inner, until: Instant::now() + within }
+    }
+}
+
+impl<S: Read + RecvTimeout> Read for Deadline<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        // Never zero: a zero timeout means waiting for ever.
+        self.inner.set_recv_timeout(left.max(Duration::from_millis(1)));
+        self.inner.read(buf)
+    }
+}
+
+impl<S: Write> Write for Deadline<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub fn host_handshake<S: Read + Write>(s: &mut S, k: &[u8; 32], vm_id: &str) -> Result<Session, String> {
@@ -404,6 +444,43 @@ mod tests {
             host2.join().unwrap()
         };
         assert!(old_proof.is_err());
+    }
+
+    impl RecvTimeout for &mut TcpStream {
+        fn set_recv_timeout(&mut self, timeout: Duration) {
+            self.set_read_timeout(Some(timeout)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_trickling_peer_cant_stretch_the_handshake_past_its_deadline() {
+        let (mut g, mut h) = pair();
+        let trickle = std::thread::spawn(move || {
+            let hello = json!({"t":"hello","v":1,"agent":"x","ng":hex(&random::<16>())}).to_string();
+            let mut frame = (hello.len() as u32).to_le_bytes().to_vec();
+            frame.push(KIND_JSON);
+            frame.extend_from_slice(hello.as_bytes());
+            for b in frame {
+                if g.write_all(&[b]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let started = Instant::now();
+        let e = host_handshake(&mut Deadline::new(&mut h, Duration::from_millis(800)), &[7u8; 32], VM).err().unwrap();
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(700) && took < Duration::from_millis(1500), "{took:?}: {e}");
+        drop(h);
+        trickle.join().unwrap();
+    }
+
+    #[test]
+    fn a_handshake_in_time_passes_its_deadline() {
+        let (mut g, mut h) = pair();
+        let host = std::thread::spawn(move || host_handshake(&mut Deadline::new(&mut h, Duration::from_secs(5)), &[7u8; 32], VM).map(|s| s.agent));
+        guest_handshake(&mut g, &[7u8; 32], VM, "1.0.0", None).unwrap();
+        assert_eq!(host.join().unwrap().unwrap(), "1.0.0");
     }
 
     #[test]

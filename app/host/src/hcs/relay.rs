@@ -1,8 +1,10 @@
 //! Internet for isolated HCS machines (labs 070-073). Their only network adapter is on the isolated network, where
 //! the host forwards nothing; GpuVM's agent in the guest ends each TCP or UDP flow in a user-mode stack and opens one
-//! Hyper-V socket per flow to this relay, saying where it wants to go. The relay refuses every destination that is
-//! not on the public internet and opens the connection itself. It never parses the guest's packets, only the
-//! 7-byte request below, and Hyper-V fills in which machine is calling.
+//! Hyper-V socket per flow to this relay, saying where it wants to go. The relay answers only running isolated GpuVM
+//! machines, refuses every destination that is not on the public internet or that the host would not reach by its
+//! default route (a VPN's or a LAN's own routes) or that belongs to a router of this network (its public address,
+//! wan.rs), and opens the connection itself, pinned to that route's interface.
+//! It never parses the guest's packets, only the 7-byte request below, and Hyper-V fills in which machine is calling.
 //!
 //! Request (guest -> host): kind (1 TCP, 2 UDP), IPv4 (4 bytes), port (2 bytes, big endian).
 //! Reply: one status byte; after OK the socket carries the TCP bytes, or UDP datagrams as a 2-byte big-endian
@@ -39,6 +41,11 @@ const UDP_IDLE: Duration = Duration::from_secs(120);
 /// TCP keepalive: a peer that vanished (a NAT that dropped the flow) frees its slot within about two minutes.
 const KEEPALIVE_IDLE_S: u32 = 60;
 const KEEPALIVE_INTERVAL_S: u32 = 10;
+/// A flow's threads only copy bytes (UDP buffers are on the heap): a small stack lets a machine's flows add up to
+/// little memory.
+const FLOW_STACK: usize = 128 * 1024;
+/// How long whether a machine may use the relay is remembered.
+const MACHINE_TTL: Duration = Duration::from_secs(10);
 
 /// The host's own networks: each address with its on-link prefix length, and its default gateways (/32). A LAN with
 /// public addresses (some campuses and offices) is still the LAN.
@@ -54,7 +61,8 @@ fn on_host_network(ip: Ipv4Addr, nets: &[(Ipv4Addr, u8)]) -> bool {
 }
 
 /// Only addresses on the public internet: never private, shared (CGNAT), loopback, link-local, multicast,
-/// broadcast, documentation, benchmarking or reserved ranges, and never one of the host's own networks or gateways.
+/// broadcast, documentation, benchmarking or reserved ranges, and never one of the host's own networks or gateways
+/// (which include this network's public addresses, wan.rs).
 pub fn is_public(ip: Ipv4Addr, host_nets: &[(Ipv4Addr, u8)]) -> bool {
     let o = ip.octets();
     !(ip.is_private()
@@ -72,7 +80,7 @@ pub fn is_public(ip: Ipv4Addr, host_nets: &[(Ipv4Addr, u8)]) -> bool {
         || on_host_network(ip, host_nets))
 }
 
-fn host_networks() -> HostNets {
+pub(super) fn host_networks() -> HostNets {
     let mut out = HostNets::new();
     let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
     if unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) } == 0 {
@@ -109,6 +117,101 @@ fn current_host_networks() -> HostNets {
         *g = (Instant::now(), host_networks());
     }
     g.1.clone()
+}
+
+/// A route the internet goes by: the default route, or the two halves (0/1 and 128/1) full-tunnel VPN clients put
+/// over it. Anything narrower (a split-tunnel VPN's networks, a host route, an on-link network) is not the internet.
+pub fn default_like(prefix_len: u8) -> bool {
+    prefix_len <= 1
+}
+
+/// The interface index and source address of the host's best route to `ip`, when that route is a default-like one.
+pub(super) fn egress_route(ip: Ipv4Addr) -> Option<(u32, Ipv4Addr)> {
+    use windows_sys::Win32::Networking::WinSock::SOCKADDR_INET;
+    let mut dst: SOCKADDR_INET = unsafe { std::mem::zeroed() };
+    let mut row: MIB_IPFORWARD_ROW2 = unsafe { std::mem::zeroed() };
+    let mut src: SOCKADDR_INET = unsafe { std::mem::zeroed() };
+    dst.Ipv4.sin_family = AF_INET;
+    dst.Ipv4.sin_addr.S_un.S_addr = u32::from(ip).to_be();
+    let rc = unsafe { GetBestRoute2(std::ptr::null(), 0, std::ptr::null(), &dst, 0, &mut row, &mut src) };
+    let from = Ipv4Addr::from(u32::from_be(unsafe { src.Ipv4.sin_addr.S_un.S_addr }));
+    (rc == 0 && default_like(row.DestinationPrefix.PrefixLength)).then_some((row.InterfaceIndex, from))
+}
+
+pub(super) fn egress(ip: Ipv4Addr) -> Option<u32> {
+    egress_route(ip).map(|r| r.0)
+}
+
+/// Sends the socket's packets out of interface `index` only, whatever routes appear later.
+pub(super) fn pin_interface(s: usize, index: u32) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IP_UNICAST_IF};
+    let be = index.to_be();
+    unsafe { setsockopt(s, IPPROTO_IP, IP_UNICAST_IF, &be as *const u32 as *const u8, 4) == 0 }
+}
+
+/// A TCP connection to `dst` out of interface `index`, within `CONNECT_TIMEOUT`.
+fn connect_tcp(dst: SocketAddrV4, index: u32) -> Option<TcpStream> {
+    use std::os::windows::io::FromRawSocket;
+    use windows_sys::Win32::Networking::WinSock::*;
+    let s = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
+    if s == INVALID_SOCKET {
+        return None;
+    }
+    let t = unsafe { TcpStream::from_raw_socket(s as u64) };
+    if !pin_interface(s, index) || t.set_nonblocking(true).is_err() {
+        return None;
+    }
+    let mut a: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+    a.sin_family = AF_INET;
+    a.sin_port = dst.port().to_be();
+    a.sin_addr.S_un.S_addr = u32::from(*dst.ip()).to_be();
+    if unsafe { connect(s, &a as *const SOCKADDR_IN as *const SOCKADDR, std::mem::size_of::<SOCKADDR_IN>() as i32) } != 0 {
+        if unsafe { WSAGetLastError() } != WSAEWOULDBLOCK {
+            return None;
+        }
+        let mut w: FD_SET = unsafe { std::mem::zeroed() };
+        w.fd_count = 1;
+        w.fd_array[0] = s;
+        let mut x = w;
+        let tv = TIMEVAL { tv_sec: CONNECT_TIMEOUT.as_secs() as i32, tv_usec: 0 };
+        if unsafe { select(0, std::ptr::null_mut(), &mut w, &mut x, &tv) } <= 0 || w.fd_count != 1 || !matches!(t.take_error(), Ok(None)) {
+            return None;
+        }
+    }
+    t.set_nonblocking(false).ok()?;
+    Some(t)
+}
+
+/// Whether `vm` is a running isolated GpuVM machine: the agent GpuVM registered for it names its folder, and the
+/// machine there has this id. Answers are remembered for `MACHINE_TTL`.
+fn allowed_machine(vm: u128) -> bool {
+    static SEEN: OnceLock<Mutex<HashMap<u128, (Instant, bool)>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((at, ok)) = seen.lock().unwrap_or_else(|e| e.into_inner()).get(&vm) {
+        if at.elapsed() < MACHINE_TTL {
+            return *ok;
+        }
+    }
+    let ok = isolated_and_running(vm);
+    let mut g = seen.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|_, (at, _)| at.elapsed() < MACHINE_TTL);
+    g.insert(vm, (Instant::now(), ok));
+    ok
+}
+
+fn isolated_and_running(vm: u128) -> bool {
+    let id = hv::fmt_guid(vm);
+    let Ok(text) = std::fs::read_to_string(crate::agent::agents_dir().join(&id).join("agent.json")) else { return false };
+    let Ok(reg) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return false };
+    if !reg["vmId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(&id)) {
+        return false;
+    }
+    let Some(folder) = reg["folder"].as_str() else { return false };
+    super::machine::owner(std::path::Path::new(folder), &id).is_some_and(|m| m.isolated && super::machine::running(&m).is_some())
+}
+
+fn spawn_flow(f: impl FnOnce() + Send + 'static) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().stack_size(FLOW_STACK).spawn(f)
 }
 
 fn flows() -> &'static Mutex<HashMap<u128, usize>> {
@@ -150,6 +253,8 @@ pub fn start() {
         Ok(n) => crate::server::log(&format!("relay: removed {n} filters of networks that no longer exist")),
         Err(e) => crate::server::log(&format!("relay: couldn't check old filters: {e}")),
     }
+    super::wfp::follow_host_addresses();
+    super::wan::start();
     std::thread::spawn(|| {
         hv::startup();
         loop {
@@ -159,7 +264,17 @@ pub fn start() {
                     loop {
                         match l.accept() {
                             Ok((c, vm)) if vm != 0 => {
-                                std::thread::spawn(move || flow(Arc::new(c), vm));
+                                if !allowed_machine(vm) {
+                                    let _ = (&c).write_all(&[REFUSED]);
+                                    continue;
+                                }
+                                // The machine's share is checked before any thread is made for it.
+                                let Some(slot) = FlowSlot::take(vm) else {
+                                    let _ = (&c).write_all(&[BUSY]);
+                                    continue;
+                                };
+                                let c = Arc::new(c);
+                                let _ = spawn_flow(move || flow(c, slot));
                             }
                             Ok(_) => {}
                             Err(_) => break,
@@ -176,11 +291,7 @@ pub fn start() {
     });
 }
 
-fn flow(hv: Arc<Sock>, vm: u128) {
-    let Some(_slot) = FlowSlot::take(vm) else {
-        let _ = (&*hv).write_all(&[BUSY]);
-        return;
-    };
+fn flow(hv: Arc<Sock>, _slot: FlowSlot) {
     hv.set_timeouts(REQUEST_TIMEOUT_MS, REQUEST_TIMEOUT_MS);
     let mut h = [0u8; 7];
     if (&*hv).read_exact(&mut h).is_err() {
@@ -188,13 +299,24 @@ fn flow(hv: Arc<Sock>, vm: u128) {
     }
     let ip = Ipv4Addr::new(h[1], h[2], h[3], h[4]);
     let port = u16::from_be_bytes([h[5], h[6]]);
-    if !(h[0] == TCP || h[0] == UDP) || port == 0 || !is_public(ip, &current_host_networks()) {
+    let wan = super::wan::snapshot();
+    let mut nets = current_host_networks();
+    nets.extend(wan.addrs.iter().map(|a| (*a, 32)));
+    if !(h[0] == TCP || h[0] == UDP) || port == 0 || !is_public(ip, &nets) {
         let _ = (&*hv).write_all(&[REFUSED]);
         return;
     }
-    let dst = SocketAddr::V4(SocketAddrV4::new(ip, port));
+    let Some((index, src)) = egress_route(ip) else {
+        let _ = (&*hv).write_all(&[REFUSED]);
+        return;
+    };
+    if !super::wan::outside(ip, src, index) {
+        let _ = (&*hv).write_all(&[REFUSED]);
+        return;
+    }
+    let dst = SocketAddrV4::new(ip, port);
     if h[0] == TCP {
-        let Ok(t) = TcpStream::connect_timeout(&dst, CONNECT_TIMEOUT) else {
+        let Some(t) = connect_tcp(dst, index) else {
             let _ = (&*hv).write_all(&[UNREACHABLE]);
             return;
         };
@@ -206,16 +328,19 @@ fn flow(hv: Arc<Sock>, vm: u128) {
         hv.set_timeouts(0, 0);
         let Ok(t2) = t.try_clone() else { return };
         let hv2 = hv.clone();
-        let up = std::thread::spawn(move || {
+        let Ok(up) = spawn_flow(move || {
             let _ = std::io::copy(&mut &*hv2, &mut &t2);
             let _ = t2.shutdown(std::net::Shutdown::Write);
-        });
+        }) else {
+            return;
+        };
         let _ = std::io::copy(&mut &t, &mut &*hv);
         hv.shutdown_send();
         let _ = up.join();
     } else {
+        use std::os::windows::io::AsRawSocket;
         let Ok(u) = UdpSocket::bind("0.0.0.0:0") else { return };
-        if u.connect(dst).is_err() {
+        if !pin_interface(u.as_raw_socket() as usize, index) || u.connect(SocketAddr::V4(dst)).is_err() {
             let _ = (&*hv).write_all(&[UNREACHABLE]);
             return;
         }
@@ -231,7 +356,7 @@ fn flow(hv: Arc<Sock>, vm: u128) {
         let born = Instant::now();
         let last = Arc::new(AtomicU64::new(0));
         let last2 = last.clone();
-        let down = std::thread::spawn(move || {
+        let Ok(down) = spawn_flow(move || {
             let mut buf = vec![0u8; 65535];
             loop {
                 let n = match u2.recv(&mut buf) {
@@ -255,7 +380,9 @@ fn flow(hv: Arc<Sock>, vm: u128) {
                 }
             }
             hv2.shutdown();
-        });
+        }) else {
+            return;
+        };
         let mut len = [0u8; 2];
         let mut buf = vec![0u8; 65535];
         while (&*hv).read_exact(&mut len).is_ok() {
@@ -302,6 +429,39 @@ mod tests {
         for good in ["1.1.1.1", "8.8.8.8", "142.250.80.46", "172.32.0.1", "100.128.0.1", "198.20.0.1", "11.0.0.1"] {
             assert!(is_public(good.parse().unwrap(), &host), "{good}");
         }
+    }
+
+    #[test]
+    fn the_host_itself_is_never_a_destination() {
+        let mine = Ipv4Addr::new(81, 2, 3, 4);
+        let host = [(mine, 24), (mine, 32), (Ipv4Addr::new(100, 90, 1, 2), 32)];
+        assert!(!is_public(mine, &host));
+        assert!(!is_public(Ipv4Addr::new(81, 2, 3, 200), &host), "its public LAN");
+    }
+
+    #[test]
+    fn this_networks_public_address_is_refused() {
+        let wan = Ipv4Addr::new(81, 2, 3, 4);
+        let mut nets = vec![(Ipv4Addr::new(192, 168, 1, 20), 24), (Ipv4Addr::new(192, 168, 1, 1), 32)];
+        assert!(is_public(wan, &nets), "before it is learned");
+        nets.push((wan, 32));
+        assert!(!is_public(wan, &nets));
+        assert!(is_public(Ipv4Addr::new(81, 2, 3, 5), &nets), "only that address, not its neighbours");
+        assert!(is_public(Ipv4Addr::new(1, 1, 1, 1), &nets));
+    }
+
+    #[test]
+    fn only_default_like_routes_reach_the_internet() {
+        assert!(default_like(0));
+        assert!(default_like(1), "a full-tunnel VPN's 0/1 and 128/1");
+        for split in [2, 8, 16, 24, 32] {
+            assert!(!default_like(split), "/{split}");
+        }
+    }
+
+    #[test]
+    fn unknown_partitions_are_not_served() {
+        assert!(!isolated_and_running(0x1234_5678_9abc_def0_1234_5678_9abc_def0));
     }
 
     #[test]

@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 
 use super::hive::{Data, Hive};
 
-/// Hives larger than this aren't a SYSTEM hive GpuVM expects.
-const HIVE_LIMIT: u64 = 512 << 20;
+/// A SYSTEM hive larger than this isn't one GpuVM expects (real ones are 10 to 40 MB).
+const HIVE_LIMIT: u64 = 128 << 20;
+/// A boot configuration store is tens of KB.
+const BCD_LIMIT: u64 = 4 << 20;
 
 /// The service-failure policy the agent's installer sets with `sc failure`: restart after 2 s, 2 s, then 10 s,
 /// counters reset after a day (the registry form of SERVICE_FAILURE_ACTIONS).
@@ -31,11 +33,10 @@ fn with_ext(path: &Path, ext: &str) -> PathBuf {
 /// Registers an automatic LocalSystem service in the SYSTEM hive at `hive` (relative to the machine's Windows
 /// volume `volume`), in the control set Windows boots with.
 pub fn add_service(volume: &Path, hive: &Path, name: &str, display: &str, image_path: &str) -> Result<(), String> {
-    let primary = super::safe::read_file(volume, hive, HIVE_LIMIT)?.ok_or("the machine has no SYSTEM hive")?;
-    let logs = [
-        super::safe::read_file(volume, &with_ext(hive, ".LOG1"), HIVE_LIMIT)?,
-        super::safe::read_file(volume, &with_ext(hive, ".LOG2"), HIVE_LIMIT)?,
-    ];
+    let read = |path: &Path| super::safe::read_file(volume, path, HIVE_LIMIT)
+        .map_err(|e| format!("Couldn't read the machine's SYSTEM hive to register {display}: {e} (real hives are 10 to 40 MB)"));
+    let primary = read(hive)?.ok_or("the machine has no SYSTEM hive")?;
+    let logs = [read(&with_ext(hive, ".LOG1"))?, read(&with_ext(hive, ".LOG2"))?];
     let mut h = Hive::open(primary, &logs).map_err(|e| format!("the machine's SYSTEM hive: {e}"))?;
     let current = h.dword("Select", "Current")?.ok_or("the SYSTEM hive has no Select\\Current")?;
     if current == 0 || current > 999 {
@@ -69,29 +70,44 @@ const AUTO_RECOVERY: &str = "16000009";
 /// BcdOSLoaderInteger_BootStatusPolicy (bcdedit `bootstatuspolicy`); 1 is IgnoreAllFailures.
 const BOOT_STATUS_POLICY: &str = "250000E0";
 
+/// The store and its default entry's element key.
+fn boot_store(volume: &Path, bcd: &Path) -> Result<(Hive, String), String> {
+    let primary = super::safe::read_file(volume, bcd, BCD_LIMIT)?.ok_or("the machine has no boot configuration")?;
+    let logs = [
+        super::safe::read_file(volume, &with_ext(bcd, ".LOG1"), BCD_LIMIT)?,
+        super::safe::read_file(volume, &with_ext(bcd, ".LOG2"), BCD_LIMIT)?,
+    ];
+    let h = Hive::open(primary, &logs).map_err(|e| format!("the machine's boot configuration: {e}"))?;
+    let entry = h.string(&format!(r"Objects\{BOOT_MANAGER}\Elements\{DEFAULT_ENTRY}"), "Element")?.ok_or("the boot manager has no default entry")?;
+    if !(entry.len() == 38 && entry.starts_with('{') && entry.ends_with('}') && entry[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
+        return Err(format!("unexpected default boot entry {entry}"));
+    }
+    Ok((h, format!(r"Objects\{entry}\Elements")))
+}
+
+fn repair_off_in(h: &Hive, elements: &str) -> Result<bool, String> {
+    let has = |element: &str, want: &[u8]| h.binary(&format!(r"{elements}\{element}"), "Element").map(|v| v.as_deref() == Some(want));
+    Ok(has(AUTO_RECOVERY, &[0u8])? && has(BOOT_STATUS_POLICY, &1u64.to_le_bytes())?)
+}
+
+/// Whether the store at `bcd` already has automatic repair off (only reads; works on a disk attached read-only).
+pub fn repair_is_off(volume: &Path, bcd: &Path) -> Result<bool, String> {
+    let (h, elements) = boot_store(volume, bcd)?;
+    repair_off_in(&h, &elements)
+}
+
 /// Keeps Windows from starting its automatic repair after unexpected shutdowns. After two power-offs soon after
 /// boot, the boot manager starts Windows RE instead of Windows, and Windows RE waits for someone at a screen a GpuVM
 /// machine doesn't show: the machine looked frozen at every third start (lab 082). Sets `recoveryenabled No` and
 /// `bootstatuspolicy IgnoreAllFailures` on the default boot entry of the store at `bcd` (relative to the machine's
 /// EFI volume `volume`). Returns whether it changed anything.
 pub fn boot_without_repair(volume: &Path, bcd: &Path) -> Result<bool, String> {
-    let primary = super::safe::read_file(volume, bcd, HIVE_LIMIT)?.ok_or("the machine has no boot configuration")?;
-    let logs = [
-        super::safe::read_file(volume, &with_ext(bcd, ".LOG1"), HIVE_LIMIT)?,
-        super::safe::read_file(volume, &with_ext(bcd, ".LOG2"), HIVE_LIMIT)?,
-    ];
-    let mut h = Hive::open(primary, &logs).map_err(|e| format!("the machine's boot configuration: {e}"))?;
-    let entry = h.string(&format!(r"Objects\{BOOT_MANAGER}\Elements\{DEFAULT_ENTRY}"), "Element")?.ok_or("the boot manager has no default entry")?;
-    if !(entry.len() == 38 && entry.starts_with('{') && entry.ends_with('}') && entry[1..37].chars().all(|c| c.is_ascii_hexdigit() || c == '-')) {
-        return Err(format!("unexpected default boot entry {entry}"));
-    }
-    let elements = format!(r"Objects\{entry}\Elements");
-    let off = [0u8];
-    let ignore = 1u64.to_le_bytes();
-    let has = |h: &Hive, element: &str, want: &[u8]| h.binary(&format!(r"{elements}\{element}"), "Element").map(|v| v.as_deref() == Some(want));
-    if has(&h, AUTO_RECOVERY, &off)? && has(&h, BOOT_STATUS_POLICY, &ignore)? {
+    let (mut h, elements) = boot_store(volume, bcd)?;
+    if repair_off_in(&h, &elements)? {
         return Ok(false);
     }
+    let off = [0u8];
+    let ignore = 1u64.to_le_bytes();
     h.set_key(&elements, AUTO_RECOVERY, &[("Element", Data::Binary(&off))])?;
     h.set_key(&elements, BOOT_STATUS_POLICY, &[("Element", Data::Binary(&ignore))])?;
     super::safe::replace_file(volume, bcd, &h.into_bytes())?;

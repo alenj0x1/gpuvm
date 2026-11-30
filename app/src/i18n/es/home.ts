@@ -19,7 +19,6 @@ export default {
   "{n} thread": "{n} hilo",
   "{n} threads": "{n} hilos",
   "{used} of {total}": "{used} de {total}",
-  "No GPU": "Sin GPU",
   "Shared with your PC": "Compartida con tu PC",
   "A space with no machines yet. Move the ones you have here or create a new one for {space}.": "Un espacio sin máquinas todavía. Mueve aquí las que ya tienes o crea una nueva para {space}.",
   "Move machines": "Mover máquinas",

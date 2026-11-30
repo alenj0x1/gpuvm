@@ -300,6 +300,16 @@ fn misuse_gets_plain_errors() {
 }
 
 #[test]
+fn create_disposable_passes_the_gpu_choice() {
+    let mut h = H::new(false);
+    h.machine();
+    assert_eq!(h.fake.with(|s| s.last_create["gpu"].clone()), json!(false), "no GPU unless asked");
+    h.ok("create_disposable", json!({ "template": "win11-agent", "name": "g1", "gpu": true }));
+    assert_eq!(h.fake.with(|s| s.last_create["gpu"].clone()), json!(true));
+    assert!(h.err("create_disposable", json!({ "template": "win11-agent", "name": "g2", "gpu": "yes" })).contains("true or false"));
+}
+
+#[test]
 fn guest_and_broker_states() {
     let mut h = H::new(false);
     let m = h.machine();
@@ -711,4 +721,47 @@ fn bytes_that_are_not_utf8_do_not_end_the_session() {
     h.server.serve(std::io::Cursor::new(input));
     assert!(h.wait_for(91).get("result").is_some());
     assert!(h.wait_for(92).get("result").is_some());
+}
+
+#[test]
+fn a_person_s_locked_machine_looks_like_no_machine_to_every_tool() {
+    let mut h = H::new(false);
+    h.fake.with(|s| s.locked = vec![("vault".into(), false), ("agent-vault".into(), true)]);
+    let file = std::env::temp_dir().join(format!("gpuvm-mcp-locked-{}.txt", std::process::id()));
+    std::fs::write(&file, b"x").unwrap();
+    let host = file.to_string_lossy().to_string();
+    let calls = |m: &str| vec![
+        ("take_machine", json!({ "machine": m, "waitSeconds": 0 })),
+        ("release_machine", json!({ "machine": m })),
+        ("screenshot", json!({ "machine": m })),
+        ("click", json!({ "machine": m, "x": 1, "y": 1 })),
+        ("type", json!({ "machine": m, "text": "a" })),
+        ("key", json!({ "machine": m, "keys": "enter" })),
+        ("act", json!({ "machine": m, "actions": [{ "type": "key", "keys": "enter" }] })),
+        ("ui_tree", json!({ "machine": m })),
+        ("ui_invoke", json!({ "machine": m, "id": 1, "action": "invoke" })),
+        ("run", json!({ "machine": m, "command": "dir" })),
+        ("read_file", json!({ "machine": m, "path": "Desktop\\a.txt" })),
+        ("write_file", json!({ "machine": m, "path": "Desktop\\a.txt", "content": "a" })),
+        ("send_file", json!({ "machine": m, "hostPath": host })),
+        ("offer_file", json!({ "machine": m, "path": "Desktop\\Outbox\\a.txt", "note": "n" })),
+        ("request_approval", json!({ "machine": m, "kind": "admin", "reason": "r" })),
+        ("restore_point_create", json!({ "machine": m })),
+        ("restore_point_revert", json!({ "machine": m, "point": "p" })),
+        ("destroy", json!({ "machine": m })),
+        ("open_viewer", json!({ "machine": m })),
+        ("wait_for_person", json!({ "machine": m, "waitSeconds": 1 })),
+        ("request_human", json!({ "machine": m, "message": "m" })),
+    ];
+    for ((tool, locked), (_, ghost)) in calls("vault").into_iter().zip(calls("ghost")) {
+        let a = h.err(tool, locked);
+        let b = h.err(tool, ghost).replace("ghost", "vault");
+        assert_eq!(a, b, "{tool}");
+        assert!(!a.contains("lock"), "{tool}: {a}");
+    }
+    assert!(!h.ok("list_machines", json!({})).contains("- vault"));
+    assert!(h.ok("list_machines", json!({})).contains("- agent-vault: locked"));
+    assert!(h.err("take_machine", json!({ "machine": "agent-vault" })).contains("locked with a password"));
+    assert!(h.err("release_machine", json!({ "machine": "agent-vault" })).contains("locked with a password"));
+    let _ = std::fs::remove_file(&file);
 }

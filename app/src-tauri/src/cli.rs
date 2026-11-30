@@ -162,6 +162,15 @@ fn call(conn: &mut crate::backend::Conn, request: &Value, err: &mut impl Write) 
 
 fn execute(cmd: &str, args: Map<String, Value>, err: &mut impl Write) -> Result<Value, String> {
     let mut conn = crate::backend::connect()?;
+    // The service pairs the viewer in the machine's sandbox, which only the person's side makes; a refusal (a locked
+    // machine) comes from Connect itself.
+    if cmd == "Connect-GpuVM" {
+        if let Some(name) = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+            if let Err(e) = crate::sandbox::sandbox_for(name) {
+                let _ = writeln!(err, "The viewer's sandbox for '{name}' couldn't be prepared: {e}");
+            }
+        }
+    }
     let request = json!({ "id": "cli", "cmd": cmd, "args": args });
     let result = call(&mut conn, &request, err)?;
     let Some(code) = result["consent"].as_str().map(str::to_string) else { return crate::into_data(result) };

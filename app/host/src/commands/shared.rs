@@ -11,7 +11,7 @@ use super::machines;
 use super::power::power_state;
 use crate::core::volume::{self, Part};
 use crate::core::{acl, gb, json as js, paths, round, state, time};
-use crate::hcs::{disk, machine};
+use crate::hcs::{disk, machine, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
 struct Shared {
@@ -144,22 +144,6 @@ fn folder_bytes(dir: &Path) -> u64 {
     }).sum()
 }
 
-// Fails closed: a folder that can't be listed (a guest can deny access) or any link stops the copy.
-fn no_link_below(root: &Path, dir: &Path) -> Result<(), String> {
-    let rel = |p: &Path| p.to_string_lossy()[root.to_string_lossy().len()..].to_string();
-    let entries = std::fs::read_dir(dir).map_err(|_| format!("Couldn't check {} on the disk; nothing is copied into it.", rel(dir)))?;
-    for e in entries {
-        let e = e.map_err(|_| format!("Couldn't check {} on the disk; nothing is copied into it.", rel(dir)))?;
-        let p = e.path();
-        if volume::is_link(&p) {
-            return Err(format!("The disk has a link at {}; nothing is copied into it.", rel(&p)));
-        }
-        if p.is_dir() {
-            no_link_below(root, &p)?;
-        }
-    }
-    Ok(())
-}
 
 fn copy_into(name: &str, source: &Path, folder: &str, total: u64, disk_path: &Path, ctx: &mut Ctx) -> Result<(), String> {
     let attached = disk::attach(disk_path, false)?;
@@ -172,57 +156,20 @@ fn copy_into(name: &str, source: &Path, folder: &str, total: u64, disk_path: &Pa
     if total + (1 << 30) > free {
         return Err(format!("It doesn't fit: the folder takes {} GB and the disk has {} GB free.", gb(total).ceil(), gb(free).floor()));
     }
-    let target = mount.path.join(folder);
-    let mut cur = mount.path.clone();
-    for part in Path::new(folder).components() {
-        cur.push(part);
-        if volume::is_link(&cur) {
-            return Err(format!("The VM's disk has a link at {}; nothing is written through it so nothing lands outside the VM.", cur.display()));
-        }
-        if !cur.exists() {
-            break;
-        }
-    }
-    if target.exists() {
-        no_link_below(&mount.path, &target)?;
-    }
+    drop(mount);
     ctx.progress(&format!("Copying to {folder}"));
-    let log = paths::private_temp()?.join(format!("gpuvm-import-{}.log", crate::win::random_hex()));
-    use std::os::windows::process::CommandExt;
-    let mut robocopy = std::process::Command::new(paths::system_exe("robocopy.exe"))
-        .raw_arg(format!("\"{}\" \"{}\" /E /XJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:8 /NP /NFL /NDL \"/LOG:{}\"", source.display(), target.display(), log.display()))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .map_err(|e| format!("Couldn't start robocopy: {e}"))?;
-    let code = loop {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut done = None;
-        while Instant::now() < deadline {
-            if let Some(s) = robocopy.try_wait().map_err(|e| e.to_string())? {
-                done = Some(s);
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
+    // The disk is a guest's (any local user can also reach its volume while it is attached): it is written by handle
+    // through its volume path, so a link anywhere on the guest's side stops the copy instead of sending SYSTEM's writes
+    // out of the disk; links in the source are skipped, as robocopy /XJ did.
+    let mut shown = Instant::now();
+    let copied = safe::copy_tree(source, Path::new(&vol), Path::new(folder), &mut |bytes| {
+        if total > 0 && shown.elapsed() >= Duration::from_secs(2) {
+            shown = Instant::now();
+            ctx.progress(&format!("Copying {} %", (100 * bytes / total).min(99)));
         }
-        if let Some(s) = done {
-            break s.code().unwrap_or(16);
-        }
-        let copied = free.saturating_sub(mount.free_bytes());
-        if total > 0 {
-            ctx.progress(&format!("Copying {} %", (100 * copied / total).min(99)));
-        }
-    };
-    if code >= 8 {
-        let text = std::fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        let tail = lines[lines.len().saturating_sub(5)..].join(" ");
-        return Err(format!("Some files weren't copied (robocopy {code}). {tail}"));
-    }
-    let _ = std::fs::remove_file(&log);
-    ctx.progress(&format!("Copied: {} GB in {folder}", (round(gb(total), 1))));
+    })
+    .map_err(|e| format!("Some files weren't copied: {e}"))?;
+    ctx.progress(&format!("Copied: {} GB in {folder}", (round(gb(copied.bytes), 1))));
     Ok(())
 }
 
@@ -350,20 +297,5 @@ mod tests {
         }
         assert!(importable(r"D:\Juegos\SteamLibrary", root).is_ok());
         assert!(importable(&format!(r"{}\Steam", std::env::var("ProgramFiles(x86)").unwrap()), root).is_ok());
-    }
-
-    #[test]
-    fn stops_an_import_at_any_link_below_the_target_however_deep() {
-        let dir = std::env::temp_dir().join(format!("gpuvm-shared-links-{}", std::process::id()));
-        let deep = dir.join(r"shared\SteamLibrary\steamapps\common\Foo");
-        std::fs::create_dir_all(&deep).unwrap();
-        let root = dir.join("shared");
-        assert!(no_link_below(&root, &root.join("SteamLibrary")).is_ok());
-        let outside = dir.join("host-startup");
-        std::fs::create_dir_all(&outside).unwrap();
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(deep.join("bin")).arg(&outside).output().map(|o| o.status.success()).unwrap_or(false);
-        assert!(made);
-        assert!(no_link_below(&root, &root.join("SteamLibrary")).unwrap_err().starts_with("The disk has a link at"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

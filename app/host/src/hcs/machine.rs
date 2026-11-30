@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::spec::{gpu_request, HvService, MachineSpec, Nic};
+use super::spec::{gpu_request_for, HvService, MachineSpec, Nic};
 use super::{disk, net, ops};
 
 const RECORD: &str = "hcs-machine.json";
@@ -121,7 +121,8 @@ impl Machine {
         MachineSpec {
             name: self.system_id(),
             memory_mb: self.memory_mb,
-            cpus: self.cpus,
+            // A record from before the cap (or edited by hand) never takes the host's last processors.
+            cpus: self.cpus.clamp(1, max_cpus(host_processors())),
             disk: self.disk(),
             extra_disks: self.disks.iter().map(|d| (d.slot, d.path.clone())).collect(),
             guest_state: self.guest_state(),
@@ -145,6 +146,12 @@ impl Machine {
 
 pub fn system_id(name: &str) -> String {
     format!("gpuvm-{name}")
+}
+
+/// A new machine's system id: random, without its name (Windows' event logs record it; a machine that is later
+/// locked must not leave its name there), and kept when the machine is renamed.
+pub fn new_system_id() -> String {
+    format!("gpuvm-{}", &crate::win::random_hex()[..16])
 }
 
 /// Ids GpuVM gives compute systems: always prefixed, so it never touches systems it did not make.
@@ -240,10 +247,8 @@ pub fn create_from(root: &Path, name: &str, source: DiskSource, memory_mb: u64, 
     }
     // The service writes logs here as SYSTEM: nobody but SYSTEM and administrators may plant links in it.
     super::safe::protect_folder(&dir, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
-    // A system id of its own, not only its name: a renamed machine keeps it, and a new machine with the old name gets
-    // another one.
-    let system = Some(format!("gpuvm-{name}-{}", &crate::win::random_hex()[..8]));
-    let m = Machine { name: name.into(), dir: dir.clone(), memory_mb, cpus, mac: net::new_mac(), gpu, services, isolated: true, ip: None, endpoint: None, vm_id: None, system, disks: Vec::new(), repair_off: false };
+    let system = Some(new_system_id());
+    let m = Machine { name: name.into(), dir: dir.clone(), memory_mb, cpus: cpus.clamp(1, max_cpus(host_processors())), mac: net::new_mac(), gpu, services, isolated: true, ip: None, endpoint: None, vm_id: None, system, disks: Vec::new(), repair_off: false };
     let made = (|| {
         match source {
             DiskSource::Template(layer) => disk::create_differencing(&m.disk(), layer)?,
@@ -271,28 +276,68 @@ pub fn create_from(root: &Path, name: &str, source: DiskSource, memory_mb: u64, 
     Ok(m)
 }
 
-fn grant_all(m: &Machine) -> Result<Vec<PathBuf>, String> {
-    let mut files = disk_chain(&m.disk())?;
-    for d in &m.disks {
-        files.extend(disk_chain(&d.path)?);
+/// Parent layers (a template's newest layer is shared by every copy) get only a read entry for the machine's own
+/// account instead of HCS's full grant. Off unless GPUVM_READONLY_LAYERS=1 in the service's environment, until a real
+/// machine shows HCS opens a chain granted this way.
+fn read_only_layers() -> bool {
+    std::env::var_os("GPUVM_READONLY_LAYERS").is_some_and(|v| v == "1")
+}
+
+/// The account Hyper-V runs a machine's worker as (`NT VIRTUAL MACHINE\<RuntimeId>`): S-1-5-83-1 and the id's 16
+/// bytes as four little-endian numbers.
+fn vm_sid(runtime_id: &str) -> Option<String> {
+    let g = net::parse_guid(runtime_id)?;
+    let mut b = [0u8; 16];
+    b[0..4].copy_from_slice(&g.data1.to_le_bytes());
+    b[4..6].copy_from_slice(&g.data2.to_le_bytes());
+    b[6..8].copy_from_slice(&g.data3.to_le_bytes());
+    b[8..16].copy_from_slice(&g.data4);
+    let n = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    Some(format!("S-1-5-83-1-{}-{}-{}-{}", n(0), n(4), n(8), n(12)))
+}
+
+fn icacls(file: &Path, args: &[&str]) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let ok = std::process::Command::new(crate::core::paths::system_exe("icacls.exe")).arg(file).args(args).arg("/Q")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000).status().is_ok_and(|s| s.success());
+    if ok { Ok(()) } else { Err(format!("icacls {args:?} on {} failed", file.display())) }
+}
+
+/// The disks a machine opens: (file, whether it is a parent layer it only reads).
+fn machine_files(m: &Machine, strict: bool) -> Result<Vec<(PathBuf, bool)>, String> {
+    let mut files = Vec::new();
+    let chains = std::iter::once(m.disk()).chain(m.disks.iter().map(|d| d.path.clone()));
+    for disk in chains {
+        let chain = if strict { disk_chain(&disk)? } else { disk_chain(&disk).unwrap_or_else(|_| vec![disk.clone()]) };
+        files.extend(chain.into_iter().enumerate().map(|(i, f)| (f, i > 0)));
     }
-    files.push(m.guest_state());
-    files.push(m.runtime_state());
-    for f in &files {
-        ops::grant_access(&m.system_id(), f).map_err(|e| format!("{}: {e}", f.display()))?;
-    }
+    files.push((m.guest_state(), false));
+    files.push((m.runtime_state(), false));
     Ok(files)
 }
 
-fn revoke_all(m: &Machine) {
-    let mut files = disk_chain(&m.disk()).unwrap_or_else(|_| vec![m.disk()]);
-    for d in &m.disks {
-        files.extend(disk_chain(&d.path).unwrap_or_else(|_| vec![d.path.clone()]));
+fn grant_all(m: &Machine) -> Result<Vec<PathBuf>, String> {
+    let files = machine_files(m, true)?;
+    let sid = if read_only_layers() { m.vm_id.as_deref().and_then(vm_sid) } else { None };
+    for (f, parent) in &files {
+        match (&sid, parent) {
+            (Some(sid), true) => icacls(f, &["/grant", &format!("*{sid}:(R)")]),
+            _ => ops::grant_access(&m.system_id(), f).map_err(|e| format!("{}: {e}", f.display())),
+        }?;
     }
-    files.push(m.guest_state());
-    files.push(m.runtime_state());
-    for f in &files {
-        let _ = ops::revoke_access(&m.system_id(), f);
+    Ok(files.into_iter().map(|(f, _)| f).collect())
+}
+
+fn revoke_all(m: &Machine) {
+    let sid = m.vm_id.as_deref().and_then(vm_sid);
+    for (f, parent) in machine_files(m, false).unwrap_or_default() {
+        if let (Some(sid), true) = (&sid, parent) {
+            if read_only_layers() {
+                let _ = icacls(&f, &["/remove:g", &format!("*{sid}")]);
+            }
+        }
+        let _ = ops::revoke_access(&m.system_id(), &f);
     }
 }
 
@@ -322,31 +367,17 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
     if let Some(old) = m.endpoint.take() {
         let _ = net::delete_endpoint(&old);
     }
-    if !m.repair_off {
-        match boot_without_repair(m) {
-            Ok(changed) => {
-                if changed {
-                    crate::server::log(&format!("hcs: {}: Windows' automatic repair turned off in its boot configuration", m.name));
-                }
-                m.repair_off = true;
-            }
-            // A disk without Windows yet (installing from an ISO) has no boot configuration: it is tried again next time.
-            Err(e) => crate::server::log(&format!("hcs: {}: automatic repair left as it is: {e}", m.name)),
-        }
-    }
+    // The guest's disk is never mounted on this PC to start it: automatic repair is turned off when the agent is
+    // installed, and the agent keeps it off from inside at every boot.
     grant_all(m).inspect_err(|_| revoke_all(m))?;
     let made = if m.isolated {
         let preferred = m.ip.as_deref().and_then(|i| i.parse::<std::net::Ipv4Addr>().ok()).map(|a| {
             let o = a.octets();
             [o[0], o[1], o[2]]
         });
-        net::create_isolated_network(&m.name, preferred).and_then(|subnet| {
-            net::create_isolated_endpoint(&m.mac, &m.name, subnet)
-                .map(|e| (e, Some(net::host_part(subnet, 2))))
-                .inspect_err(|_| {
-                    let _ = net::delete_isolated_network(&m.name);
-                })
-        })
+        // A network an earlier version made for this machine alone goes once; isolated networks are slots now.
+        let _ = net::delete_isolated_network(&m.name);
+        net::take_isolated_port(&m.mac, preferred).map(|(e, subnet)| (e, Some(net::host_part(subnet, 2))))
     } else {
         let _ = net::delete_isolated_network(&m.name);
         net::ensure_network().and_then(|_| net::create_endpoint(&m.mac)).map(|e| (e, None))
@@ -364,11 +395,11 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
     m.endpoint = Some(endpoint.id.clone());
     if let Err(e) = m.save() {
         let _ = net::delete_endpoint(&endpoint.id);
-        let _ = net::delete_isolated_network(&m.name);
         revoke_all(m);
         return Err(e);
     }
-    let with_gpu = m.gpu.as_deref() != Some(super::cli::NO_GPU);
+    let blocked = if m.gpu.as_deref() != Some(super::cli::NO_GPU) { crate::core::gpu_share::host_block() } else { None };
+    let request = gpu_request_for(m.gpu.as_deref(), blocked.as_deref());
     let mut attempt = 0;
     loop {
         attempt += 1;
@@ -384,17 +415,17 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
             Ok(s) => s,
             Err(e) => {
                 let _ = net::delete_endpoint(&endpoint.id);
-                let _ = net::delete_isolated_network(&m.name);
                 m.endpoint = None;
                 let _ = m.save();
                 revoke_all(m);
                 return Err(e);
             }
         };
-        if !with_gpu {
-            return Ok(Started { system, endpoint, gpu: Err("no GPU (set so)".to_string()) });
-        }
-        let gpu = system.modify(&gpu_request(m.gpu.as_deref())).map_err(|e| e.to_string());
+        let request = match &request {
+            Ok(r) => r,
+            Err(why) => return Ok(Started { system, endpoint, gpu: Err(why.clone()) }),
+        };
+        let gpu = system.modify(request).map_err(|e| e.to_string());
         // While another GPU machine runs (and sometimes alone), Windows holds a starting machine's GPU device and
         // retries it only after about two minutes; asking for the GPU differently or again doesn't change that (labs
         // 076, 079). Such a machine hasn't run at all yet, so it is ended and started again: a new start usually
@@ -417,19 +448,21 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
             let _ = ops::grant_access(&m.system_id(), &f);
         }
         // The ended system's port stays attached a moment: the new start gets a port of its own on the same network.
-        let _ = net::delete_endpoint(&endpoint.id);
         let fresh = match (m.isolated, m.ip.as_deref().and_then(|i| i.parse::<std::net::Ipv4Addr>().ok())) {
             (true, Some(ip)) => {
                 let o = ip.octets();
-                net::create_isolated_endpoint(&m.mac, &m.name, [o[0], o[1], o[2]])
+                net::renew_isolated_port(&endpoint.id, &m.mac, [o[0], o[1], o[2]])
             }
             (true, None) => Err("the isolated network lost its address".to_string()),
-            (false, _) => net::create_endpoint(&m.mac),
+            (false, _) => {
+                let _ = net::delete_endpoint(&endpoint.id);
+                net::create_endpoint(&m.mac)
+            }
         };
         match fresh {
             Ok(e) => endpoint = e,
             Err(e) => {
-                let _ = net::delete_isolated_network(&m.name);
+                let _ = net::delete_endpoint(&endpoint.id);
                 m.endpoint = None;
                 let _ = m.save();
                 revoke_all(m);
@@ -439,7 +472,6 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         m.endpoint = Some(endpoint.id.clone());
         if let Err(e) = m.save() {
             let _ = net::delete_endpoint(&endpoint.id);
-            let _ = net::delete_isolated_network(&m.name);
             revoke_all(m);
             return Err(e);
         }
@@ -475,17 +507,27 @@ fn stuck_waiting_for_gpu(system: &ops::System) -> bool {
 
 /// Turns off Windows' automatic repair in the boot configuration on the machine's disk (`offline::boot_without_repair`):
 /// after two power-offs soon after boot, it started Windows RE, which waits at a screen nobody sees. Whether it changed.
+/// Only on request (the CLI): starts and power-offs never mount a guest's disk. Read first with the disk attached
+/// read-only; attached for writing only when the store must change.
 pub fn boot_without_repair(m: &Machine) -> Result<bool, String> {
+    let needed = with_boot_store(m, true, |esp, bcd| super::offline::repair_is_off(esp, bcd).map(|off| !off))?;
+    if !needed {
+        return Ok(false);
+    }
+    with_boot_store(m, false, super::offline::boot_without_repair)
+}
+
+fn with_boot_store<T>(m: &Machine, read_only: bool, work: impl FnOnce(&Path, &Path) -> Result<T, String>) -> Result<T, String> {
     use crate::core::volume;
-    let attached = disk::attach(&m.disk(), false)?;
+    let attached = disk::attach(&m.disk(), read_only)?;
     let bcd = Path::new(super::offline::BCD);
     // A disk still being installed has no EFI partition, or one without a boot configuration yet: no waiting then.
     let esp = volume::efi_partition(attached.number)?.ok_or("no EFI partition on the machine's disk yet")?;
     let found = volume::volume_at(attached.number, esp, std::time::Duration::from_secs(5)).map_err(|_| "the EFI partition's volume didn't appear".to_string())?;
-    if !Path::new(&found).join(bcd).is_file() {
+    if !super::safe::is_file(Path::new(&found), bcd) {
         return Err("no boot configuration on the machine's disk yet".into());
     }
-    super::offline::boot_without_repair(Path::new(&found), bcd)
+    work(Path::new(&found), bcd)
 }
 
 /// Turns the machine off at once (like pulling the plug) and frees its network port.
@@ -499,7 +541,7 @@ fn wait_gone(id: &str) {
 }
 
 pub fn power_off(m: &mut Machine) -> Result<(), String> {
-    power_off_then(m, true)
+    power_off_then(m)
 }
 
 /// The machine's disk was replaced (a restore point went back): its boot configuration is checked again at the next
@@ -513,22 +555,15 @@ pub fn disk_replaced(root: &Path, name: &str) -> Result<(), String> {
     m.save()
 }
 
-/// power_off for a machine whose disk is deleted next: its boot configuration isn't checked again.
+/// power_off for a machine whose disk is deleted next.
 pub fn power_off_to_delete(m: &mut Machine) -> Result<(), String> {
-    power_off_then(m, false)
+    power_off_then(m)
 }
 
-fn power_off_then(m: &mut Machine, check_boot: bool) -> Result<(), String> {
+// The disk is never mounted after a power-off: the guest's agent turns automatic repair off again at its next boot.
+fn power_off_then(m: &mut Machine) -> Result<(), String> {
     let mut result = Ok(());
-    let mut cut = false;
     if let Ok(sys) = ops::System::open(&m.system_id()) {
-        // Windows counts this as an unexpected shutdown: its boot configuration is checked again once it is off (or
-        // at the next start), so an update that turned automatic repair back on can't reach the second one.
-        cut = matches!(sys.state(), Ok(Some(ref s)) if s == "Running" || s == "Paused");
-        if cut && m.repair_off {
-            m.repair_off = false;
-            let _ = m.save();
-        }
         if let Err(e) = sys.terminate() {
             // A system that already stopped by itself is off: only a machine still running is a failure.
             if matches!(sys.state(), Ok(Some(ref s)) if s == "Running" || s == "Paused") {
@@ -543,12 +578,15 @@ fn power_off_then(m: &mut Machine, check_boot: bool) -> Result<(), String> {
         wait_gone(&m.system_id());
     }
     if let Some(id) = m.endpoint.take() {
-        let _ = net::delete_endpoint(&id);
+        net::free_port(&id);
         m.save()?;
-    }
-    if cut && check_boot && boot_without_repair(m).is_ok() {
-        m.repair_off = true;
-        let _ = m.save();
+        // Its address goes to whichever isolated machine takes the slot next: its viewer loses the way to it now
+        // (only when it held the port: an address of a machine already off may be another machine's by now).
+        if let Some(ip) = m.ip.as_deref().filter(|_| m.isolated).and_then(|i| i.parse().ok()) {
+            if let Err(e) = super::viewer_net::revoke_address(ip) {
+                crate::server::log(&format!("viewer: {}'s permit to {ip} stays until the slot's next start: {e}", m.name));
+            }
+        }
     }
     if let Err(e) = net::delete_isolated_network(&m.name) {
         result = result.and(Err(e));
@@ -567,7 +605,7 @@ pub fn delete(m: &Machine) -> Result<(), String> {
         wait_gone(&m.system_id());
     }
     if let Some(id) = &m.endpoint {
-        let _ = net::delete_endpoint(id);
+        net::free_port(id);
     }
     net::delete_isolated_network(&m.name)?;
     if let Some(id) = &m.vm_id {
@@ -752,8 +790,17 @@ fn folder_disks(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Changes what a stopped machine gets at its next start.
-pub fn set(m: &mut Machine, memory_mb: Option<u64>, cpus: Option<u32>, gpu: Option<Option<String>>, isolated: Option<bool>) -> Result<(), String> {
+/// The host's logical processors (as the UI's sliders and the profile checks count them).
+pub fn host_processors() -> u32 {
+    crate::core::sys::logical_processors().max(1)
+}
+
+pub use crate::core::profile::max_cpus;
+
+/// Changes what a stopped machine gets at its next start. More processors than this PC gives a machine are capped;
+/// the warning returned says so.
+pub fn set(m: &mut Machine, memory_mb: Option<u64>, cpus: Option<u32>, gpu: Option<Option<String>>, isolated: Option<bool>) -> Result<Option<String>, String> {
+    let mut warning = None;
     if let Some(i) = isolated {
         m.isolated = i;
     }
@@ -764,15 +811,19 @@ pub fn set(m: &mut Machine, memory_mb: Option<u64>, cpus: Option<u32>, gpu: Opti
         m.memory_mb = v;
     }
     if let Some(v) = cpus {
-        if !(1..=256).contains(&v) {
-            return Err(format!("{v} processors is out of range"));
+        if v == 0 {
+            return Err("a machine needs at least one processor".into());
         }
-        m.cpus = v;
+        let most = max_cpus(host_processors());
+        if v > most {
+            warning = Some(format!("{} gets {most} processors, not {v}: that's the most this PC gives a machine (one stays for Windows).", m.name));
+        }
+        m.cpus = v.min(most);
     }
     if let Some(g) = gpu {
         m.gpu = g;
     }
-    m.save()
+    m.save().map(|_| warning)
 }
 
 /// The Hyper-V socket service GpuVM's agent uses (the same id as under Hyper-V).
@@ -824,12 +875,41 @@ pub fn clear_agent(m: &Machine) -> Result<(), String> {
     if ops::System::open(&m.system_id()).is_ok() {
         return Err(format!("{} is running; its agent's secret is removed with it off", m.name));
     }
+    const FILES: [&str; 2] = [r"ProgramData\GpuVM\Agent\secret", r"ProgramData\GpuVM\Agent\vmid"];
+    // Looked at read-only first: attached for writing only when there is something to delete.
+    let present = {
+        let attached = disk::attach(&m.disk(), true)?;
+        let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+        let mut any = false;
+        for f in FILES {
+            any |= super::safe::kind(Path::new(&volume), Path::new(f))?.is_some();
+        }
+        any
+    };
+    if !present {
+        return Ok(());
+    }
+    let attached = disk::attach(&m.disk(), false)?;
+    let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+    for f in FILES {
+        super::safe::delete_file(Path::new(&volume), Path::new(f))?;
+    }
+    Ok(())
+}
+
+/// The agent's program (and its network adapter's library) replaced with this GpuVM's, with the machine off: its
+/// secret, machine id and service stay as they are.
+pub fn refresh_agent(m: &Machine, agent_exe: &Path) -> Result<(), String> {
+    if running(m).is_some() {
+        return Err(format!("{} is running; the agent is updated with it off", m.name));
+    }
+    let exe = fs::read(agent_exe).map_err(|e| format!("read {}: {e}", agent_exe.display()))?;
+    let wintun = read_wintun(agent_exe)?;
     let attached = disk::attach(&m.disk(), false)?;
     let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
     let vol = Path::new(&volume);
-    for f in [r"ProgramData\GpuVM\Agent\secret", r"ProgramData\GpuVM\Agent\vmid"] {
-        super::safe::delete_file(vol, Path::new(f))?;
-    }
+    super::safe::write_file(vol, Path::new(AGENT_EXE), &exe)?;
+    super::safe::write_file(vol, Path::new(WINTUN_DLL), &wintun)?;
     Ok(())
 }
 
@@ -924,6 +1004,31 @@ mod tests {
     }
 
     #[test]
+    fn processors_leave_one_for_the_host_and_are_capped_not_refused() {
+        assert_eq!((max_cpus(1), max_cpus(2), max_cpus(3), max_cpus(4), max_cpus(16)), (1, 2, 2, 3, 15));
+        let mut m = sample(Path::new("x"));
+        m.cpus = 256;
+        assert!(m.spec(None).cpus <= max_cpus(host_processors()), "an old record is capped at start");
+        let root = std::env::temp_dir().join(format!("gpuvm-cpus-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut m = sample(&root);
+        let most = max_cpus(host_processors());
+        let warned = set(&mut m, None, Some(host_processors() + 1), None, None).unwrap();
+        assert!(warned.is_some_and(|w| w.contains(&most.to_string())));
+        assert_eq!(m.cpus, most);
+        assert_eq!(set(&mut m, Some(8192), Some(most), None, None).unwrap(), None, "a memory change keeps the processors at the cap");
+        assert!(set(&mut m, None, Some(0), None, None).is_err());
+        assert_eq!(set(&mut m, None, Some(1), None, None).unwrap(), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_machine_account_follows_its_runtime_id() {
+        assert_eq!(vm_sid("c4db4891-b8bd-52a3-8e0f-c1831f1a6050").as_deref(), Some("S-1-5-83-1-3302705297-1386461373-2210467726-1348475423"));
+        assert_eq!(vm_sid("nope"), None);
+    }
+
+    #[test]
     fn repair_flag_is_kept_and_defaults_to_unchecked() {
         let mut m = sample(Path::new("x"));
         assert!(!Machine::from_json(Path::new("x"), &m.to_json()).unwrap().repair_off, "records made before it are checked");
@@ -985,6 +1090,15 @@ mod tests {
         assert!(with("disks", json!([{ "path": r"C:\x.vhdx", "slot": 1 }, { "path": r"C:\y.vhdx", "slot": 1 }])).is_err());
         assert!(with("disks", json!([{ "path": r"C:\x.txt", "slot": 1 }])).is_err());
         assert_eq!(with("disks", json!([{ "path": r"C:\x.vhdx", "slot": 2 }])).unwrap().disks[0].slot, 2);
+    }
+
+    #[test]
+    fn a_new_system_id_never_carries_the_name() {
+        let (a, b) = (new_system_id(), new_system_id());
+        assert!(valid_system_id(&a) && a.len() == "gpuvm-".len() + 16);
+        assert_ne!(a, b);
+        let made = include_str!("machine.rs").split("fn create_from(").nth(1).and_then(|s| s.split("let made").next()).unwrap_or_default().to_string();
+        assert!(made.contains("new_system_id()") && !made.contains("gpuvm-{name}"), "new machines get a random system id");
     }
 
     #[test]

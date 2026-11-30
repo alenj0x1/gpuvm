@@ -340,6 +340,29 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
     }
 }
 
+/// One command the service runs on its own as the person signed in at `session` (`sid`, an administrator): in a worker
+/// with their elevated token, as if the app had asked; the worker ends with it.
+pub fn run_as(session: u32, sid: &str, cmd: &str, args: Value) -> Result<Value, String> {
+    if STOPPING.load(Ordering::SeqCst) {
+        return Err("The GpuVM service is stopping.".into());
+    }
+    let mut w = elevated_user_token(session, sid).and_then(|t| spawn_worker(&t))?;
+    let _busy = Busy::for_command(cmd);
+    let id = format!("service-{}", crate::win::random_hex());
+    writeln!(w.stdin, "{}", json!({ "id": id, "cmd": cmd, "args": args })).and_then(|_| w.stdin.flush()).map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if w.stdout.read_line(&mut line).unwrap_or(0) == 0 {
+            return Err("GpuVM stopped responding.".into());
+        }
+        let event = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+        if event["type"] == "result" && event["id"] == json!(id) {
+            return if event["ok"] == json!(true) { Ok(event["data"].clone()) } else { Err(event["error"].as_str().unwrap_or("failed").to_string()) };
+        }
+    }
+}
+
 // The jobs running now, named in the log when a stop has to wait for them.
 static JOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -397,10 +420,28 @@ fn role_of(args: &[String]) -> Role {
 // may use. The console (and any other gpuvm.exe that isn't the app's window) is refused them.
 const PERSON_ONLY: &[&str] = &["Resolve-GpuVMAdminPrompt", "Set-GpuVMUse", "Set-GpuVMAgentUser", "Resolve-GpuVMAgentRequest",
     "Resolve-GpuVMAgentOffer", "Set-GpuVMAgentSettings", "Set-GpuVMAgentClient", "Suspend-GpuVMAgent", "Resume-GpuVMAgent",
-    "Stop-GpuVMAgentClient", "Wait-GpuVMAgentActivity", "Get-GpuVMAgentHistory"];
+    "Stop-GpuVMAgentClient", "Wait-GpuVMAgentActivity", "Get-GpuVMAgentHistory", "Get-GpuVMViewerIdentity", "Get-GpuVMViewerSandbox",
+    // Sharing this PC's GPU with a machine exposes the host's graphics kernel to it.
+    "Set-GpuVMGpu",
+    // A machine's Windows password: shown and changed only in the app.
+    "Get-GpuVMGuestPassword", "Reset-GpuVMGuestPassword",
+    // The lock: whatever carries a password or a recovery key, its preferences, and the captures kept in a vault.
+    "Unlock-GpuVM", "Enable-GpuVMLock", "Disable-GpuVMLock", "Set-GpuVMLockPassword", "Set-GpuVMLockSettings", "Set-GpuVMLockActivity",
+    "Save-GpuVMCapture", "Export-GpuVMCapture"];
 
 fn allowed_for(role: Role, cmd: &str) -> bool {
     role == Role::App || !PERSON_ONLY.contains(&cmd)
+}
+
+/// The person's own console may ask for one named machine's viewer sandbox, which `gpuvm connect` makes before the
+/// service pairs in it; the list of every machine's sandbox stays the app's, and agents get neither.
+fn console_exception(role: Role, cmd: &str, args: &Value, for_agent: bool) -> bool {
+    role == Role::Console && !for_agent && cmd == "Get-GpuVMViewerSandbox"
+        && args.as_object().is_some_and(|a| a.len() == 1 && a.get("Name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty()))
+}
+
+fn allowed(role: Role, cmd: &str, args: &Value, for_agent: bool) -> bool {
+    allowed_for(role, cmd) || console_exception(role, cmd, args, for_agent)
 }
 
 struct Client {
@@ -408,6 +449,7 @@ struct Client {
     sid: String,
     session: u32,
     elevated: bool,
+    admin: bool,
     role: Role,
 }
 
@@ -424,7 +466,8 @@ fn identify(pipe: HANDLE) -> Result<Client, String> {
     }
     let token = process_token(process.0)?;
     let role = role_of(&process_arguments(process.0)?);
-    Ok(Client { pid, sid: token_sid(token.0)?, session: session_of(pid), elevated: token_elevated(token.0)?, role })
+    let admin = token_is_admin(token.0).unwrap_or(false);
+    Ok(Client { pid, sid: token_sid(token.0)?, session: session_of(pid), elevated: token_elevated(token.0)?, admin, role })
 }
 
 fn send(out: &mut &File, value: &Value) -> bool {
@@ -432,6 +475,9 @@ fn send(out: &mut &File, value: &Value) -> bool {
 }
 
 const MAX_REQUEST_LINE: u64 = 24 << 20;
+
+// Everything past the confirmation runs as SYSTEM in the service or as the caller elevated in a worker: administrators only.
+const NOT_ADMIN: &str = "GpuVM needs an administrator account on this PC.";
 
 fn handle(pipe: HANDLE) {
     let client = match identify(pipe) {
@@ -486,6 +532,11 @@ fn handle(pipe: HANDLE) {
             send(&mut out, &json!({ "type": "consent", "ok": ok }));
             continue;
         }
+        if !client.admin {
+            log("refused: the caller isn't an administrator of this PC");
+            send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "code": "not_admin", "error": NOT_ADMIN }));
+            continue;
+        }
         if request["control"] == "stop-when-idle" {
             STOP_WHEN_IDLE.store(true, Ordering::SeqCst);
             send(&mut out, &json!({ "type": "control", "ok": true }));
@@ -499,10 +550,37 @@ fn handle(pipe: HANDLE) {
             fail(&mut out, "Invalid request.".into());
             continue;
         };
-        if !allowed_for(client.role, &cmd) {
+        if !allowed(client.role, &cmd, &request["args"], crate::agent::acts_for_agent(&agent_ctx)) {
             log(&format!("refused from the console: {cmd}"));
             send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "code": "person_only",
                 "error": format!("{cmd} is only for the person, in the GpuVM app; the console can't run it.") }));
+            continue;
+        }
+        if crate::lock::is_command(&cmd) {
+            let secret = matches!(cmd.as_str(), "Unlock-GpuVM" | "Enable-GpuVMLock" | "Disable-GpuVMLock" | "Set-GpuVMLockPassword");
+            let reply = if crate::agent::acts_for_agent(&agent_ctx) {
+                log(&format!("refused for an agent: {cmd}"));
+                json!({ "id": id, "type": "result", "ok": false, "code": "denied", "error": "Only the person can use a machine's lock, in GpuVM." })
+            } else if let Err(r) = crate::lockgate::check(&cmd, &request["args"]) {
+                json!({ "id": id, "type": "result", "ok": false, "code": r.code, "error": r.message })
+            } else {
+                let _busy = Busy::for_command(&cmd);
+                let mut args = request["args"].take();
+                let caller = crate::lock::Caller { session: client.session, sid: client.sid.clone() };
+                let mut progress = |m: &str| {
+                    send(&mut out, &json!({ "id": id, "type": "progress", "message": m }));
+                };
+                crate::lock::result_line(&id, crate::lock::command(&cmd, &mut args, pipe, &caller, &mut progress))
+            };
+            let mut reply = reply;
+            let sent = send(&mut out, &reply);
+            crate::lock::wipe_line(&mut reply);
+            if secret {
+                zeroize::Zeroize::zeroize(&mut line);
+            }
+            if !sent {
+                return;
+            }
             continue;
         }
         if crate::agent::is_command(&cmd) {
@@ -521,6 +599,14 @@ fn handle(pipe: HANDLE) {
                 continue;
             }
         };
+        let gate = if crate::agent::acts_for_agent(&agent_ctx) { crate::lockgate::check_for_agent } else { crate::lockgate::check };
+        let lock_gate = match gate(&cmd, &request["args"]) {
+            Ok(g) => g,
+            Err(r) => {
+                send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "error": r.message, "code": r.code }));
+                continue;
+            }
+        };
         if needs_consent(&request) {
             let confirmed = request["consent"].as_str().is_some_and(|n| take_consent(n, client.pid, &request));
             if !confirmed {
@@ -530,6 +616,18 @@ fn handle(pipe: HANDLE) {
             }
             log(&format!("{cmd} confirmed"));
         }
+        if let crate::lockgate::Gate::DeleteLocked(name) = &lock_gate {
+            let _busy = Busy::for_command(&cmd);
+            let reply = match crate::lock::delete_locked(name) {
+                Ok(data) => json!({ "id": id, "type": "result", "ok": true, "data": data }),
+                Err(e) => json!({ "id": id, "type": "result", "ok": false, "error": e }),
+            };
+            if !send(&mut out, &reply) {
+                return;
+            }
+            continue;
+        }
+        let _hold = crate::lock::hold(crate::lockgate::machines(&cmd, &request["args"]));
         if let Err(e) = check_paths_as_client(pipe, &request) {
             fail(&mut out, e);
             continue;
@@ -546,11 +644,18 @@ fn handle(pipe: HANDLE) {
         }
         let b = worker.as_mut().unwrap();
         let _busy = Busy::for_command(&cmd);
-        let forward = json!({ "id": id, "cmd": cmd, "args": request["args"] }).to_string();
-        if writeln!(b.stdin, "{forward}").and_then(|_| b.stdin.flush()).is_err() {
+        let secret = crate::worker::SECRET_COMMANDS.contains(&cmd.as_str());
+        let mut forward = zeroize::Zeroizing::new(json!({ "id": id, "cmd": cmd, "args": request["args"] }).to_string());
+        if secret {
+            crate::core::secure::wipe_value(&mut request);
+            zeroize::Zeroize::zeroize(&mut line);
+        }
+        forward.push('\n');
+        if b.stdin.write_all(forward.as_bytes()).and_then(|_| b.stdin.flush()).is_err() {
             fail(&mut out, "GpuVM stopped responding.".into());
             return;
         }
+        drop(forward);
         // The request still finishes if the app goes away meanwhile: never stop halfway.
         let mut client_gone = false;
         let mut event = String::new();
@@ -565,13 +670,20 @@ fn handle(pipe: HANDLE) {
             if !client_gone {
                 client_gone = out.write_all(event.as_bytes()).and_then(|_| out.flush()).is_err();
             }
-            let parsed = serde_json::from_str::<Value>(&event).unwrap_or(Value::Null);
-            if parsed["type"] == "result" && parsed["id"] == id {
-                if parsed["ok"] == json!(true) {
-                    if let Some(g) = gated.take() {
-                        g.succeeded(&parsed["data"]);
-                    }
+            let mut parsed = serde_json::from_str::<Value>(&event).unwrap_or(Value::Null);
+            if secret {
+                zeroize::Zeroize::zeroize(&mut event);
+            }
+            let done = parsed["type"] == "result" && parsed["id"] == id;
+            if done && parsed["ok"] == json!(true) {
+                if let Some(g) = gated.take() {
+                    g.succeeded(&parsed["data"]);
                 }
+            }
+            if secret {
+                crate::core::secure::wipe_value(&mut parsed);
+            }
+            if done {
                 break;
             }
         }
@@ -587,6 +699,8 @@ pub fn serve() {
     }
     crate::agent::start();
     crate::hcs::relay::start();
+    crate::lock::start();
+    crate::password_watch::start();
     // SYSTEM and Administrators: full access. Users signed in at this PC: read and write only. Network: denied.
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{CLIENT_ACCESS:08x};;;IU)(D;;GA;;;NU)");
     let mut sd = std::ptr::null_mut();
@@ -629,8 +743,13 @@ pub fn serve() {
                 DisconnectNamedPipe(pipe.0);
             }
             if CONNECTIONS.fetch_sub(1, Ordering::SeqCst) == 1 && STOP_WHEN_IDLE.load(Ordering::SeqCst) {
-                log("stopped when GpuVM quit");
-                crate::stop_now();
+                crate::lock::stop_wipe_now();
+                crate::lock::lock_all("GpuVM quit", Duration::from_secs(60));
+                // GpuVM opened again while the machines were locking: the service stays.
+                if CONNECTIONS.load(Ordering::SeqCst) == 0 && STOP_WHEN_IDLE.load(Ordering::SeqCst) {
+                    log("stopped when GpuVM quit");
+                    crate::stop_now();
+                }
             }
         });
     }
@@ -651,12 +770,46 @@ mod tests {
             "list", "--mcp", "--consent", "--consent a b", "help", "--View x"] {
             assert_eq!(role(console), Role::Console, "{console}");
         }
+        for cmd in ["Get-GpuVMGuestPassword", "Reset-GpuVMGuestPassword"] {
+            assert!(PERSON_ONLY.contains(&cmd), "{cmd}");
+        }
         for cmd in PERSON_ONLY {
             assert!(allowed_for(Role::App, cmd) && !allowed_for(Role::Console, cmd) && !allowed_for(Role::Consent, cmd), "{cmd}");
         }
         for cmd in ["Get-GpuVM", "New-GpuVM", "Remove-GpuVM", "Invoke-GpuVMPower", "Get-GpuVMAgentSettings"] {
             assert!(allowed_for(Role::Console, cmd), "{cmd}");
         }
+        assert!(allowed_for(Role::App, "Set-GpuVMGpu") && !allowed_for(Role::Console, "Set-GpuVMGpu"), "only the app window gives a machine the GPU");
+    }
+
+    #[test]
+    fn the_console_gets_one_named_machine_s_viewer_sandbox_and_nothing_more() {
+        const CMD: &str = "Get-GpuVMViewerSandbox";
+        assert!(PERSON_ONLY.contains(&CMD));
+        let named = json!({ "Name": "win11" });
+        assert!(allowed(Role::Console, CMD, &named, false), "the person's console, one machine");
+        assert!(allowed(Role::App, CMD, &json!({}), false), "the app lists every machine's");
+        for args in [json!({}), json!(null), json!({ "Name": "" }), json!({ "Name": "  " }), json!({ "Name": 5 }), json!({ "Name": "win11", "Extra": 1 })] {
+            assert!(!allowed(Role::Console, CMD, &args, false), "{args}");
+        }
+        assert!(!allowed(Role::Console, CMD, &named, true), "an agent or MCP caller");
+        assert!(!allowed(Role::Consent, CMD, &named, false));
+        for cmd in PERSON_ONLY.iter().filter(|c| **c != CMD) {
+            assert!(!allowed(Role::Console, cmd, &named, false), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_locked_machine_s_viewer_sandbox_is_refused_to_the_console_too() {
+        use crate::core::vault::outside::tests::{lock_files, scratch};
+        let root = scratch("viewer-sandbox");
+        lock_files(&root, "safe");
+        std::fs::create_dir_all(root.join("open")).unwrap();
+        let args = json!({ "Name": "safe" });
+        assert!(allowed(Role::Console, "Get-GpuVMViewerSandbox", &args, false));
+        assert_eq!(crate::lockgate::check_in(&root, "Get-GpuVMViewerSandbox", &args, false).unwrap_err().code, "locked");
+        assert!(crate::lockgate::check_in(&root, "Get-GpuVMViewerSandbox", &json!({ "Name": "open" }), false).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

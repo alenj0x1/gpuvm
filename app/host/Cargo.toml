@@ -9,6 +9,7 @@ publish = false
 [workspace]
 
 [dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
 miniz_oxide = "0.8"
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-sys = { version = "0.59", features = [
@@ -31,6 +32,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Cryptography",
     "Win32_Security_Cryptography_Catalog",
     "Win32_Security_Cryptography_Sip",
+    "Win32_Security_Isolation",
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Vhd",
@@ -45,6 +47,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
@@ -55,8 +58,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_System_Variant",
     "Win32_UI_Shell",
 ] }
+zeroize = "1"
 
 [profile.release]
 codegen-units = 1

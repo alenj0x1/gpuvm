@@ -332,10 +332,14 @@ impl Agent {
             let me = self.clone();
             let method = method.to_string();
             std::thread::spawn(move || {
+                let mut params = params;
                 let reply = match crate::sys::handle(&method, &params, blob) {
                     Ok((result, out)) => (json!({"t": "res", "id": id, "ok": true, "result": result}), out),
                     Err((code, msg)) => (err_res(id, &code, &msg), None),
                 };
+                if method == "sys.password" {
+                    crate::password::wipe_value(&mut params);
+                }
                 me.send_host(reply.0, reply.1.as_deref());
             });
             return Ok(());
@@ -611,6 +615,7 @@ pub fn run() {
     }
     logf!("GpuVM agent {VERSION} starting (pid {})", std::process::id());
     std::thread::spawn(crate::net::resume);
+    std::thread::spawn(crate::boot::keep_repair_off);
     let a = Agent::new();
     let (h1, h2) = (a.clone(), a.clone());
     let t1 = std::thread::spawn(move || h1.host_loop());

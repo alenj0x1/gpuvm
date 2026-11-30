@@ -313,3 +313,112 @@ pub fn clipboard_auto(vm: Option<String>) {
 pub fn clipboard_clear() {
     clear();
 }
+
+const SECRET_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+
+unsafe fn open_clipboard() -> bool {
+    for _ in 0..10 {
+        if OpenClipboard(std::ptr::null_mut()) != 0 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    false
+}
+
+// After SECRET_KEPT the copy is emptied, only while the clipboard still holds exactly it: Windows counts every change
+// to the clipboard, so an unchanged count means nothing was copied since (not even the same text again).
+fn clear_secret_later(sequence: u32) {
+    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, GetClipboardSequenceNumber};
+    std::thread::spawn(move || {
+        std::thread::sleep(SECRET_KEPT);
+        // SAFETY: opened, emptied and closed by this thread.
+        unsafe {
+            if GetClipboardSequenceNumber() == sequence && open_clipboard() {
+                if GetClipboardSequenceNumber() == sequence {
+                    EmptyClipboard();
+                }
+                CloseClipboard();
+            }
+        }
+    });
+}
+
+fn wipe_text(text: &mut String) {
+    // SAFETY: zeros keep the string valid UTF-8.
+    for b in unsafe { text.as_bytes_mut() } {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+}
+
+// A secret copied on this PC (a machine's Windows password): marked so GpuVM never sends it into a machine on its own
+// and Windows keeps it out of its clipboard history and cloud clipboard; emptied after 30 s if nothing replaced it.
+#[tauri::command]
+pub fn copy_secret(mut text: String) -> Result<(), String> {
+    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, GetClipboardSequenceNumber, SetClipboardData};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
+    unsafe fn global(bytes: &[u8]) -> HANDLE {
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+        if h.is_null() {
+            return std::ptr::null_mut();
+        }
+        let p = GlobalLock(h) as *mut u8;
+        if p.is_null() {
+            GlobalFree(h);
+            return std::ptr::null_mut();
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        GlobalUnlock(h);
+        h as HANDLE
+    }
+    // A block the clipboard refused stays ours: zeroed and freed. A null block is never passed (it means delayed rendering).
+    unsafe fn put(format: u32, bytes: &[u8]) -> bool {
+        let h = global(bytes);
+        if h.is_null() {
+            return false;
+        }
+        if !SetClipboardData(format, h).is_null() {
+            return true;
+        }
+        let p = GlobalLock(h) as *mut u8;
+        if !p.is_null() {
+            for i in 0..bytes.len() {
+                std::ptr::write_volatile(p.add(i), 0);
+            }
+            GlobalUnlock(h);
+        }
+        GlobalFree(h);
+        false
+    }
+    let mut units: Vec<u8> = text.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
+    wipe_text(&mut text);
+    // SAFETY: the clipboard is opened by this thread, filled with blocks it then owns, and closed. The markers go in
+    // first and the text last; if anything fails, the clipboard is emptied before it closes, so the text never shows
+    // up unmarked.
+    let done = unsafe {
+        if open_clipboard() {
+            EmptyClipboard();
+            let mut ok = put(RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr()), &[0]);
+            for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+                ok = ok && put(RegisterClipboardFormatW(wide(name).as_ptr()), &0u32.to_le_bytes());
+            }
+            ok = ok && put(CF_UNICODETEXT as u32, &units);
+            if !ok {
+                EmptyClipboard();
+            }
+            CloseClipboard();
+            ok.then(|| GetClipboardSequenceNumber())
+        } else {
+            None
+        }
+    };
+    units.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
+    match done {
+        Some(sequence) => {
+            clear_secret_later(sequence);
+            Ok(())
+        }
+        None => Err("Couldn't copy it to the clipboard.".into()),
+    }
+}

@@ -233,3 +233,23 @@ pub fn service_exists(name: &str) -> bool {
         found
     }
 }
+
+fn registry_sz(key: &[u16], value: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let mut buf = [0u16; 64];
+    let mut size = (buf.len() * 2) as u32;
+    let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), wide(value).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    (rc == 0).then(|| text(&buf[..(size as usize / 2).min(buf.len())]).trim().to_string())
+}
+
+/// Windows' build, its update revision (UBR, as in 19045.7846) and whether it is Windows Server.
+pub fn windows_build() -> Option<crate::core::gpu_share::Build> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let key = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let number = registry_sz(&key, "CurrentBuildNumber")?.parse().ok()?;
+    let server = registry_sz(&key, "InstallationType")?.to_ascii_lowercase().starts_with("server");
+    let mut ubr = 0u32;
+    let mut size = 4u32;
+    let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), wide("UBR").as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&mut ubr as *mut u32).cast(), &mut size) };
+    Some(crate::core::gpu_share::Build { number, revision: (rc == 0).then_some(ubr), server })
+}

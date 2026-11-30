@@ -7,7 +7,14 @@ mod commands;
 mod core;
 mod hcs;
 mod hv;
+mod lock;
+mod lockgate;
+// The viewers' sandboxes, shared with the app: a machine's pairing runs in the same AppContainer as its streams.
+#[path = "../../src-tauri/src/lowbox.rs"]
+#[allow(dead_code)]
+mod lowbox;
 mod offer;
+mod password_watch;
 mod server;
 mod win;
 mod wire;
@@ -33,7 +40,7 @@ fn set_state(state: SERVICE_STATUS_CURRENT_STATE, checkpoint: u32) {
     let status = SERVICE_STATUS {
         dwServiceType: SERVICE_WIN32_OWN_PROCESS,
         dwCurrentState: state,
-        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN } else { 0 },
+        dwControlsAccepted: if state == SERVICE_RUNNING { SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE | SERVICE_ACCEPT_POWEREVENT } else { 0 },
         dwWin32ExitCode: 0,
         dwServiceSpecificExitCode: 0,
         dwCheckPoint: checkpoint,
@@ -48,11 +55,32 @@ pub fn stop_now() -> ! {
     std::process::exit(0);
 }
 
-unsafe extern "system" fn control(code: u32, _: u32, _: *mut c_void, _: *mut c_void) -> u32 {
-    if code == SERVICE_CONTROL_SHUTDOWN {
-        std::thread::spawn(|| stop_now());
+// Runs `f` on its own thread and waits for it at most `limit`: the control handler must answer Windows in time.
+fn within(limit: Duration, f: impl FnOnce() + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(limit);
+}
+
+unsafe extern "system" fn control(code: u32, event: u32, data: *mut c_void, _: *mut c_void) -> u32 {
+    if code == SERVICE_CONTROL_SESSIONCHANGE {
+        let note = data as *const windows_sys::Win32::System::RemoteDesktop::WTSSESSION_NOTIFICATION;
+        let session = (!note.is_null()).then(|| (*note).dwSessionId);
+        lock::on_session_change(event, session);
+    } else if code == SERVICE_CONTROL_POWEREVENT {
+        within(Duration::from_secs(10), move || lock::on_power_event(event));
+    } else if code == SERVICE_CONTROL_SHUTDOWN {
+        // Windows gives services a few seconds at shutdown: the machines are turned off and their vaults locked.
+        std::thread::spawn(|| {
+            within(Duration::from_secs(4), || lock::lock_all("PC shutdown", Duration::ZERO));
+            stop_now()
+        });
     } else if code == SERVICE_CONTROL_STOP {
         server::STOPPING.store(true, Ordering::SeqCst);
+        lock::stop_wipe_now();
         let long = 600;
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
@@ -75,6 +103,8 @@ unsafe extern "system" fn control(code: u32, _: u32, _: *mut c_void, _: *mut c_v
             if busy + quick > 0 {
                 server::log(&format!("stopping after {:.1} s with {busy} job(s) ({}) and {quick} request(s) still running: ended", start.elapsed().as_secs_f64(), server::running_jobs()));
             }
+            set_state(SERVICE_STOP_PENDING, checkpoint);
+            within(Duration::from_secs(25), || lock::lock_all("service stop", Duration::from_secs(15)));
             stop_now();
         });
     }

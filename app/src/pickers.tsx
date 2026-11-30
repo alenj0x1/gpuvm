@@ -343,3 +343,9 @@ export function FpsPicker({ value, monitor, onChange }: { value: number; monitor
     </div>
   );
 }
+
+// Why the GPU choice is off on this PC: an update fixes it, or GpuVM can't confirm the fix.
+export function gpuBlockedText(kind: string | null) {
+  return kind === "outdated" ? t("Update Windows to share the GPU. It lacks the July 2026 security fix.")
+    : t("GPU off. GpuVM can't confirm this Windows has the July 2026 security fix.");
+}

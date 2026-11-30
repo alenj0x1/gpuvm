@@ -1,4 +1,4 @@
-import type { AppInfo, InstalledApp, BaseInfo, CleanupLevel, HomeInfo, SharedDiskInfo, TemplateInfo, DiskInfo, DisplayMode, HostInfo, IsoFile, JobEvent, Platform, ProfileInfo, ProfileSettings, StreamSettings, VmOverview, AdminPrompt, HostMonitor, RestorePointList, ImportInfo } from "./types";
+import type { AppInfo, InstalledApp, BaseInfo, CleanupLevel, HomeInfo, SharedDiskInfo, TemplateInfo, DiskInfo, DisplayMode, HostInfo, IsoFile, JobEvent, Platform, ProfileInfo, ProfileSettings, StreamSettings, VmOverview, AdminPrompt, HostMonitor, RestorePointList, ImportInfo, LockReply, LockStatus, VaultCapture, WipeStatus } from "./types";
 import * as mock from "./mock";
 import { t } from "./i18n";
 
@@ -10,20 +10,40 @@ async function ps<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T
   return invoke<T[]>("ps", { cmd, args });
 }
 
+/** A locked machine comes as its name and icon only: the rest gets empty values, so no view reads a missing field. */
+export function lockedMachine(name: string, icon: string | null = null): VmOverview {
+  return {
+    id: `locked:${name}`, name, state: "Locked", locked: true, icon, managed: false, profile: null, edition: null, generation: 2, processorCount: 0,
+    cpuPercent: 0, memoryStartupGB: 0, memoryAssignedGB: 0, memoryDemandGB: 0, uptimeSeconds: 0, hasGpu: false, gpuName: null, gpuPercent: 0,
+    driverInSync: null, fits: true, fitGB: 0, missingGB: 0, streaming: false, paired: false, guestCredential: false, address: null, client: null, options: null,
+  };
+}
+
+const isLocked = (v: { locked?: unknown; state?: unknown }) => v.locked === true || v.state === "Locked";
+
 export const api = {
-  overview: () => ps<VmOverview>("Get-GpuVMOverview"),
+  overview: () => ps<VmOverview>("Get-GpuVMOverview").then((list) => list.map((v) => (isLocked(v) ? lockedMachine(v.name, v.icon ?? null) : v))),
   platform: () => ps<Platform>("Get-GpuVMPlatform").then((r) => r[0]),
   moveHyperVMachines: () => ps<{ name: string; moved: boolean; reason: string | null; notes: string[] }>("Move-GpuVMHyperVMachine", { Confirm: false }),
   enablePlatform: () => ps<{ enabled: boolean; restartNeeded: boolean }>("Enable-GpuVMPlatform", { Confirm: false }).then((r) => r[0]),
   restartHost: () => ps("Restart-GpuVMHost", { Confirm: false }),
   adminPrompts: () => adminPromptsNow(),
-  home: () => ps<HomeInfo>("Get-GpuVMHome").then((r) => r[0]),
+  home: () => ps<HomeInfo>("Get-GpuVMHome").then((r) => r[0] && {
+    ...r[0],
+    machines: (r[0].machines ?? []).map((m) => (isLocked(m) ? { name: m.name, state: "Locked", locked: true, memoryGB: 0, needGB: 0, fits: true, fitGB: 0 } : m)),
+  }),
   isos: () => ps<IsoFile>("Get-GpuVMIsoList"),
   hostInfo: () => ps<HostInfo>("Get-GpuVMHostInfo"),
   profiles: () => ps<ProfileInfo>("Get-GpuVMProfile"),
   power: (name: string, action: string) => ps("Invoke-GpuVMPower", { Name: name, Action: action }),
   saveGuestPassword: (name: string, user: string, password: string) =>
     ps("Set-GpuVMGuestCredential", { Name: name, Credential: { user, password } }),
+  guestPassword: (name: string) => ps<{ name: string; user: string; password: string }>("Get-GpuVMGuestPassword", { Name: name }).then((r) => r[0]),
+  copySecret: async (text: string) => {
+    if (!inTauri) return navigator.clipboard.writeText(text);
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("copy_secret", { text });
+  },
   applyOptions: (name: string, override: Record<string, unknown>) => ps("Set-GpuVM", { Name: name, Override: override }),
   // DisplayMode and stream settings go only when changed, so a mode the app doesn't show (borderless) is kept.
   setClient: (name: string, resolution: string, fps: number, displayMode?: DisplayMode, stream: StreamSettings = {}) =>
@@ -45,6 +65,7 @@ export const api = {
   cleanupLevels: () => ps<CleanupLevel>("Get-GpuVMCleanup"),
   pasteToVm: (name: string) => ps("Send-GpuVMClipboard", { Name: name }),
   setNetworkIsolation: (name: string, enabled: boolean) => ps("Set-GpuVMNetworkIsolation", { Name: name, Enabled: enabled }),
+  setGpu: (name: string, shared: boolean) => ps("Set-GpuVMGpu", { Name: name, Shared: shared }),
   saveProfile: (name: string, description: string, extendsName: string, settings: Partial<ProfileSettings>, previous?: string) =>
     ps<ProfileInfo>("Save-GpuVMProfile", { Name: name, Description: description, Extends: extendsName, Settings: settings, ...(previous ? { Previous: previous } : {}) }),
   removeProfile: (name: string) => ps("Remove-GpuVMProfile", { Name: name }),
@@ -106,6 +127,71 @@ export const agents = {
   resolveOffer: (id: string, accept: boolean) => ps("Resolve-GpuVMAgentOffer", { Id: id, Accept: accept }),
   setUser: (machine: string, user: "agent" | "own") => ps("Set-GpuVMAgentUser", { Name: machine, User: user }),
   setUse: (machine: string, use: "agent" | null) => ps("Set-GpuVMUse", { Name: machine, Use: use ?? "none" }),
+};
+
+async function lockCall<T>(cmd: string, args: Record<string, unknown> = {}): Promise<LockReply<T>> {
+  if (!inTauri) return mock.lockCall(cmd, args) as Promise<LockReply<T>>;
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<LockReply<T>>("lock_ps", { cmd, args });
+}
+
+/** Enabling and removing a lock move the whole disk: they run as a job, with its steps and no time limit. */
+async function lockJob(cmd: string, args: Record<string, unknown>, onStep: (message: string) => void): Promise<LockReply> {
+  const jobId = `lock-${cmd}-${Date.now()}`;
+  return new Promise<LockReply>((resolve) => {
+    let off: (() => void) | undefined;
+    let done = false;
+    const finish = (reply: LockReply) => { if (done) return; done = true; off?.(); resolve(reply); };
+    onJob((e) => {
+      if (e.jobId !== jobId) return;
+      if (e.type === "progress" && e.message) onStep(e.message);
+      if (e.type === "result") {
+        const r = e as JobEvent & { code?: string; waitMs?: number };
+        finish({ ok: !!r.ok, data: Array.isArray(r.data) ? r.data : [], error: r.error ?? null, code: r.code ?? null, waitMs: r.waitMs ?? null });
+      }
+    }).then((fn) => { off = fn; if (done) fn(); return startJob(jobId, cmd, args); })
+      .catch((e) => finish({ ok: false, data: [], error: String(e), code: "failed" }));
+  });
+}
+
+export type LockSecret = { Password: string } | { RecoveryKey: string };
+
+export const lock = {
+  status: (name?: string) => lockCall<LockStatus>("Get-GpuVMLockStatus", name ? { Name: name } : {}),
+  setIdleMinutes: (minutes: number) => lockCall("Set-GpuVMLockSettings", { IdleMinutes: minutes }),
+  unlock: (name: string, secret: LockSecret) => lockCall("Unlock-GpuVM", { Name: name, ...secret }),
+  lockNow: (name: string) => lockCall("Lock-GpuVM", { Name: name }),
+  changePassword: (name: string, secret: LockSecret, newPassword: string) => lockCall("Set-GpuVMLockPassword", { Name: name, ...secret, NewPassword: newPassword }),
+  enable: (name: string, password: string, icon: string, shutdown: boolean, onStep: (m: string) => void) =>
+    lockJob("Enable-GpuVMLock", { Name: name, Password: password, Icon: icon, ...(shutdown ? { ShutdownIfRunning: true } : {}) }, onStep) as Promise<LockReply<{ state: string; recoveryKey: string; wipe: { offered: boolean; drive: string } }>>,
+  disable: (name: string, secret: LockSecret, onStep: (m: string) => void) => lockJob("Disable-GpuVMLock", { Name: name, ...secret }, onStep),
+  startWipe: (drive?: string) => lockCall<WipeStatus>("Start-GpuVMWipeFreeSpace", drive ? { Drive: drive } : {}),
+  wipe: () => lockCall<WipeStatus>("Get-GpuVMWipeFreeSpace"),
+  stopWipe: () => lockCall<WipeStatus>("Stop-GpuVMWipeFreeSpace"),
+  captures: (name: string) => lockCall<VaultCapture>("Get-GpuVMCapture", { Name: name }),
+  exportCapture: (name: string, file: string, destination: string) => lockCall("Export-GpuVMCapture", { Name: name, File: file, Destination: destination }),
+  pickFolder: async (): Promise<string | null> => {
+    if (!inTauri) return "C:\Users\Usuario\Pictures";
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const path = await open({ directory: true, multiple: false });
+    return typeof path === "string" ? path : null;
+  },
+  /** The app forgets what it kept of a machine that is now locked (viewer state, last capture, recordings). */
+  forget: async (name: string) => {
+    if (!inTauri) return;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("forget_locked_machine", { vm: name }).catch(() => {});
+  },
+  /** Asks where to save the recovery key and writes it there as a text file. */
+  saveKey: async (name: string, key: string): Promise<string | null> => {
+    if (!inTauri) return `C:\\Users\\Usuario\\Documents\\${name}-recovery-key.txt`;
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({ defaultPath: `${name}-${t("recovery-key")}.txt`, filters: [{ name: t("Text"), extensions: ["txt"] }] });
+    if (typeof path !== "string") return null;
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("lock_save_key", { path, name, key });
+    return path;
+  },
 };
 
 export function vmNameError(name: string, vms: { name: string }[], current?: string): string {

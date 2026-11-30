@@ -403,6 +403,7 @@ pub fn resolve_admin_prompt(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
 }
 
 // ConvertFrom-SecureString without a key: the text's UTF-16 bytes under the user's DPAPI key, as hex.
+#[cfg(test)]
 fn protect(text: &str) -> Result<String, String> {
     crate::core::secure::protect(text)
 }
@@ -420,18 +421,7 @@ pub fn set_guest_credential(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, Stri
     let (user, password) = (ps_string(&credential["user"]), ps_string(&credential["password"]));
     let (user, password) = (user.as_str(), password.as_str());
     let root = paths::default_root()?;
-    let mut saved = load_state(&root, name)?;
-    if power_state(&load_vm(&root, name)?) == "Running" {
-        if let Err(message) = guest::run(name, "$true", &[], GUEST_TIMEOUT) {
-            let lower = message.to_lowercase();
-            if ["password", "contraseña", "credential", "credencial", "logon", "inicio de sesión"].iter().any(|w| lower.contains(w)) {
-                return Err("The password isn't right for the VM's account.".into());
-            }
-            return Err(format!("Couldn't check the password inside the VM (is it still starting?): {message}"));
-        }
-    }
-    saved["guest"] = json!({ "user": user, "password": protect(password)? });
-    state::save(&root, name, &saved)?;
+    super::guest_password::save(&root, name, user, password)?;
     Ok(vec![json!({ "name": name, "guestCredential": true })])
 }
 
@@ -760,10 +750,19 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
         sent_payload = String::new();
     }
     let out = guest::run(name, CLIPBOARD, &[json!(kind), json!(sent_payload), json!(received_in), json!(received), json!(FOLDERS)], GUEST_TIMEOUT)?;
-    match ps_string(out.first().unwrap_or(&Value::Null)).to_lowercase().as_str() {
+    // The answer passes through a folder the guest's user can write: only its shape is trusted.
+    let answer = guest::text(out.first().unwrap_or(&Value::Null), 160);
+    match answer.to_lowercase().as_str() {
         "ok" => ctx.progress("Ready in the VM: paste it with Ctrl+V"),
         "nosession" => return Err("No one is signed in on the VM's screen.".into()),
-        _ => return Err("The VM didn't answer in time; try again.".into()),
+        a if a.starts_with("error:") => {
+            crate::server::log(&format!("clipboard {name}: {answer}"));
+            return Err("The VM couldn't put it on its clipboard; try again.".into());
+        }
+        _ => {
+            crate::server::log(&format!("clipboard {name}: {answer}"));
+            return Err("The VM didn't answer in time; try again.".into());
+        }
     }
     let mut result = json!({ "name": name, "kind": kind });
     if let Some(n) = characters {

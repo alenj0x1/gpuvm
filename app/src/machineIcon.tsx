@@ -82,11 +82,13 @@ interface Props {
   radius?: number;
   variant?: number;
   muted?: boolean;
+  /** A locked machine: its icon in gray. */
+  gray?: boolean;
 }
 
 const CELL = [[10, 10], [20.5, 10], [10, 20.5], [20.5, 20.5]];
 
-export function MachineIcon({ name, size, radius, variant, muted }: Props) {
+export function MachineIcon({ name, size, radius, variant, muted, gray }: Props) {
   usePalette();
   useDecor(name);
   const v = variant ?? patternVariant(name);
@@ -94,7 +96,7 @@ export function MachineIcon({ name, size, radius, variant, muted }: Props) {
   const part = machinePart(name, v);
   return (
     <svg className="machine-icon" width={size} height={size} viewBox="0 0 40 40" aria-hidden="true"
-      style={{ borderRadius: radius ?? Math.round(size / 4), filter: muted ? "saturate(0.35)" : undefined }}>
+      style={{ borderRadius: radius ?? Math.round(size / 4), filter: gray ? "grayscale(1) opacity(0.7)" : muted ? "saturate(0.35)" : undefined }}>
       <rect width="40" height="40" fill={color} fillOpacity={0.14} />
       {CELL.map(([x, y], i) => (
         <rect key={i} x={x} y={y} width="9.5" height="9.5" rx="2.4"

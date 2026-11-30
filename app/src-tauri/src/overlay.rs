@@ -197,6 +197,44 @@ pub(crate) fn show_quiet(window: &tauri::WebviewWindow) {
     });
 }
 
+/// An overlay that never takes the foreground as it first appears. tao shows a window the first time with SW_SHOW
+/// (and again on every change of its flags), which activated it: the picture lost the keyboard and the keys held for a
+/// shortcut. Built hidden instead (a window built visible showed at Windows' default place, captioned, until the main
+/// thread hid it), it is shown once off screen without activation, hidden at once, and from then on shown and hidden
+/// through Win32 alone; its page's own windows stay visible, so clicks reach it.
+/// `click_through` is applied here too: through tao it would show and activate it again.
+pub(crate) fn build_overlay(app: &AppHandle, label: &str, click_through: bool) -> Option<tauri::WebviewWindow> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let window = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into())).additional_browser_args(crate::BROWSER_ARGS).general_autofill_enabled(false)
+        .title("GpuVM").decorations(false).transparent(true).no_redirection_bitmap(true).shadow(false).resizable(false)
+        .skip_taskbar(true).focused(false).position(AWAY as f64, AWAY as f64).visible(false).build().ok()?;
+    // Built from worker threads too: these calls make Windows send messages to the window, which belong to the thread
+    // that owns it.
+    on_main(&window, move |window| {
+        let Ok(own) = window.hwnd() else { return };
+        let h = own.0 as HWND;
+        borderless(window);
+        move_raw(window, AWAY, AWAY);
+        // SAFETY: this app's own window: made click-through like tao does it, shown once off screen without
+        // activation, hidden, its frame recomputed.
+        unsafe {
+            if click_through {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize);
+            }
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            ShowWindow(h, SW_HIDE);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        SHOWN.lock().unwrap_or_else(|e| e.into_inner()).push(h as isize);
+        borderless(window);
+    });
+    Some(window)
+}
+
 pub(crate) fn hide_quiet(window: &tauri::WebviewWindow) {
     on_main(window, |window| {
         use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};

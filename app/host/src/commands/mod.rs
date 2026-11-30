@@ -4,11 +4,12 @@ mod agent_setup;
 mod connect;
 mod create;
 mod driver;
+pub(crate) mod guest_password;
 mod guestops;
 mod hostcheck;
 mod host;
 mod housekeeping;
-mod hyperv;
+pub(crate) mod hyperv;
 mod info;
 mod inside;
 mod library;
@@ -41,6 +42,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMCleanup", info::cleanup),
     ("Get-GpuVMDisk", machines::disks),
     ("Get-GpuVMExplorerSelection", inside::explorer_selection),
+    ("Get-GpuVMGuestPassword", guest_password::get),
     ("Get-GpuVMHome", machines::home),
     ("Get-GpuVMHostInfo", machines::host_info),
     ("Get-GpuVMImportInfo", transfer::import_info),
@@ -53,6 +55,8 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Get-GpuVMRestorePoint", points::view),
     ("Get-GpuVMSharedDisk", machines::shared_disks),
     ("Get-GpuVMTemplate", templates::list),
+    ("Get-GpuVMViewerIdentity", connect::viewer_identity),
+    ("Get-GpuVMViewerSandbox", connect::viewer_sandbox),
     ("Import-GpuVM", transfer::import),
     ("Import-GpuVMSharedDisk", shared::import),
     ("Install-GpuVMAgent", agent_setup::install_command),
@@ -74,6 +78,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Remove-GpuVMTemplate", housekeeping::remove_template),
     ("Rename-GpuVM", lifecycle::rename),
     ("Repair-GpuVMState", maintenance::repair),
+    ("Reset-GpuVMGuestPassword", guest_password::reset),
     ("Resolve-GpuVMAdminPrompt", inside::resolve_admin_prompt),
     ("Restart-GpuVMHost", host::restart),
     ("Restore-GpuVM", maintenance::restore),
@@ -85,6 +90,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Set-GpuVMAgentUser", inside::set_agent_user),
     ("Set-GpuVMCleanup", maintenance::set_cleanup),
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
+    ("Set-GpuVMGpu", settings::set_gpu),
     ("Set-GpuVMGuestCredential", inside::set_guest_credential),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),
     ("Set-GpuVMStreamingClient", streaming::set_client),
@@ -110,4 +116,15 @@ pub fn restart_cold(name: &str) -> Result<(), String> {
 
 pub fn find(cmd: &str) -> Option<Native> {
     COMMANDS.iter().find(|(name, _)| *name == cmd).map(|(_, f)| *f)
+}
+
+#[cfg(test)]
+pub fn names() -> impl Iterator<Item = &'static str> {
+    COMMANDS.iter().map(|(name, _)| *name)
+}
+
+/// What Get-GpuVM lists for the locked machines under `root`.
+#[cfg(test)]
+pub fn locked_listing(root: &std::path::Path) -> Vec<serde_json::Value> {
+    machines::locked(root).into_iter().map(lifecycle::locked_info).collect()
 }

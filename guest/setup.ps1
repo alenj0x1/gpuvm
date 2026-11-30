@@ -55,7 +55,9 @@ try {
 }
 finally {
     # unattend.xml stores the password in plain text; delete it as soon as it is no longer needed.
-    Remove-Item 'C:\Windows\Panther\unattend.xml' -Force -ErrorAction SilentlyContinue
+    foreach ($answer in 'C:\Windows\Panther\unattend.xml', 'C:\Windows\Panther\Unattend\unattend.xml', 'C:\Windows\Panther\Unattend\autounattend.xml', 'C:\Windows\System32\Sysprep\unattend.xml') {
+        Remove-Item -LiteralPath $answer -Force -ErrorAction SilentlyContinue
+    }
     Stop-Transcript | Out-Null
 }
 

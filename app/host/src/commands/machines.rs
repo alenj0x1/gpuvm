@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-use crate::core::{broker, gb, json as js, paths, procs, round, sys, time};
+use crate::core::vault::outside;
+use crate::core::{broker, gb, guest, json as js, paths, procs, round, sys, time};
 use crate::hcs::{disk, machine};
 use crate::worker::{only, Args, Ctx};
 
@@ -55,6 +56,11 @@ pub fn vms(root: &Path) -> Vec<Vm> {
 pub fn listed(root: &Path) -> Vec<Vm> {
     let copies = super::templates::update_copies(root);
     vms(root).into_iter().filter(|v| !copies.iter().any(|c| c.eq_ignore_ascii_case(&v.m.name))).collect()
+}
+
+/// Machines whose vault is closed: listed by name and icon only (everything else of them is in the vault).
+pub fn locked(root: &Path) -> Vec<outside::Meta> {
+    outside::names(root).into_iter().filter(|n| outside::is_locked(root, n)).map(|n| outside::read_meta(root, &n)).map(|m| outside::Meta { shared_disks: Vec::new(), agent: false, ..m }).collect()
 }
 
 #[derive(Clone)]
@@ -164,17 +170,6 @@ fn address(vm: &Vm) -> Value {
         .unwrap_or(Value::Null)
 }
 
-// Text from inside the machine: control characters become spaces and it is cut to `max` characters.
-fn guest_string(v: &Value, max: usize) -> String {
-    let text = match v {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => if *b { "True".into() } else { "False".into() },
-        _ => return String::new(),
-    };
-    text.chars().map(|c| if c.is_control() || ('\u{200b}'..='\u{200f}').contains(&c) || c == '\u{feff}' { ' ' } else { c }).take(max).collect()
-}
-
 fn admin_prompt(vm: &Vm) -> Value {
     let Ok(reply) = broker::agent(&vm.m.name, "sys.kvp", json!({ "op": "get", "key": "GpuVMAdminPrompt" }), 5) else { return Value::Null };
     let text = reply["value"].as_str().unwrap_or_default();
@@ -191,7 +186,7 @@ fn admin_prompt(vm: &Vm) -> Value {
         _ => None,
     };
     let Some(id) = id.filter(|&i| i > 0 && i <= i32::MAX as i64) else { return Value::Null };
-    json!({ "id": id, "app": guest_string(&field["app"], 80), "publisher": guest_string(&field["publisher"], 80), "reading": field["reading"] == json!(true) })
+    json!({ "id": id, "app": guest::text(&field["app"], 80), "publisher": guest::text(&field["publisher"], 80), "reading": field["reading"] == json!(true) })
 }
 
 // The worker process (vmwp.exe) of each running machine, by the machine's id in its command line.
@@ -237,6 +232,9 @@ pub fn overview(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     let gpu_by_pid = if any_running { procs::gpu_by_process() } else { HashMap::new() };
     let workers = if any_running { worker_pids() } else { HashMap::new() };
     let mut host_gpus = HostGpus(HashMap::new());
+    let gpu_block = crate::core::gpu_share::host_block();
+    let gpu_block_kind = crate::core::gpu_share::host_block_kind();
+    let shared_passwords = super::guest_password::shared_names(&root, vms.iter().filter_map(|v| v.state.as_ref().map(|s| (v.m.name.as_str(), s))));
     let mut out = Vec::new();
     for vm in &vms {
         let s = vm.state.as_ref();
@@ -264,7 +262,7 @@ pub fn overview(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         o.insert("fits".into(), json!(!off || free_gb >= mem_gb + 0.3));
         o.insert("fitGB".into(), json!(fitting_gb(free_gb)));
         o.insert("missingGB".into(), json!(if off { whole_max0(round(mem_gb + 0.3 - free_gb, 1)) } else { 0.0 }));
-        o.insert("hasGpu".into(), json!(vm.has_gpu()));
+        o.insert("hasGpu".into(), json!(vm.has_gpu() && gpu_block.is_none()));
         o.insert("gpuName".into(), match s {
             Some(s) => s["gpu"]["name"].clone(),
             None if vm.has_gpu() => json!("GPU-P"),
@@ -272,12 +270,14 @@ pub fn overview(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         });
         o.insert("gpuPercent".into(), json!(worker.and_then(|p| gpu_by_pid.get(p)).map(|v| round(*v, 0) as i64).unwrap_or(0)));
         o.insert("driverInSync".into(), match (s, &host_gpu) {
-            (Some(s), Some(d)) => json!(*d == str_of(&s["gpu"]["driverVersion"])),
+            (Some(s), Some(d)) if crate::core::gpu_share::shared(s) => json!(*d == str_of(&s["gpu"]["driverVersion"])),
             _ => Value::Null,
         });
         o.insert("streaming".into(), json!(s.is_some_and(|s| js::truthy(&s["streaming"]))));
         o.insert("paired".into(), json!(s.is_some_and(|s| js::truthy(&s["streaming"]) && js::truthy(&s["streaming"]["pairedClient"]))));
         o.insert("guestCredential".into(), json!(s.is_some_and(|s| js::truthy(&s["guest"]))));
+        o.insert("guestPasswordPending".into(), json!(vm.power() == "Running" && s.is_some_and(super::guest_password::pending)));
+        o.insert("guestPasswordShared".into(), json!(shared_passwords.contains(&vm.m.name)));
         o.insert("disposable".into(), json!(vm.disposable()));
         o.insert("use".into(), field("use"));
         o.insert("agentUser".into(), s.map(|s| js::or_null(&s["agent"]["signInAs"])).unwrap_or(Value::Null));
@@ -304,12 +304,16 @@ pub fn overview(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
                     "diskBudget": budget(&vm_root, Some(&vm.m.name), &vms),
                     "networkIsolation": network_isolation(s),
                     "cleanup": cleanup_of(s),
+                    "gpuShared": crate::core::gpu_share::shared(s),
+                    "gpuBlocked": gpu_block,
+                    "gpuBlockedKind": gpu_block_kind,
                 })
             }
             None => Value::Null,
         });
         out.push(Value::Object(o));
     }
+    out.extend(locked(&root).into_iter().map(|m| json!({ "name": m.name, "state": "Locked", "locked": true, "icon": m.icon })));
     Ok(out)
 }
 
@@ -368,7 +372,7 @@ pub fn home(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
                 }
             }
         }
-        if let Some(gpu_match) = s["config"]["gpu"]["match"].as_str() {
+        if let Some(gpu_match) = s["config"]["gpu"]["match"].as_str().filter(|_| crate::core::gpu_share::shared(s)) {
             if let Some(host) = host_gpus.get(gpu_match) {
                 if js::truthy(&s["gpu"]) && host.driver_version != str_of(&s["gpu"]["driverVersion"]) {
                     attention.push(issue(name, "driver", format!("Its GPU driver isn't the one on this PC ({})", host.driver_version), "Update driver",
@@ -391,6 +395,7 @@ pub fn home(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
                 json!("Install-GpuVMApp"), json!({ "Name": name, "App": pending })));
         }
     }
+    machines.extend(locked(&root).into_iter().map(|m| json!({ "name": m.name, "state": "Locked", "locked": true, "icon": m.icon })));
     if disk_free_gb < 40.0 {
         attention.push(json!({ "vm": null, "kind": "disk", "text": format!("{} GB left on the machines' disk", disk_free_gb), "label": "See disks", "cmd": null, "args": null }));
     }
@@ -414,6 +419,8 @@ pub fn host_info(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         "logicalProcessors": sys::logical_processors(),
         "memoryGB": gb(sys::memory().total).floor() as i64,
         "gpuName": sys::host_gpu(matching).map(|g| json!(g.name)).unwrap_or(Value::Null),
+        "gpuBlocked": crate::core::gpu_share::host_block(),
+        "gpuBlockedKind": crate::core::gpu_share::host_block_kind(),
         "disk": disk,
     })])
 }
@@ -528,33 +535,68 @@ pub fn disks(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
     let mut out = Vec::new();
+    let mut seen = Vec::new();
     for dir in dirs {
-        let Ok(files) = std::fs::read_dir(dir.join("Virtual Hard Disks")) else { continue };
-        let mut files: Vec<PathBuf> = files.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vhdx"))).collect();
-        files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
         let dir_name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let state_path = dir.join("gpuvm.json");
-        let state = if state_path.exists() { js::read(&state_path).ok() } else { None };
-        for file in files {
-            let size = disk::size_of(&file).ok();
-            let parent = disk::parent_of(&file).ok();
-            let vm = used.get(&file.to_string_lossy().to_lowercase()).cloned();
-            out.push(json!({
-                "name": dir_name,
-                "path": file,
-                "sizeGB": size.map(|(s, _)| round(gb(s), 0)).unwrap_or(0.0),
-                "fileGB": round(gb(std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)), 1),
-                "type": match (size, parent) { (Some(_), Some(Some(_))) => json!("Differencing"), (Some(_), Some(None)) => json!("Dynamic"), _ => Value::Null },
-                "vm": vm,
-                "restorable": vm.is_none() && state.is_some() && !vms.iter().any(|v| v.m.name.eq_ignore_ascii_case(&dir_name)),
-                "profile": state.as_ref().map(|s| s["profile"].clone()).unwrap_or(Value::Null),
-                "edition": state.as_ref().map(|s| s["edition"].clone()).unwrap_or(Value::Null),
-                "createdAt": state.as_ref().map(|s| s["createdAt"].clone()).unwrap_or_else(|| json!(created_iso(&file))),
-                "hostFreeGB": free,
-            }));
+        let mut found = Vec::new();
+        if let Ok(files) = std::fs::read_dir(dir.join("Virtual Hard Disks")) {
+            let mut files: Vec<PathBuf> = files.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vhdx"))).collect();
+            files.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_uppercase()));
+            let state_path = dir.join("gpuvm.json");
+            let state = if state_path.exists() { js::read(&state_path).ok() } else { None };
+            for file in files {
+                let size = disk::size_of(&file).ok();
+                let parent = disk::parent_of(&file).ok();
+                let vm = used.get(&file.to_string_lossy().to_lowercase()).cloned();
+                found.push(json!({
+                    "name": dir_name,
+                    "path": file,
+                    "sizeGB": size.map(|(s, _)| round(gb(s), 0)).unwrap_or(0.0),
+                    "fileGB": round(gb(std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0)), 1),
+                    "type": match (size, parent) { (Some(_), Some(Some(_))) => json!("Differencing"), (Some(_), Some(None)) => json!("Dynamic"), _ => Value::Null },
+                    "vm": vm,
+                    "restorable": vm.is_none() && state.is_some() && !vms.iter().any(|v| v.m.name.eq_ignore_ascii_case(&dir_name)),
+                    "profile": state.as_ref().map(|s| s["profile"].clone()).unwrap_or(Value::Null),
+                    "edition": state.as_ref().map(|s| s["edition"].clone()).unwrap_or(Value::Null),
+                    "createdAt": state.as_ref().map(|s| s["createdAt"].clone()).unwrap_or_else(|| json!(created_iso(&file))),
+                    "hostFreeGB": free,
+                }));
+            }
+        }
+        if outside::has_vault(&root, &dir_name) {
+            seen.push(dir_name.to_lowercase());
+            out.push(vault_disk(&root, &dir_name, &found, free));
+        } else {
+            out.extend(found);
         }
     }
+    for name in outside::names(&root).into_iter().filter(|n| !seen.contains(&n.to_lowercase())) {
+        out.push(vault_disk(&root, &name, &[], free));
+    }
     Ok(out)
+}
+
+/// A machine with a lock takes on this PC what its vault file takes, whatever is inside: one entry for the vault, with
+/// the virtual sizes of the disks inside when the vault is open.
+fn vault_disk(root: &Path, name: &str, inside: &[Value], free: f64) -> Value {
+    let vault = outside::vault_file(root, name);
+    let meta = std::fs::metadata(&vault).ok();
+    let created = meta.as_ref().and_then(|m| m.created().ok()).map(time::utc_iso);
+    let first = inside.first();
+    json!({
+        "name": name,
+        "path": vault,
+        "sizeGB": inside.iter().filter_map(|d| d["sizeGB"].as_f64()).sum::<f64>(),
+        "fileGB": round(gb(meta.map(|m| m.len()).unwrap_or(0)), 1),
+        "type": "Vault",
+        "vm": name,
+        "locked": outside::is_locked(root, name),
+        "restorable": false,
+        "profile": first.map(|d| d["profile"].clone()).unwrap_or(Value::Null),
+        "edition": first.map(|d| d["edition"].clone()).unwrap_or(Value::Null),
+        "createdAt": first.map(|d| d["createdAt"].clone()).unwrap_or_else(|| json!(created)),
+        "hostFreeGB": free,
+    })
 }
 
 #[cfg(test)]
@@ -569,10 +611,27 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_with_a_lock_counts_its_vault_file() {
+        let root = crate::core::vault::outside::tests::scratch("library");
+        crate::core::vault::outside::tests::lock_files(&root, "safe");
+        std::fs::write(outside::vault_file(&root, "safe"), vec![0u8; 3 << 20]).unwrap();
+        let locked = vault_disk(&root, "safe", &[], 10.0);
+        assert_eq!((locked["type"].as_str(), locked["locked"].as_bool(), locked["vm"].as_str()), (Some("Vault"), Some(true), Some("safe")));
+        assert_eq!(locked["fileGB"].as_f64(), Some(round(gb(3 << 20), 1)));
+        assert_eq!(locked["path"].as_str().map(PathBuf::from), Some(outside::vault_file(&root, "safe")));
+        let inside = [json!({ "sizeGB": 128.0, "fileGB": 40.0, "edition": "Windows 11 Pro" }), json!({ "sizeGB": 64.0, "fileGB": 1.0 })];
+        let open = vault_disk(&root, "safe", &inside, 10.0);
+        assert_eq!((open["sizeGB"].as_f64(), open["edition"].as_str()), (Some(192.0), Some("Windows 11 Pro")));
+        assert_eq!(open["fileGB"], locked["fileGB"], "the vault file is what the PC holds, not the disks inside");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn guest_text_is_cleaned_and_cut() {
-        assert_eq!(guest_string(&json!("a\u{7}b\nc"), 80), "a b c");
-        assert_eq!(guest_string(&json!("x".repeat(100)), 80).len(), 80);
-        assert_eq!(guest_string(&json!({ "a": 1 }), 80), "");
+        assert_eq!(guest::text(&json!("a\u{7}b\nc"), 80), "a b c");
+        assert_eq!(guest::text(&json!("Contoso\u{202e}exe.txt\u{2066}"), 80), "Contosoexe.txt");
+        assert_eq!(guest::text(&json!("x".repeat(100)), 80).len(), 80);
+        assert_eq!(guest::text(&json!({ "a": 1 }), 80), "");
     }
 }
 

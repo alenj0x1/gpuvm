@@ -10,7 +10,10 @@ use std::cmp::Ordering;
 const BASE: usize = 4096;
 const HBIN: usize = 4096;
 /// The largest hive this reads: a log entry may not grow it past this (the guest writes its logs).
-const MAX_BINS: usize = 512 << 20;
+const MAX_BINS: usize = 128 << 20;
+/// The most subkeys one key's list may name (Windows' biggest keys hold thousands): an index list whose leaves are
+/// all the same full leaf would otherwise name billions.
+const MAX_SUBKEYS: usize = 1 << 20;
 const LOG_HEADER: usize = 512;
 
 pub enum Data<'a> {
@@ -286,8 +289,17 @@ impl Hive {
                 }
             }
             b"ri" if depth == 0 => {
+                let mut leaves = std::collections::HashSet::new();
                 for i in 0..count {
-                    out.extend(self.list(rd32(c, 4 + i * 4)?, 1)?);
+                    let leaf = rd32(c, 4 + i * 4)?;
+                    if !leaves.insert(leaf) {
+                        return Err(format!("hive: an index list at {off:#x} names one leaf twice"));
+                    }
+                    let keys = self.list(leaf, 1)?;
+                    if out.len() + keys.len() > MAX_SUBKEYS {
+                        return Err(format!("hive: too many subkeys under the list at {off:#x}"));
+                    }
+                    out.extend(keys);
                 }
             }
             _ => return Err(format!("hive: unexpected subkey list at {off:#x}")),
@@ -739,6 +751,44 @@ mod tests {
         let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
         let names: Vec<Vec<u16>> = last.subkeys(last.path("Objects").unwrap()).unwrap().into_iter().map(|k| last.key_name(k).unwrap()).collect();
         assert_eq!(names, vec![w("Alpha"), w("Elements")], "subkeys stay sorted");
+    }
+
+    // The root key gets a subkey list made of `leaves` leaf lists of `per_leaf` keys each (all naming the root itself),
+    // under one index list; `same` makes every index entry the same leaf.
+    fn hive_with_index(leaves: usize, per_leaf: usize, same: bool) -> Hive {
+        let mut h = Hive::open(synthetic_hive(), &[]).unwrap();
+        let root = h.root().unwrap();
+        let mut leaf = Vec::with_capacity(4 + per_leaf * 8);
+        leaf.extend_from_slice(b"lf");
+        leaf.extend_from_slice(&(per_leaf as u16).to_le_bytes());
+        for _ in 0..per_leaf {
+            leaf.extend_from_slice(&root.to_le_bytes());
+            leaf.extend_from_slice(b"ROOT");
+        }
+        let first = h.alloc(&leaf);
+        let offsets: Vec<u32> = (0..leaves).map(|i| if same || i == 0 { first } else { h.alloc(&leaf) }).collect();
+        let mut ri = Vec::new();
+        ri.extend_from_slice(b"ri");
+        ri.extend_from_slice(&(leaves as u16).to_le_bytes());
+        for o in &offsets {
+            ri.extend_from_slice(&o.to_le_bytes());
+        }
+        let list = h.alloc(&ri);
+        h.set32(root, 0x14, (leaves * per_leaf) as u32);
+        h.set32(root, 0x1C, list);
+        h
+    }
+
+    #[test]
+    fn index_lists_cant_multiply_keys_into_billions() {
+        let fine = hive_with_index(3, 10, false);
+        assert_eq!(fine.subkeys(fine.root().unwrap()).unwrap().len(), 30);
+        // 65535 entries naming one 65535-key leaf would be 4.3e9 offsets: refused at the first repeat.
+        let repeated = hive_with_index(65535, 65535, true);
+        assert!(repeated.subkeys(repeated.root().unwrap()).unwrap_err().contains("twice"));
+        let many = hive_with_index(17, 65535, false);
+        assert!(many.subkeys(many.root().unwrap()).unwrap_err().contains("too many subkeys"));
+        assert!(many.child(many.root().unwrap(), "x").is_err(), "lookups fail instead of eating memory");
     }
 
     #[test]

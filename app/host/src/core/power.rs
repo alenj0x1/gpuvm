@@ -71,6 +71,11 @@ pub fn turn(name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
     turn_on(MUTEX, WAIT, name, warn)
 }
 
+/// The same, waiting at most `wait` (a lock before the PC sleeps can't wait minutes).
+pub fn turn_within(name: &str, wait: Duration, warn: &mut dyn FnMut(&str)) -> Turn {
+    turn_on(MUTEX, wait.min(WAIT), name, warn)
+}
+
 fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
     let Some(h) = mutex(mutex_name) else { return Turn { handle: None, held: false } };
     let start = Instant::now();

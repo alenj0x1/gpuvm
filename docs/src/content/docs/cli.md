@@ -131,11 +131,15 @@ Besides the commands above, the service runs these, used mainly by the app. Run 
 | `Get-GpuVMIsoList` | Windows ISOs in Downloads and Desktop. |
 | `Invoke-GpuVMPower` | `-Action` `Start`, `Shutdown`, `TurnOff`, `Restart`, `Pause` or `Resume` on any VM. |
 | `Set-GpuVMGuestCredential` | Saves the guest account (DPAPI) for a VM. GpuVM reaches Windows inside the machine through its agent. |
+| `Get-GpuVMGuestPassword` | The Windows account and password GpuVM keeps for a VM. Only the GpuVM app can run it; the console and agents can't. |
+| `Reset-GpuVMGuestPassword` | Gives a running VM a new random Windows password (its automatic sign-in follows). With `-IfPending`, only a template copy still waiting for its own and ready for it, without waiting. App only. |
 | `Set-GpuVMStreamingClient` | Changes how the VM's picture opens. Doesn't need the VM off. See [below](#set-gpuvmstreamingclient). |
 | `Connect-GpuVM` | `-Name`, `-Pair`, `-Monitor`, `-MemoryGB`. Gets a machine ready for GpuVM's viewer (driver, start, Windows, session, display, pairing) and returns the stream arguments (`viewerLaunch`); the app opens the viewer itself. See [Streaming](/docs/streaming/#from-powershell). |
+| `Get-GpuVMViewerIdentity` / `Get-GpuVMViewerSandbox` | `-Name`. The VM's pairing identity, for the viewer the app is about to start / the AppContainer of a VM's viewer (without `-Name`, every VM's, with `complete` false while one can't be named), so the app can make it before pairing and remove those of deleted VMs. Only from the app, except that the console may ask for one VM's sandbox by `-Name` (`gpuvm connect` makes it before pairing); agents can't. See [The viewer](/docs/architecture/#the-viewer). |
 | `Get-GpuVMAdminPrompt` | The Windows administrator prompts open in running GpuVM machines: `name`, `id`, `app`, `publisher`. Asks GpuVM's agent in each machine; the app polls it every second. |
 | `Resolve-GpuVMAdminPrompt` | `-Name`, `-Answer` `Allow` or `Deny`, `-PromptId` (the `id` from `Get-GpuVMAdminPrompt`). Presses Yes or No in the VM through GpuVM's agent, only if that prompt is still the one open; otherwise it fails and presses nothing. Only from the app. See [Administrator prompts](/docs/streaming/#administrator-prompts). |
 | `Update-GpuVMSettings` | Applies processor, memory or GPU even if the VM is running: validates, shuts it down, applies and starts it again; restores the previous settings if it can't start. |
+| `Set-GpuVMGpu` | `-Name`, `-Shared` (`$true` or `$false`), `-ShutdownIfRunning`, `-Override`. Shares this PC's GPU with a VM or takes it away. It needs the VM off; `-ShutdownIfRunning` shuts it down, applies (with the processors, memory and disk in `-Override`, so it restarts once) and starts it again, going back to the previous settings if it doesn't start. Turning it on copies the driver, and is refused while this PC's Windows lacks the July 2026 fix (CVE-2026-50382). Only from the app. See [The GPU, per machine](/docs/architecture/#the-gpu-per-machine). |
 | `Get-GpuVMHome` | What the app's Home shows: the last machine opened, which machines fit in memory and what needs attention. |
 | `Stop-GpuVMAll` | Shuts down every running GpuVM machine cleanly, all at once. |
 | `Send-GpuVMClipboard` | Puts text into the VM's clipboard (only from the PC to the VM). |
@@ -157,9 +161,14 @@ Besides the commands above, the service runs these, used mainly by the app. Run 
 | `Export-GpuVM` / `Get-GpuVMImportInfo` / `Import-GpuVM` | Saves a stopped VM to one `.gpuvm` file, without its Windows password / reads what a file holds / creates a VM from it, with its own streaming identity. |
 | `Set-GpuVMDisposable` / `Remove-GpuVMDisposable` | Keeps a disposable machine as a regular one / deletes the disposable machines that are off. |
 | `Send-GpuVMFile` / `Get-GpuVMExplorerSelection` | Copies files and folders from this PC, or from another running VM, into a VM's `Desktop\Received` / what is selected in a VM's File Explorer. |
+| `Stop-GpuVMTransfer` | `-TransferId`. Cancels the `Send-GpuVMFile` started with that `-TransferId`. |
 | `Set-GpuVMUse` / `Install-GpuVMAgent` / `Uninstall-GpuVMAgent` | Makes a VM an agent machine or a person's again / installs or removes GpuVM's agent inside it. The other `*-GpuVMAgent*` commands serve the [Agents](/docs/agents/) section and the MCP server. |
+| `Get-GpuVMLockStatus` | `-Name` (optional). Whether this Windows edition supports the [password lock](/docs/lock/), the idle preference and each machine's lock state (`plain`, `locked`, `unlocked` or `damaged`), with what stays outside its encryption. |
+| `Lock-GpuVM` | `-Name` or `-All`. Shuts a machine with a lock down (cleanly, then turned off) and locks its vault. |
+| `Get-GpuVMCapture` | `-Name`. The captures kept in an unlocked machine's vault. Exporting one (`Export-GpuVMCapture`) is only for the app. |
+| `Start-GpuVMWipeFreeSpace` / `Get-GpuVMWipeFreeSpace` / `Stop-GpuVMWipeFreeSpace` | Overwrites a drive's free space in three passes / its progress / stops it. Machines can't start while it runs. |
 
-`Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-GpuVMSharedDisk`, `Remove-GpuVMTemplate`, `Remove-GpuVMRestorePoint` and `Uninstall-GpuVMAgent` need a UAC confirmation, from the app and from the console ([Architecture](/docs/architecture/#between-the-app-and-the-service)).
+`Remove-GpuVM`, `Remove-GpuVMDisk`, `Remove-GpuVMBase`, `Remove-GpuVMSharedDisk`, `Remove-GpuVMTemplate`, `Remove-GpuVMRestorePoint` and `Uninstall-GpuVMAgent` need a UAC confirmation, from the app and from the console ([Architecture](/docs/architecture/#between-the-app-and-the-service)). Every command on a locked machine is refused with the code `locked`, and unlocking, putting a lock on a machine, changing its password and removing it only work from the app ([Password lock](/docs/lock/#while-its-locked)).
 
 ### Set-GpuVMStreamingClient
 

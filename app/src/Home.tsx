@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   IconApps, IconArrowRight, IconBolt, IconCpu, IconDatabase, IconDeviceGamepad2, IconDisc, IconDownload, IconExternalLink, IconKey,
-  IconLayoutGrid, IconLink, IconLoader2, IconPencil, IconPlayerPlay, IconPlus, IconStack2, IconTemplate, IconTopologyStar3, IconArrowsExchange,
+  IconLayoutGrid, IconLink, IconLoader2, IconLock, IconLockOpen, IconPencil, IconPlayerPlay, IconPlus, IconStack2, IconTemplate, IconTopologyStar3, IconArrowsExchange,
 } from "@tabler/icons-react";
 import type { HomeInfo, VmOverview } from "./types";
 import type { JobInfo } from "./VmView";
@@ -120,7 +120,8 @@ export function Home({ vms, busyFor, startJob, onOpenVm, onRoute, onCreate }: Pr
   const [editing, setEditing] = useState<Space | "new" | null>(null);
   const spins = useRef({ id: space.id, n: 0 });
   if (spins.current.id !== space.id) spins.current = { id: space.id, n: spins.current.n + 1 };
-  const hero = inSpace.find((v) => v.state === "Running") ?? (home?.lastOpened ? inSpace.find((v) => v.name === home.lastOpened!.name) : null) ?? inSpace[0];
+  const openable = inSpace.filter((v) => !v.locked);
+  const hero = openable.find((v) => v.state === "Running") ?? (home?.lastOpened ? openable.find((v) => v.name === home.lastOpened!.name) : null) ?? openable[0];
   useEffect(() => {
     if (!hero) return;
     let live = true;
@@ -163,7 +164,7 @@ export function Home({ vms, busyFor, startJob, onOpenVm, onRoute, onCreate }: Pr
     { cls: "res-cpu", icon: <IconCpu size={15} />, label: t("Processor"), value: running ? `${hero.cpuPercent} %` : tn(hero.options?.cpu ?? hero.processorCount, "{n} thread", "{n} threads"), pct: running ? hero.cpuPercent : 0 },
     { cls: "res-mem", icon: <IconTopologyStar3 size={15} />, label: t("Memory"), value: running ? t("{used} of {total}", { used: gb(hero.memoryDemandGB), total: gb(hero.memoryAssignedGB) }) : gb(hero.memoryStartupGB),
       pct: running ? (hero.memoryDemandGB / Math.max(hero.memoryAssignedGB, 0.1)) * 100 : 0 },
-    { cls: "res-gpu", icon: <IconBolt size={15} />, label: "GPU", value: !hero.hasGpu ? t("No GPU") : running ? `${hero.gpuPercent} %` : t("Shared with your PC"), pct: running && hero.hasGpu ? hero.gpuPercent : 0 },
+    { cls: "res-gpu", icon: <IconBolt size={15} />, label: "GPU", value: !hero.hasGpu ? t("None|gpu") : running ? `${hero.gpuPercent} %` : t("Shared with your PC"), pct: running && hero.hasGpu ? hero.gpuPercent : 0 },
   ] : [];
 
   return (
@@ -179,7 +180,7 @@ export function Home({ vms, busyFor, startJob, onOpenVm, onRoute, onCreate }: Pr
           <div className="home-panel home-empty-panel">
             <div className="home-empty-text">
               <h1>{space.name}</h1>
-              <p>{t("A space with no machines yet. Move the ones you have here or create a new one for {space}.", { space: space.name })}</p>
+              <p>{inSpace.length ? t("Its machines are locked. Unlock one to see it here.") : t("A space with no machines yet. Move the ones you have here or create a new one for {space}.", { space: space.name })}</p>
             </div>
             <div className="home-panel-actions">
               <button className="btn" onClick={() => setEditing(space)}><IconArrowsExchange size={16} />{t("Move machines")}</button>
@@ -192,7 +193,7 @@ export function Home({ vms, busyFor, startJob, onOpenVm, onRoute, onCreate }: Pr
         <div className="card home-stage">
           <div className="home-space">
             <SpaceWithGames decorOf={hero.name} world={space.ambient} machines={vms.filter((v) => v.managed).map((v) => v.name)}>
-              <MachineCube key="home" travel ambient={space.ambient} time={space.time} spaceName={space.name} spin={spins.current.n} machine={cubeOf(hero, heroApps)} name={hero.name} others={others.map((v) => ({ name: v.name, machine: cubeOf(v) }))} />
+              <MachineCube key="home" travel ambient={space.ambient} time={space.time} spaceName={space.name} spin={spins.current.n} machine={cubeOf(hero, heroApps)} name={hero.name} others={others.filter((v) => !v.locked).map((v) => ({ name: v.name, machine: cubeOf(v) }))} />
             </SpaceWithGames>
             <SpaceBar spaces={spaces} space={space} onEdit={setEditing} />
           </div>
@@ -256,6 +257,21 @@ export function Home({ vms, busyFor, startJob, onOpenVm, onRoute, onCreate }: Pr
           </div>
         ))}
         {others.map((vm) => {
+          if (vm.locked) return (
+            <div key={vm.id} className="card home-machine home-locked" data-vm={vm.name} draggable onDragStart={(e) => dragMachine(e, vm.name)}>
+              <button type="button" className="home-machine-scene home-locked-scene" onClick={() => onOpenVm(vm.name)} aria-label={t("View {name}", { name: vm.name })}>
+                <span className="lock-box small"><IconLock size={20} stroke={1.6} /></span>
+              </button>
+              <div className="home-machine-row">
+                <MachineIcon name={vm.name} size={30} radius={8} gray />
+                <button type="button" className="home-machine-text" onClick={() => onOpenVm(vm.name)}>
+                  <strong>{vm.name}</strong>
+                  <span>{stateText(vm.state)}</span>
+                </button>
+                <button className="btn compact" onClick={() => onOpenVm(vm.name)}><IconLockOpen size={15} />{t("Unlock")}</button>
+              </div>
+            </div>
+          );
           const m = home.machines.find((x) => x.name === vm.name);
           const sig = [getLang(), vm.name, vm.state, vm.memoryStartupGB, Math.round(vm.cpuPercent / 10), Math.round(vm.gpuPercent / 10), vm.managed, vm.streaming, busyFor(vm.name)?.message ?? "",
             m?.fits, m?.fitGB, m?.needGB, home.host.memoryFreeGB].join("|");
