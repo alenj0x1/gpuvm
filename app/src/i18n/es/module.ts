@@ -314,7 +314,7 @@ export const patterns: [RegExp, string][] = [
   [/^Creating a fixed (.+?) GB disk \(it writes the whole disk; takes a few minutes\)$/, "Creando disco fijo de $1 GB (escribe el disco entero; tarda unos minutos)"],
   [/^Windows copied \((.+?) s, (.+?) MB\/s, (.+?) pauses to keep your PC responsive\)$/, "Windows copiado ($1 s, $2 MB/s, $3 pausas para no frenar el equipo)"],
   [/^DISM failed to apply the image \(code (.+?); details in (.+)\)\.$/, "DISM falló al aplicar la imagen (código $1; detalle en $2)."],
-  [/^bcdboot failed \(code (.+?)\)\.$/, "bcdboot falló (código $1)."],
+  [/^bcdboot failed \(code (.+?)\)\.(.*)$/, "bcdboot falló (código $1).$2"],
   [/^The Windows partition wasn't found in (.+)\.$/, "No se encontró la partición de Windows en $1."],
   [/^The partition in (.+) doesn't contain Windows\.$/, "La partición de $1 no contiene Windows."],
   [/^A placeholder was left unreplaced in unattend\.xml: (.+)$/, "Quedó un marcador sin reemplazar en unattend.xml: $1"],
