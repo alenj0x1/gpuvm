@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## [Sin publicar]
+## [1.3.0] - 2026-11-30
 
 ### Agregado
 - **Bloqueo con contraseña por máquina.** **Máquina → Bloquear con contraseña** pasa una máquina a su propio disco cifrado en este equipo: un VHDX con un volumen BitLocker (XTS-AES-256) cuya clave sale de tu contraseña con Argon2id. Su disco, puntos de restauración, capturas y ajustes quedan adentro; solo la contraseña o su clave de recuperación de 48 dígitos, que se muestra una sola vez al bloquearla, la abren. Necesita Windows Pro, Enterprise o Education, que traen BitLocker; en Home la opción lo explica y queda apagada. La contraseña pide al menos 8 caracteres, con un medidor de seguridad.
@@ -438,6 +438,7 @@ Primera versión.
 - Los instaladores de terceros están fijados por SHA-256 y se vuelven a verificar justo antes de copiarlos a la VM.
 - Las credenciales de streaming y del invitado se cifran con DPAPI.
 
+[1.3.0]: https://github.com/alenj0x1/gpuvm/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/alenj0x1/gpuvm/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alenj0x1/gpuvm/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/alenj0x1/gpuvm/compare/v0.9.0...v1.0.0
