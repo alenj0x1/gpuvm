@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## [Sin publicar]
+## [1.3.1] - 2026-11-30
 
 ### Corregido
 - Crear una máquina desde un ISO de Windows que aún no estaba preparado fallaba con **bcdboot falló (código 3)**: en un PC con las actualizaciones de arranque de Windows de 2023, bcdboot buscaba archivos de arranque que la imagen no tiene. Ahora escribe los archivos de arranque de la propia imagen (en modo offline, a través de una letra de unidad temporal), y si bcdboot falla se muestra su propio mensaje.
@@ -443,6 +443,7 @@ Primera versión.
 - Los instaladores de terceros están fijados por SHA-256 y se vuelven a verificar justo antes de copiarlos a la VM.
 - Las credenciales de streaming y del invitado se cifran con DPAPI.
 
+[1.3.1]: https://github.com/alenj0x1/gpuvm/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/alenj0x1/gpuvm/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/alenj0x1/gpuvm/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/alenj0x1/gpuvm/compare/v1.0.0...v1.1.0
