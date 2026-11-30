@@ -250,7 +250,6 @@ fn build_base(path: &Path, image_file: &str, index: u32, ctx: &mut Ctx) -> Resul
         volume::format(&efi_vol, "FAT32", "System")?;
         let os_vol = volume::volume_at(n, starts[2], Duration::from_secs(30))?;
         volume::format(&os_vol, "NTFS", "Windows")?;
-        let efi = FolderMount::new(&efi_vol)?;
         let os = FolderMount::new(&os_vol)?;
         let system = paths::windows_dir().display().to_string();
         let dism_exe = paths::system_exe("Dism.exe").display().to_string();
@@ -258,20 +257,27 @@ fn build_base(path: &Path, image_file: &str, index: u32, ctx: &mut Ctx) -> Resul
         if code != 0 {
             return Err(format!("DISM failed to apply the image (code {}; details in {system}\\Logs\\DISM\\dism.log).", code as i32));
         }
-        use std::os::windows::process::CommandExt;
-        let status = std::process::Command::new(paths::system_exe("bcdboot.exe"))
-            .arg(os.path.join("Windows"))
-            .arg("/s")
-            .arg(&efi.path)
-            .args(["/f", "UEFI"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(0x0800_0000)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !status.success() {
-            return Err(format!("bcdboot failed (code {}).", status.code().unwrap_or(-1)));
+        // bcdboot takes only a drive letter. /offline makes it use the image's own boot files: on an updated host it
+        // otherwise looks for the 2023 "EX" boot manager, which older images lack, and writes no boot manager at all.
+        let efi = volume::LetterMount::new(&efi_vol)?;
+        std::fs::create_dir_all(Path::new(&efi.root).join(r"EFI\Microsoft\Boot")).map_err(|e| format!("Couldn't prepare the boot volume: {e}"))?;
+        let bcdboot = |offline: bool| {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = std::process::Command::new(paths::system_exe("bcdboot.exe"));
+            cmd.arg(os.path.join("Windows")).arg("/s").arg(efi.root.trim_end_matches('\\')).args(["/f", "UEFI"]);
+            if offline {
+                cmd.arg("/offline");
+            }
+            cmd.stdin(std::process::Stdio::null()).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())
+        };
+        let mut out = bcdboot(true)?;
+        if out.status.code() == Some(87) {
+            out = bcdboot(false)?;
+        }
+        if !out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+            let detail = text.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").to_string();
+            return Err(format!("bcdboot failed (code {}). {detail}", out.status.code().unwrap_or(-1)).trim_end().to_string());
         }
         Ok(())
     })();

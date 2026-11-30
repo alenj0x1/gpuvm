@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- Creating a machine from a Windows ISO that wasn't prepared yet failed with **bcdboot failed (code 3)**: on a PC with Windows' 2023 boot updates, bcdboot looked for boot files the image doesn't have. It now writes the image's own boot files (offline servicing, through a temporary drive letter), and a bcdboot failure shows its own message.
+
 ## [1.3.0] - 2026-11-30
 
 ### Added

@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Crear una máquina desde un ISO de Windows que aún no estaba preparado fallaba con **bcdboot falló (código 3)**: en un PC con las actualizaciones de arranque de Windows de 2023, bcdboot buscaba archivos de arranque que la imagen no tiene. Ahora escribe los archivos de arranque de la propia imagen (en modo offline, a través de una letra de unidad temporal), y si bcdboot falla se muestra su propio mensaje.
+
 ## [1.3.0] - 2026-11-30
 
 ### Agregado

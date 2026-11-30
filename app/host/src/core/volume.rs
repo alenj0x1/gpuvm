@@ -1,5 +1,5 @@
 // Disks attached on this PC: a GPT layout written from scratch, volumes formatted, and mounted on admin-only folders
-// (never a drive letter: Explorer, the indexer and AutoPlay don't open them).
+// (a drive letter only for bcdboot, which takes nothing else: Explorer, the indexer and AutoPlay don't open them).
 
 use std::path::{Path, PathBuf};
 
@@ -229,6 +229,33 @@ impl Drop for FolderMount {
             // Only an empty, plain folder is removed: if the volume is still mounted there it stays as it is.
             let _ = std::fs::remove_dir(&self.path);
         }
+    }
+}
+
+// A volume on a free drive letter, for tools that only take a letter (bcdboot /s); removed when dropped.
+pub struct LetterMount {
+    pub root: String,
+}
+
+impl LetterMount {
+    pub fn new(volume: &str) -> Result<LetterMount, String> {
+        let used = unsafe { GetLogicalDrives() };
+        for letter in (b'G'..=b'Z').rev() {
+            if used & (1 << (letter - b'A')) != 0 {
+                continue;
+            }
+            let root = format!("{}:\\", letter as char);
+            if unsafe { SetVolumeMountPointW(wide(&root).as_ptr(), wide(volume).as_ptr()) } != 0 {
+                return Ok(LetterMount { root });
+            }
+        }
+        Err(format!("Couldn't give the disk's boot volume a drive letter: {}", std::io::Error::last_os_error()))
+    }
+}
+
+impl Drop for LetterMount {
+    fn drop(&mut self) {
+        unsafe { DeleteVolumeMountPointW(wide(&self.root).as_ptr()) };
     }
 }
 
