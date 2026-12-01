@@ -1,5 +1,5 @@
 # The display's mode, set in the signed-in user's session by guest\set-resolution.ps1 (its text in $code).
-param($code, $width, $height, $fps, $folderCode, $second = '')
+param($code, $width, $height, $fps, $folderCode, $second = '', $secondHz = 0)
 if ($second -notin @('', 'left', 'right')) { return [pscustomobject]@{ ok = $false; error = 'Invalid side for the second screen.' } }
 . ([scriptblock]::Create($folderCode))
 # The script goes in admin-only C:\GpuVM; the user's task answers through a folder the administrator only reads.
@@ -13,7 +13,7 @@ if (-not $user) { return [pscustomobject]@{ ok = $false; error = 'No one is sign
 $drop = New-GpuVMUserFolder -Root $dir -User $user
 try {
     $out = Join-Path $drop 'resolution.json'
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -Width $width -Height $height -Refresh $fps -Out `"$out`"$(if ($second) { " -Second $second" })"
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`" -Width $width -Height $height -Refresh $fps -Out `"$out`"$(if ($second) { " -Second $second -SecondRefresh $([int]$secondHz)" })"
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
     Register-ScheduledTask -TaskName 'GpuVM-Resolution' -Action $action -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName 'GpuVM-Resolution'

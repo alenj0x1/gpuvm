@@ -165,6 +165,9 @@ pub struct Resolution {
     pub error: String,
     pub changed: bool,
     pub available: Option<String>,
+    // The virtual screens as Windows names them (\\.\DISPLAYn): the main one, and the second one when there are two.
+    pub device: String,
+    pub second: String,
 }
 
 fn range_error(param: &str, value: i64, min: i64, max: i64) -> String {
@@ -209,8 +212,8 @@ pub fn second_sunshine(name: &str, settings: Option<&Map<String, Value>>) -> Res
 
 // Set-GuestDisplayResolution: the answer rebuilt from short checked strings (it comes from the guest). With a side,
 // the second virtual screen goes beside the first one.
-pub fn display_resolution(name: &str, resolution: &str, fps: i64, second: Option<&str>, ctx: &mut Ctx) -> Result<Resolution, String> {
-    let second = second.unwrap_or("");
+pub fn display_resolution(name: &str, resolution: &str, fps: i64, second: Option<(&str, i64)>, ctx: &mut Ctx) -> Result<Resolution, String> {
+    let (second, second_hz) = second.unwrap_or(("", 0));
     if !["", "left", "right"].contains(&second) {
         return Err(format!("Invalid side for the second screen: {second}"));
     }
@@ -224,7 +227,7 @@ pub fn display_resolution(name: &str, resolution: &str, fps: i64, second: Option
             Err(e) => ctx.warning(&format!("Couldn't add {fps} Hz to the VM's display: {e}")),
         }
     }
-    let raw = first(&run(name, DISPLAY_RESOLUTION, &[json!(SET_RESOLUTION), json!(width), json!(height), json!(fps), json!(FOLDERS), json!(second)])?);
+    let raw = first(&run(name, DISPLAY_RESOLUTION, &[json!(SET_RESOLUTION), json!(width), json!(height), json!(fps), json!(FOLDERS), json!(second), json!(second_hz.clamp(0, 500))])?);
     let field = |k: &str| raw.get(k).cloned().unwrap_or(Value::Null);
     let changed = field("changed");
     Ok(Resolution {
@@ -233,6 +236,8 @@ pub fn display_resolution(name: &str, resolution: &str, fps: i64, second: Option
         error: guest::text(&field("error"), 200),
         changed: !changed.is_boolean() || changed == json!(true),
         available: raw.get("available").map(|a| guest::text(a, 400)),
+        device: guest::text(&field("device"), 40),
+        second: guest::text(&field("second"), 40),
     })
 }
 

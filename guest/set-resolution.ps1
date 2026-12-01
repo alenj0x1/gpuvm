@@ -3,7 +3,8 @@
     [Parameter(Mandatory)][int]$Height,
     [int]$Refresh = 60,
     [string]$Out = 'C:\GpuVM\resolution.json',
-    [ValidateSet('', 'left', 'right')][string]$Second = ''
+    [ValidateSet('', 'left', 'right')][string]$Second = '',
+    [int]$SecondRefresh = 0
 )
 
 # All display logic lives in C#: modifying native structures from PowerShell is not reliable.
@@ -150,7 +151,7 @@ public static class GpuVMDisplay {
     }
 
     /// Two screens: the first at 0,0 (main), the second beside it on the side the PC's other monitor is, both the same mode.
-    public static string[] MakeTwoDisplays(string first, string second, bool left) {
+    public static string[] MakeTwoDisplays(string first, string second, bool left, int hz) {
         const uint UPDATEREGISTRY = 0x1, SET_PRIMARY = 0x10, NORESET = 0x10000000;
         const int POSITION = 0x20, WIDTH = 0x80000, HEIGHT = 0x100000, FREQUENCY = 0x400000;
         var off = new List<string>();
@@ -158,11 +159,22 @@ public static class GpuVMDisplay {
         one.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
         if (!EnumDisplaySettings(first, -1, ref one)) return null;
         int x = left ? -one.dmPelsWidth : one.dmPelsWidth;
+        int rate = one.dmDisplayFrequency;
+        if (hz > 0) {
+            for (int m = 0, best = int.MaxValue; m < 4096; m++) {
+                var mode = new DEVMODE();
+                mode.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+                if (!EnumDisplaySettings(second, m, ref mode)) break;
+                if (mode.dmPelsWidth != one.dmPelsWidth || mode.dmPelsHeight != one.dmPelsHeight) continue;
+                int d = Math.Abs(mode.dmDisplayFrequency - hz);
+                if (d < best) { best = d; rate = mode.dmDisplayFrequency; }
+            }
+        }
         var two = new DEVMODE();
         two.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
         bool twoOn = EnumDisplaySettings(second, -1, ref two) && two.dmPelsWidth > 0;
         bool placed = one.dmPositionX == 0 && one.dmPositionY == 0 && twoOn && two.dmPositionX == x && two.dmPositionY == 0 &&
-            two.dmPelsWidth == one.dmPelsWidth && two.dmPelsHeight == one.dmPelsHeight && two.dmDisplayFrequency == one.dmDisplayFrequency;
+            two.dmPelsWidth == one.dmPelsWidth && two.dmPelsHeight == one.dmPelsHeight && two.dmDisplayFrequency == rate;
         for (uint i = 0; placed && i < 32; i++) {
             var d = new DISPLAY_DEVICE();
             d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
@@ -178,7 +190,7 @@ public static class GpuVMDisplay {
         put.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
         put.dmDeviceName = second;
         put.dmPositionX = x; put.dmPositionY = 0;
-        put.dmPelsWidth = one.dmPelsWidth; put.dmPelsHeight = one.dmPelsHeight; put.dmDisplayFrequency = one.dmDisplayFrequency;
+        put.dmPelsWidth = one.dmPelsWidth; put.dmPelsHeight = one.dmPelsHeight; put.dmDisplayFrequency = rate;
         put.dmFields = POSITION | WIDTH | HEIGHT | FREQUENCY;
         if (ChangeDisplaySettingsEx(second, ref put, IntPtr.Zero, UPDATEREGISTRY | NORESET, IntPtr.Zero) != 0) return null;
         for (uint i = 0; i < 32; i++) {
@@ -219,7 +231,7 @@ try {
             Write-Result @{ ok = $false; error = 'the second virtual screen wasn''t found.'; devices = [GpuVMDisplay]::Devices() -join '; ' }
             return
         }
-        $off = [GpuVMDisplay]::MakeTwoDisplays($device, $secondDevice, $Second -eq 'left')
+        $off = [GpuVMDisplay]::MakeTwoDisplays($device, $secondDevice, $Second -eq 'left', $SecondRefresh)
     }
     else {
         $off = [GpuVMDisplay]::MakeOnlyDisplay($device)

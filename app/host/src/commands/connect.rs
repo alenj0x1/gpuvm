@@ -157,10 +157,30 @@ fn post_config(api: &Api, body: Map<String, Value>, guest: Option<&str>, ctx: &m
 
 // Set-SunshineVirtualDisplay: Sunshine pinned to the virtual display (EDID "MTT"), or it captures the Hyper-V one (black).
 pub fn set_virtual_display(api: &Api, only_display: bool, guest: Option<&str>, ctx: &mut Ctx) -> Result<(), String> {
+    set_virtual_display_on(api, only_display, guest, "", ctx)
+}
+
+fn virtual_screens(api: &Api) -> Result<Vec<Value>, String> {
     let log = api.get("/api/logs")?;
     let lines: Vec<&str> = log.split('\n').collect();
-    let list = sunshine::display_log(&lines);
-    let Some(vdd) = list.iter().find(|d| d["edid"].is_object() && d["edid"]["manufacturer_id"].as_str() == Some("MTT")) else {
+    Ok(sunshine::display_log(&lines).into_iter().filter(|d| d["edid"].is_object() && d["edid"]["manufacturer_id"].as_str() == Some("MTT")).collect())
+}
+
+// The virtual screen named `want` (\\.\DISPLAYn) when given, else Windows' main one, else the first.
+fn pick_screen<'a>(list: &'a [Value], want: &str, not: &str) -> Option<&'a Value> {
+    let name = |d: &Value| ps_string(&d["display_name"]);
+    let rest: Vec<&Value> = list.iter().filter(|d| not.is_empty() || !name(d).eq_ignore_ascii_case(not)).collect();
+    if !want.is_empty() {
+        if let Some(d) = rest.iter().find(|d| name(d).eq_ignore_ascii_case(want)) {
+            return Some(d);
+        }
+    }
+    rest.iter().find(|d| d["info"]["primary"] == true).or_else(|| rest.first()).copied()
+}
+
+fn set_virtual_display_on(api: &Api, only_display: bool, guest: Option<&str>, want: &str, ctx: &mut Ctx) -> Result<(), String> {
+    let list = virtual_screens(api)?;
+    let Some(vdd) = pick_screen(&list, want, "") else {
         ctx.warning("Sunshine doesn't see the virtual display; the picture may be black. Check C:\\GpuVM\\setup.log in the VM.");
         return Ok(());
     };
@@ -205,13 +225,11 @@ fn second_screen_settings(current: &Value, device: &str) -> Map<String, Value> {
     m
 }
 
-fn set_second_screen(api: &Api, name: &str, on: bool, ctx: &mut Ctx) -> Result<(), String> {
+fn set_second_screen(api: &Api, name: &str, on: bool, want: &str, main: &str, ctx: &mut Ctx) -> Result<(), String> {
     let settings = if on {
-        let log = api.get("/api/logs")?;
-        let lines: Vec<&str> = log.split('\n').collect();
-        let list = sunshine::display_log(&lines);
-        let vdds: Vec<&Value> = list.iter().filter(|d| d["edid"].is_object() && d["edid"]["manufacturer_id"].as_str() == Some("MTT")).collect();
-        let Some(device) = vdds.get(1).map(|d| ps_string(&d["device_id"])) else {
+        let list = virtual_screens(api)?;
+        let main_name = pick_screen(&list, main, "").map(|d| ps_string(&d["display_name"])).unwrap_or_default();
+        let Some(device) = pick_screen(&list, want, &main_name).map(|d| ps_string(&d["device_id"])) else {
             return Err("Sunshine doesn't see the second virtual screen".into());
         };
         Some(second_screen_settings(&api.get_json("/api/config")?, &device))
@@ -1003,6 +1021,9 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             }
         }
         let side = second.as_ref().zip(target.as_ref()).map(|(o, t)| if o["x"].as_i64() < t["x"].as_i64() { "left" } else { "right" });
+        // The second screen at its monitor's refresh rate: a 60 Hz monitor doesn't need the main one's 180 FPS.
+        let second_hz = second.as_ref().map(|o| guestops::stream_fps(0, o["hz"].as_f64().unwrap_or(60.0)));
+        let mut screen_names = (String::new(), String::new());
         if second.is_some() {
             client.insert("mouse".into(), json!("absolute"));
         }
@@ -1034,7 +1055,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         }
         if guest && js::truthy(&streaming_cfg["virtualDisplay"]) {
             let mode = format!("{resolution}@{}", guestops::stream_fps(fps, 0.0));
-            let laid = format!("{mode}{}", side.map(|s| format!(" {s}")).unwrap_or_default());
+            let laid = format!("{mode}{}", side.zip(second_hz).map(|(s, hz)| format!(" {s}@{hz}")).unwrap_or_default());
             if saved["use"].as_str() == Some("agent") {
                 let told = guestops::agent_display_mode(&root, name, &mode).and_then(|changed| match (changed, guestops::parse_mode(&mode)) {
                     (true, Some((w, h, hz))) => guestops::vdd_preferred_mode(name, w, h, hz).map(|_| ()),
@@ -1046,11 +1067,17 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             }
             if done.get("display").map(ps_string).as_deref() == Some(laid.as_str()) {
                 prepared.insert("display".into(), json!(laid));
+                if let Some(names) = done.get("screenNames") {
+                    screen_names = (ps_string(&names[0]), ps_string(&names[1]));
+                    prepared.insert("screenNames".into(), names.clone());
+                }
             } else {
-                match guestops::display_resolution(name, &resolution, fps, side, ctx) {
+                match guestops::display_resolution(name, &resolution, fps, side.zip(second_hz), ctx) {
                     Ok(res) if res.ok => {
                         ctx.progress(&format!("The VM's display set to {}", res.applied));
                         prepared.insert("display".into(), json!(laid));
+                        screen_names = (res.device.clone(), res.second.clone());
+                        prepared.insert("screenNames".into(), json!([res.device, res.second]));
                         restart_sunshine = res.changed;
                     }
                     Ok(res) => {
@@ -1133,10 +1160,10 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         set_encoder(&api, gpu_on.then(|| saved["gpu"]["name"].as_str().unwrap_or_default()), guest.then_some(name), ctx)?;
         if js::truthy(&streaming_cfg["virtualDisplay"]) {
             let only = js::truthy(&streaming_cfg["disableHyperVVideo"]) || saved["use"].as_str() == Some("agent") || side.is_some();
-            set_virtual_display(&api, only, guest.then_some(name), ctx)?;
+            set_virtual_display_on(&api, only, guest.then_some(name), &screen_names.0, ctx)?;
         }
         if can_two {
-            if let Err(e) = set_second_screen(&api, name, side.is_some(), ctx) {
+            if let Err(e) = set_second_screen(&api, name, side.is_some(), &screen_names.1, &screen_names.0, ctx) {
                 ctx.warning(&format!("Couldn't prepare the second screen: {e}"));
                 second = None;
             }
@@ -1262,6 +1289,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         both.extend([json!("--gpuvm-screens"), json!("2")]);
         launch["arguments"] = Value::Array(both);
         let mut side_client = client.clone();
+        side_client.insert("fps".into(), json!(guestops::stream_fps(0, other["hz"].as_f64().unwrap_or(60.0))));
         // Full screen over the desktop, like the main window: a monitor's exclusive mode may not match the stream.
         side_client.insert("displayMode".into(), json!("borderless"));
         let mut a = stream_arguments(&format!("{address}:{}", crate::hcs::wfp::SECOND_SCREEN_PORT), &host_id, &side_client)?;
