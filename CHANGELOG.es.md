@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## [Sin publicar]
+## [1.4.0] - 2026-12-01
 
 ### Añadido
 - **Dos pantallas.** La opción **Monitores** de una máquina marca los monitores donde muestra una pantalla, hasta dos, con el principal fijado con una estrella. Con dos, la máquina tiene una segunda pantalla al lado de la primera, acomodada como tus monitores, cada una a pantalla completa en su monitor y delante de las ventanas de ese monitor. El puntero pasa de una a otra y el clic que trae la otra al frente llega a la máquina. La segunda pantalla va a la frecuencia de su monitor y la principal conserva el sonido y los controles; **Ctrl+Alt+Shift+Q** en cualquiera cierra las dos. Un segundo Sunshine en la máquina transmite la segunda pantalla, en puertos 100 por encima de los principales y solo al alcance del visor de esa máquina en este PC. `Set-GpuVMStreamingClient -SecondMonitor` elige el monitor (`none` para una pantalla).
@@ -456,6 +456,7 @@ Primera versión.
 - Los instaladores de terceros están fijados por SHA-256 y se vuelven a verificar justo antes de copiarlos a la VM.
 - Las credenciales de streaming y del invitado se cifran con DPAPI.
 
+[1.4.0]: https://github.com/alenj0x1/gpuvm/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/alenj0x1/gpuvm/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/alenj0x1/gpuvm/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/alenj0x1/gpuvm/compare/v1.1.0...v1.2.0
