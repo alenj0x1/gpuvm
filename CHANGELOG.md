@@ -6,6 +6,19 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Added
+- **Two screens.** A machine's **Monitors** option checks the monitors it shows a screen on, up to two, with the main one starred. With two, the machine gets a second screen beside the first, laid out like your monitors, each one full screen on its own monitor and in front of that monitor's windows. The pointer moves between them and the click that brings the other one to the front reaches the machine. The second screen runs at its monitor's refresh rate and the main one keeps the sound and the gamepads; **Ctrl+Alt+Shift+Q** in either one closes both. A second Sunshine in the machine streams the second screen, on ports 100 above the main ones and reachable only from this PC's viewer of that machine. `Set-GpuVMStreamingClient -SecondMonitor` picks the monitor (`none` for one screen).
+
+### Changed
+- **Monitors** replaces **Open on**: one picker for the monitors and the main one.
+- In light mode the chosen option of a selector is a white pill on a soft track, in the app and on the website.
+
+### Fixed
+- In full screen with more than one monitor, the PC's pointer could leave the picture for the other monitor while the machine's pointer stayed at the edge, and a click there went to the other monitor. The pointer now stays on the picture while the viewer is in front, also with **For games**; **Ctrl+Alt+Shift+Z** or switching windows frees it.
+- When Windows stopped the machine's virtual display (code 43, sometimes after the display restarts for a new screen count or refresh rate), the machine opened on another display or with a black picture. Opening it now starts the virtual display again.
+
 ## [1.3.1] - 2026-11-30
 
 ### Fixed

@@ -26,9 +26,11 @@
   --btn-bg-hover: #38383e;
   --btn-bg-press: #25252a;
   --btn-fg: #ffffff;
-  --seg-pill: #34343a;
-  --seg-on-fg: #ffffff;
-  --seg-pill-line: transparent;
+  --seg-pill: #ffffff;
+  --seg-on-fg: var(--text);
+  --seg-pill-line: #dedbd3;
+  --seg-track: #efede8;
+  --seg-track-line: transparent;
   --control-line: var(--line);
   --control-bg: transparent;
   --control-bg-hover: #f3f3f1;
@@ -73,6 +75,8 @@
   --btn-fg: #ebe8e1;
   --seg-pill: #262626;
   --seg-pill-line: #2f2f2f;
+  --seg-track: transparent;
+  --seg-track-line: var(--control-line);
   --control-line: #252525;
   --control-bg: transparent;
   --control-bg-hover: #202020;
@@ -220,7 +224,7 @@ html:not(.maximized) body::after { content: ""; position: fixed; inset: 0; box-s
 .slider .scale span.last { transform: translateX(-100%); }
 .slider:hover i.on, .slider.dragging i.on { opacity: 0.88; }
 .slider:focus-visible { outline: none; }
-.segmented { position: relative; display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 3px; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--control-line); }
+.segmented { position: relative; display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 3px; border-radius: var(--r); background: var(--seg-track); box-shadow: inset 0 0 0 1px var(--seg-track-line); }
 .segmented button { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: var(--r-sm); color: var(--muted); font-size: 13px; white-space: nowrap; }
 .segmented button:hover:not(.on) { color: var(--text); }
 .segmented button.on { color: var(--seg-on-fg); font-weight: 500; }
@@ -575,6 +579,16 @@ html.prompt-window, html.prompt-window body, html.prompt-window #root { backgrou
 .dropdown-list button.active { background: var(--control-bg-hover); }
 .dropdown-list button.on { background: var(--sel); }
 .dropdown-check { color: var(--accent); flex: none; }
+.screens-row { display: flex; align-items: center; gap: 6px; border-radius: var(--r-sm); }
+.screens-row:hover { background: var(--control-bg-hover); }
+.dropdown-list .screens-pick { flex: 1; min-width: 0; }
+.dropdown-list .screens-pick:disabled { cursor: default; }
+.screens-row:not(.on) .screens-pick:disabled { opacity: 0.4; }
+.screens-row.on .check { box-shadow: none; background: var(--accent); color: #fff; }
+.dropdown-list .screens-main { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; margin-right: 4px;
+  border-radius: var(--r-sm); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.dropdown-list .screens-main:not(:disabled):hover { background: var(--control-bg); color: var(--text); }
+.dropdown-list .screens-main.is { color: var(--accent); cursor: default; }
 .opt-ctl > .dropdown { max-width: 360px; }
 .fps-picker { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 360px; }
 .fps-custom { display: flex; flex-direction: column; gap: 6px; }

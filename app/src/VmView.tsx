@@ -5,7 +5,7 @@ import {
 } from "@tabler/icons-react";
 import type { AppInfo, CleanupLevelId, DiskBudget, SharedDiskInfo, DisplayMode, HostInfo, MouseMode, Sample, StreamSettings, VmOverview } from "./types";
 import { usePrefs } from "./prefs";
-import { AGENT_USE, AppLogo, gpuBlockedText, FpsPicker, MonitorPicker, resolveMonitor, useMonitors, CODECS, RESOLUTIONS, USES, streamUseOf, useCleanupLevels, profileLabel } from "./pickers";
+import { AGENT_USE, AppLogo, gpuBlockedText, FpsPicker, ScreensPicker, resolveMonitor, useMonitors, CODECS, RESOLUTIONS, USES, streamUseOf, useCleanupLevels, profileLabel } from "./pickers";
 import { MachineIcon, patternClick, patternVariant, setPatternVariant } from "./machineIcon";
 import { CLEANUP_REMOVED, MachineCube, cubeOf, type CubeView } from "./MachineCube";
 import { Customize, useDecorEdit } from "./Customize";
@@ -1037,6 +1037,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     networkIsolation: vm.options!.networkIsolation ?? true,
     gpuShared: vm.options!.gpuShared ?? true,
     monitor: vm.client?.monitor ?? "default",
+    secondMonitor: (vm.client?.secondMonitor ?? null) as string | null,
     forAgents: vm.use === "agent" || (vm.forAgents ?? false),
     agentUser: (vm.agentUser ?? vm.agent?.user ?? "agent") as "agent" | "own",
   };
@@ -1071,6 +1072,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const gpuBlockedKind = vm.options!.gpuBlockedKind ?? null;
   const gpuDirty = draft.gpuShared !== initial.gpuShared;
   const monitorDirty = draft.monitor !== initial.monitor;
+  const screensDirty = draft.secondMonitor !== initial.secondMonitor;
   const agentDirty = draft.forAgents !== initial.forAgents || draft.agentUser !== initial.agentUser;
   const monitors = useMonitors();
   const prefs = usePrefs();
@@ -1086,6 +1088,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     }
     if (gpuDirty && !(await run(vm.name, t("Applying"), () => api.setGpu(vm.name, draft.gpuShared)))) return;
     if (monitorDirty && !(await run(vm.name, t("Saving"), () => api.setMonitor(vm.name, draft.monitor)))) return;
+    if (screensDirty && !(await run(vm.name, t("Saving"), () => api.setSecondMonitor(vm.name, draft.secondMonitor)))) return;
     if (draft.forAgents !== initial.forAgents) {
       const user = draft.agentUser;
       startJob(vm.name, "Set-GpuVMUse", { Name: vm.name, Use: draft.forAgents ? "agent" : "none" },
@@ -1219,8 +1222,11 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
           </OptionRow>
         )}
         {vm.streaming && monitors.length > 1 && (
-          <OptionRow icon={<IconScreenShare size={17} />} title={t("Open on")} desc={t("Monitor the machine opens on")}>
-            <MonitorPicker monitors={monitors} value={draft.monitor} inherited={prefs.monitor} onChange={(monitor) => setDraft({ ...draft, monitor })} />
+          <OptionRow icon={<IconScreenShare size={17} />} title={t("Monitors")} desc={draft.secondMonitor && !draft.forAgents
+            ? t("A screen of the machine on each monitor; the pointer moves between them")
+            : t("Monitor the machine opens on")}>
+            <ScreensPicker monitors={monitors} main={draft.monitor} second={draft.forAgents ? null : draft.secondMonitor} inherited={prefs.monitor}
+              max={draft.forAgents ? 1 : 2} onChange={({ main, second }) => setDraft({ ...draft, monitor: main, secondMonitor: second })} />
           </OptionRow>
         )}
         {vm.streaming && (
@@ -1244,9 +1250,9 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
           </>
         )}
       </div>
-      {(vmDirty || clientDirty || networkDirty || gpuDirty || monitorDirty || agentDirty || saved) && (
+      {(vmDirty || clientDirty || networkDirty || gpuDirty || monitorDirty || screensDirty || agentDirty || saved) && (
         <div className="options-foot">
-          {saved && !vmDirty && !clientDirty && !networkDirty && !gpuDirty && !monitorDirty && !agentDirty ? (
+          {saved && !vmDirty && !clientDirty && !networkDirty && !gpuDirty && !monitorDirty && !screensDirty && !agentDirty ? (
             <span className="saved"><IconCheck size={16} />{t("Saved|settings")}</span>
           ) : (
             <>

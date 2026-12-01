@@ -12,6 +12,8 @@ export interface ClientSettings {
   framePacing?: boolean;
   mouse?: MouseMode;
   monitor?: string;
+  /** The PC monitor of the machine's second screen; none, one screen. */
+  secondMonitor?: string;
 }
 
 export interface HostMonitor {

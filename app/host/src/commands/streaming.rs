@@ -37,7 +37,7 @@ fn resolution_ok(r: &str) -> bool {
 }
 
 pub fn set_client(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "Resolution", "Fps", "BitrateKbps", "Codec", "DisplayMode", "VSync", "FramePacing", "Mouse", "Monitor"])?;
+    only(args, &["Name", "Resolution", "Fps", "BitrateKbps", "Codec", "DisplayMode", "VSync", "FramePacing", "Mouse", "Monitor", "SecondMonitor"])?;
     let name = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or("Cannot bind argument to parameter 'Name' because it is an empty string.")?;
     let resolution = args.get("Resolution").and_then(Value::as_str).filter(|s| !s.is_empty());
     if let Some(r) = resolution {
@@ -62,6 +62,13 @@ pub fn set_client(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     let codec = pick(args, "Codec", &["auto", "H.264", "HEVC", "AV1"])?;
     let display = pick(args, "DisplayMode", &["fullscreen", "windowed", "borderless"])?;
     let mouse = pick(args, "Mouse", &["capture", "absolute"])?;
+    // The PC monitor of the machine's second screen, or "none" for one screen.
+    let second = args.get("SecondMonitor").and_then(Value::as_str);
+    if let Some(m) = second {
+        if m.is_empty() || m.chars().count() > 300 {
+            return Err("Cannot validate argument on parameter 'SecondMonitor'. Give a monitor's id or none.".into());
+        }
+    }
     let monitor = args.get("Monitor").and_then(Value::as_str);
     if let Some(m) = monitor {
         let n = m.chars().count();
@@ -102,6 +109,15 @@ pub fn set_client(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     if let Some(m) = mouse {
         client.insert("mouse".into(), json!(m));
+    }
+    match second {
+        Some(m) if m.eq_ignore_ascii_case("none") => {
+            client.shift_remove("secondMonitor");
+        }
+        Some(m) => {
+            client.insert("secondMonitor".into(), json!(m));
+        }
+        None => {}
     }
     match monitor {
         Some(m) if m.eq_ignore_ascii_case("default") => {

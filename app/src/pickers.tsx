@@ -1,11 +1,11 @@
 import {
-  IconAdjustments, IconAlertTriangle, IconApps, IconDeviceDesktop, IconDeviceDesktopOff, IconDeviceDesktopStar, IconBriefcase, IconCheck, IconDeviceGamepad2, IconDisc, IconDots, IconFolderOpen, IconMovie, IconWaveSawTool, IconWaveSine, IconRefresh, IconRobot, IconSearch, IconTrash, IconX,
+  IconAdjustments, IconAlertTriangle, IconApps, IconDeviceDesktop, IconDeviceDesktopOff, IconDeviceDesktopStar, IconBriefcase, IconCheck, IconDeviceGamepad2, IconDisc, IconDots, IconFolderOpen, IconMovie, IconWaveSawTool, IconWaveSine, IconRefresh, IconRobot, IconSearch, IconStar, IconStarFilled, IconTrash, IconX, IconChevronDown, IconColumns2,
 } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api";
 import type { AppInfo, CleanupLevel, CleanupLevelId, HostMonitor, IsoFile, MouseMode, ProfileSettings } from "./types";
-import { CheckMark, Dropdown, Segmented, useScrollFade, type DropdownOption } from "./ui";
+import { CheckMark, Dropdown, Segmented, portalRoot, useScrollFade, type DropdownOption } from "./ui";
 import { getLang, t, tn, translateModule } from "./i18n";
 
 export const RESOLUTIONS = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
@@ -276,6 +276,106 @@ export function MonitorPicker({ monitors, value, onChange, inherited }: {
     ...(known ? [] : [{ value, label: t("Disconnected"), detail: t("Opens on the main one"), icon: <IconDeviceDesktopOff size={17} /> }]),
   ];
   return <Dropdown label={t("Monitor")} value={value} options={options} onChange={onChange} />;
+}
+
+/** The monitors a machine opens on: each one checked is a screen of the machine, and the starred one is the main
+ * screen (its picture, panel and sound). Up to `max` screens. */
+export function ScreensPicker({ monitors, main, second, inherited, max, onChange }: {
+  monitors: HostMonitor[]; main: string; second: string | null; inherited: string; max: 1 | 2;
+  onChange: (v: { main: string; second: string | null }) => void;
+}) {
+  const [open, setOpen] = useState<{ x: number; y: number; width: number } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const mainId = resolveMonitor(monitors, main, inherited)?.id ?? "";
+  const secondId = max > 1 && second && second !== mainId && monitors.some((m) => m.id === second) ? second : null;
+  const name = (id: string | null) => monitors.find((m) => m.id === id)?.name ?? "";
+  const detail = (m: HostMonitor) => `${m.width}×${m.height} · ${m.hz} Hz`;
+  const mainMonitor = monitors.find((m) => m.id === mainId);
+  const show = () => {
+    const r = button.current!.getBoundingClientRect();
+    const width = Math.max(r.width, 340);
+    const x = r.left + width > window.innerWidth - 8 ? Math.max(8, r.right - width) : r.left;
+    const need = monitors.length * 48 + 12;
+    const below = window.innerHeight - r.bottom - 18 >= need || window.innerHeight - r.bottom >= r.top;
+    setOpen({ x, y: below ? r.bottom + 6 : -(window.innerHeight - r.top + 6), width });
+  };
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: Event) => {
+      const n = e.target as Node;
+      if (!list.current?.contains(n) && !button.current?.contains(n)) setOpen(null);
+    };
+    const close = () => setOpen(null);
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [open]);
+  // A click on a monitor turns its screen on or off; the main screen goes off only when another takes its place.
+  const toggle = (id: string) => {
+    if (id === mainId) {
+      if (secondId) onChange({ main: secondId, second: null });
+    } else if (id === secondId) {
+      onChange({ main, second: null });
+    } else if (max === 1) {
+      onChange({ main: id, second: null });
+    } else if (!secondId) {
+      onChange({ main, second: id });
+    }
+  };
+  const makeMain = (id: string) => {
+    if (id === mainId) return;
+    onChange({ main: id, second: mainId });
+  };
+  const two = !!secondId;
+  return (
+    <>
+      <button ref={button} type="button" className={`dropdown${open ? " open" : ""}`} aria-haspopup="listbox" aria-expanded={!!open}
+        aria-label={t("Monitors")} onClick={() => (open ? setOpen(null) : show())}
+        onKeyDown={(e) => { if (e.key === "Escape") setOpen(null); }}>
+        <span className="dropdown-icon">{two ? <IconColumns2 size={17} /> : <IconDeviceDesktop size={17} />}</span>
+        <span className="dropdown-text">
+          <span className="dropdown-label">{two ? t("{a} and {b}", { a: name(mainId), b: name(secondId) }) : name(mainId)}</span>
+          <span className="dropdown-detail">{two ? t("Main screen on {name}", { name: name(mainId) }) : mainMonitor ? detail(mainMonitor) : ""}</span>
+        </span>
+        <IconChevronDown size={16} className="dropdown-chevron" />
+      </button>
+      {open && createPortal(
+        <div ref={list} className="dropdown-list screens-list" role="listbox" aria-multiselectable="true" aria-label={t("Monitors")}
+          style={{ left: open.x, width: open.width, ...(open.y >= 0 ? { top: open.y } : { bottom: -open.y }) }}>
+          {monitors.map((m) => {
+            const on = m.id === mainId || m.id === secondId;
+            const isMain = m.id === mainId;
+            const full = !on && max > 1 && !!secondId;
+            return (
+              <div key={m.id} className={`screens-row${on ? " on" : ""}`}>
+                <button type="button" role="option" aria-selected={on} disabled={full || (isMain && !secondId)} className="screens-pick" onClick={() => toggle(m.id)}>
+                  <span className="check box">{on && <CheckMark />}</span>
+                  <span className="dropdown-text">
+                    <span className="dropdown-label">{m.name}</span>
+                    <span className="dropdown-detail">{detail(m)}</span>
+                  </span>
+                </button>
+                {on && max > 1 && (
+                  <button type="button" className={`screens-main${isMain ? " is" : ""}`} aria-pressed={isMain} disabled={isMain}
+                    title={isMain ? t("Main screen") : t("Make main")} onClick={() => makeMain(m.id)}>
+                    {isMain ? <IconStarFilled size={14} /> : <IconStar size={14} />}
+                    <span>{isMain ? t("Main") : t("Make main")}</span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>,
+        portalRoot(button.current),
+      )}
+    </>
+  );
 }
 
 export function resolveMonitor(monitors: HostMonitor[], value: string, inherited: string): HostMonitor | undefined {

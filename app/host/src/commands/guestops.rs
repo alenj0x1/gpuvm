@@ -18,6 +18,9 @@ const CONSOLE_SESSION: &str = include_str!("../../../../guest/run/console-sessio
 const DISPLAY_RESOLUTION: &str = include_str!("../../../../guest/run/display-resolution.ps1");
 const SET_RESOLUTION: &str = include_str!("../../../../guest/set-resolution.ps1");
 const REFRESH_RATE: &str = include_str!("../../../../guest/run/refresh-rate.ps1");
+const SCREENS: &str = include_str!("../../../../guest/run/screens.ps1");
+const VDD_REPAIR: &str = include_str!("../../../../guest/run/vdd-repair.ps1");
+const SECOND_SUNSHINE: &str = include_str!("../../../../guest/run/second-sunshine.ps1");
 const VDD_MODE: &str = include_str!("../../../../guest/run/vdd-mode.ps1");
 const AGENT_DISPLAY_MODE: &str = include_str!("../../../../guest/run/agent-display-mode.ps1");
 const HYPERV_VIDEO: &str = include_str!("../../../../guest/run/hyperv-video.ps1");
@@ -163,6 +166,9 @@ pub struct Resolution {
     pub error: String,
     pub changed: bool,
     pub available: Option<String>,
+    // The virtual screens as Windows names them (\\.\DISPLAYn): the main one, and the second one when there are two.
+    pub device: String,
+    pub second: String,
 }
 
 fn range_error(param: &str, value: i64, min: i64, max: i64) -> String {
@@ -191,8 +197,32 @@ pub fn vdd_preferred_mode(name: &str, w: i64, h: i64, hz: i64) -> Result<bool, S
     Ok(last(&run(name, VDD_MODE, &[json!(w), json!(h), json!(hz)])?) == json!(true))
 }
 
-// Set-GuestDisplayResolution: the answer rebuilt from short checked strings (it comes from the guest).
-pub fn display_resolution(name: &str, resolution: &str, fps: i64, ctx: &mut Ctx) -> Result<Resolution, String> {
+// The virtual display driver's screen count (1 or 2); true when it changed and the driver restarted.
+pub fn screens(name: &str, count: u8) -> Result<bool, String> {
+    if !(1..=2).contains(&count) {
+        return Err(format!("A machine has 1 or 2 screens, not {count}."));
+    }
+    Ok(last(&run(name, SCREENS, &[json!(count)])?) == json!(true))
+}
+
+// The virtual display driver started again when Windows stopped it (code 43): "ok", "repaired", or the problem left.
+pub fn vdd_repair(name: &str) -> Result<String, String> {
+    Ok(guest::text(&last(&run(name, VDD_REPAIR, &[])?), 60))
+}
+
+// The second screen's Sunshine settings (config\sunshine-2.conf), or none to stop it; true when they changed.
+pub fn second_sunshine(name: &str, settings: Option<&Map<String, Value>>) -> Result<bool, String> {
+    let arg = settings.map(|m| Value::Object(m.clone())).unwrap_or(Value::Null);
+    Ok(ps_string(&last(&run(name, SECOND_SUNSHINE, &[arg])?)) == "changed")
+}
+
+// Set-GuestDisplayResolution: the answer rebuilt from short checked strings (it comes from the guest). With a side,
+// the second virtual screen goes beside the first one.
+pub fn display_resolution(name: &str, resolution: &str, fps: i64, second: Option<(&str, i64)>, ctx: &mut Ctx) -> Result<Resolution, String> {
+    let (second, second_hz) = second.unwrap_or(("", 0));
+    if !["", "left", "right"].contains(&second) {
+        return Err(format!("Invalid side for the second screen: {second}"));
+    }
     let mut parts = resolution.split('x').map(|p| p.trim().parse::<i64>().unwrap_or(0));
     let (width, height) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
     let fps = stream_fps(fps, 0.0);
@@ -203,7 +233,7 @@ pub fn display_resolution(name: &str, resolution: &str, fps: i64, ctx: &mut Ctx)
             Err(e) => ctx.warning(&format!("Couldn't add {fps} Hz to the VM's display: {e}")),
         }
     }
-    let raw = first(&run(name, DISPLAY_RESOLUTION, &[json!(SET_RESOLUTION), json!(width), json!(height), json!(fps), json!(FOLDERS)])?);
+    let raw = first(&run(name, DISPLAY_RESOLUTION, &[json!(SET_RESOLUTION), json!(width), json!(height), json!(fps), json!(FOLDERS), json!(second), json!(second_hz.clamp(0, 500))])?);
     let field = |k: &str| raw.get(k).cloned().unwrap_or(Value::Null);
     let changed = field("changed");
     Ok(Resolution {
@@ -212,6 +242,8 @@ pub fn display_resolution(name: &str, resolution: &str, fps: i64, ctx: &mut Ctx)
         error: guest::text(&field("error"), 200),
         changed: !changed.is_boolean() || changed == json!(true),
         available: raw.get("available").map(|a| guest::text(a, 400)),
+        device: guest::text(&field("device"), 40),
+        second: guest::text(&field("second"), 40),
     })
 }
 
@@ -598,7 +630,7 @@ mod tests {
 
     #[test]
     fn guest_scripts_are_embedded_whole() {
-        for s in [SIGN_IN, CONSOLE_SESSION, DISPLAY_RESOLUTION, REFRESH_RATE, VDD_MODE, AGENT_DISPLAY_MODE, HYPERV_VIDEO, CAPTURE, ADMIN_PROMPT_INSTALL, SUNSHINE_FORK, GAMEPAD, AUDIO, ADMIN_FOLDER, PENDING, IDENTITY_RESET] {
+        for s in [SIGN_IN, CONSOLE_SESSION, DISPLAY_RESOLUTION, REFRESH_RATE, VDD_MODE, SCREENS, VDD_REPAIR, SECOND_SUNSHINE, AGENT_DISPLAY_MODE, HYPERV_VIDEO, CAPTURE, ADMIN_PROMPT_INSTALL, SUNSHINE_FORK, GAMEPAD, AUDIO, ADMIN_FOLDER, PENDING, IDENTITY_RESET] {
             assert!(s.starts_with('#') && s.len() > 100, "{}", &s[..40.min(s.len())]);
         }
         assert!(SET_RESOLUTION.contains("param(") && CAPTURE_MODE.contains("param([switch]$Restart)"));

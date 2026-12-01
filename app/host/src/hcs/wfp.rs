@@ -131,9 +131,12 @@ pub fn interface_of(host_ip: &str) -> Result<(u64, u32), String> {
 }
 
 
-/// Sunshine's ports in the guest (its defaults: GpuVM doesn't change them), the only ones the host may open there.
-pub const SUNSHINE_TCP: [u16; 4] = [47984, 47989, 47990, 48010];
-pub const SUNSHINE_UDP: [u16; 5] = [47998, 47999, 48000, 48002, 48010];
+/// Sunshine's ports in the guest (its defaults), the only ones the host may open there; then the second screen's
+/// Sunshine, 100 above (`SECOND_SCREEN_PORT`), without its web page.
+pub const SUNSHINE_TCP: [u16; 7] = [47984, 47989, 47990, 48010, 48084, 48089, 48110];
+pub const SUNSHINE_UDP: [u16; 10] = [47998, 47999, 48000, 48002, 48010, 48098, 48099, 48100, 48102, 48110];
+/// The second screen's Sunshine base port (its `port` setting).
+pub const SECOND_SCREEN_PORT: u16 = 48089;
 const TCP: u8 = 6;
 const UDP: u8 = 17;
 const DHCP_SERVER: u16 = 67;
@@ -824,7 +827,7 @@ mod tests {
             for p in [445, 139, 80, 443, 5985, 5986, 3389, 135] {
                 assert!(!allows(kind, Layer::ConnectV4, TCP, 50000, p), "{kind:?} tcp {p}");
             }
-            for p in [5355, 5353, 137, 138, 47989, 47984] {
+            for p in [5355, 5353, 137, 138, 47989, 47984, 48090] {
                 assert!(!allows(kind, Layer::ConnectV4, UDP, 50000, p), "{kind:?} udp {p}");
             }
             assert!(!allows(kind, Layer::ConnectV4, 1, 0, 0), "ICMP");

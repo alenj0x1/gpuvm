@@ -58,6 +58,7 @@ export const api = {
   monitors: () => ps<HostMonitor>("Get-GpuVMMonitor"),
   explorerSelection: (name: string) => ps<{ name: string; paths: string[]; names: string[] }>("Get-GpuVMExplorerSelection", { Name: name }).then((r) => r[0]),
   setMonitor: (name: string, monitor: string) => ps("Set-GpuVMStreamingClient", { Name: name, Monitor: monitor }),
+  setSecondMonitor: (name: string, monitor: string | null) => ps("Set-GpuVMStreamingClient", { Name: name, SecondMonitor: monitor ?? "none" }),
   rename: (name: string, newName: string) => ps("Rename-GpuVM", { Name: name, NewName: newName, Confirm: false }),
   remove: (name: string, deleteDisk: boolean) => ps("Remove-GpuVM", { Name: name, DeleteDisk: deleteDisk, Confirm: false }),
   apps: () => ps<AppInfo>("Get-GpuVMApp"),
