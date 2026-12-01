@@ -174,6 +174,59 @@ pub fn set_virtual_display(api: &Api, only_display: bool, guest: Option<&str>, c
     Ok(())
 }
 
+// The PC monitor chosen for the second screen, when it is connected and isn't the main screen's.
+fn second_monitor(target: &Value, id: &str) -> Option<Value> {
+    guestops::host_monitors().into_iter()
+        .find(|m| m["id"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(id)) && m["id"] != target["id"])
+}
+
+// The second screen's Sunshine: the second virtual screen, 100 ports above the main one, no sound (the main one
+// plays it), and the main one's GPU and encoder.
+fn second_screen_settings(current: &Value, device: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    for key in ["adapter_name", "encoder", "nvenc_twopass"] {
+        if let Some(v) = current.get(key).map(ps_string).filter(|v| !v.is_empty()) {
+            m.insert(key.into(), json!(v));
+        }
+    }
+    let port = crate::hcs::wfp::SECOND_SCREEN_PORT.to_string();
+    for (k, v) in [
+        ("port", port.as_str()),
+        ("output_name", device),
+        ("capture", "wgc"),
+        ("dd_configuration_option", "disabled"),
+        ("stream_audio", "disabled"),
+        ("system_tray", "disabled"),
+        ("origin_web_ui_allowed", "pc"),
+        ("log_path", r"C:\Program Files\Sunshine\config\sunshine-2.log"),
+    ] {
+        m.insert(k.into(), json!(v));
+    }
+    m
+}
+
+fn set_second_screen(api: &Api, name: &str, on: bool, ctx: &mut Ctx) -> Result<(), String> {
+    let settings = if on {
+        let log = api.get("/api/logs")?;
+        let lines: Vec<&str> = log.split('\n').collect();
+        let list = sunshine::display_log(&lines);
+        let vdds: Vec<&Value> = list.iter().filter(|d| d["edid"].is_object() && d["edid"]["manufacturer_id"].as_str() == Some("MTT")).collect();
+        let Some(device) = vdds.get(1).map(|d| ps_string(&d["device_id"])) else {
+            return Err("Sunshine doesn't see the second virtual screen".into());
+        };
+        Some(second_screen_settings(&api.get_json("/api/config")?, &device))
+    } else {
+        None
+    };
+    if guestops::second_sunshine(name, settings.as_ref())? {
+        ctx.progress(if on { "Sunshine starts the second screen's stream" } else { "Sunshine stops the second screen's stream" });
+        guestops::capture_mode(name, true, ctx)?;
+        std::thread::sleep(Duration::from_secs(5));
+        wait_sunshine(api, 120, "Sunshine is restarting with the second screen", None, ctx)?;
+    }
+    Ok(())
+}
+
 // Set-SunshineAudioSink: Sunshine captures the sound from GpuVM's speaker in the machine.
 fn set_audio_sink(name: &str, api: &Api, ctx: &mut Ctx) -> Result<(), String> {
     let sink = guestops::audio_sink(name)?;
@@ -897,6 +950,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let mut prepared = Map::new();
     let mut client = Map::new();
     let mut target: Option<Value> = None;
+    let mut second: Option<Value> = None;
     let mut address = String::new();
     let mut host_id = String::new();
     let streaming_cfg = saved["config"]["streaming"].clone();
@@ -939,6 +993,37 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         let fps = int(&client["fps"]);
         let resolution = client.get("resolution").map(ps_string).unwrap_or_default();
         let mut restart_sunshine = false;
+        // Two screens: the second goes on the PC's other monitor, on its side, and both windows let the pointer cross.
+        let wanted = client.get("secondMonitor").map(ps_string).filter(|m| !m.is_empty());
+        let can_two = guest && js::truthy(&streaming_cfg["virtualDisplay"]) && saved["use"].as_str() != Some("agent");
+        if let (Some(id), true) = (&wanted, can_two) {
+            second = target.as_ref().and_then(|t| second_monitor(t, id));
+            if second.is_none() {
+                ctx.warning("The second screen's monitor isn't connected: opening with one screen");
+            }
+        }
+        let side = second.as_ref().zip(target.as_ref()).map(|(o, t)| if o["x"].as_i64() < t["x"].as_i64() { "left" } else { "right" });
+        if second.is_some() {
+            client.insert("mouse".into(), json!("absolute"));
+        }
+        if can_two {
+            let count: i64 = if side.is_some() { 2 } else { 1 };
+            if done.get("screens").and_then(Value::as_i64) == Some(count) {
+                prepared.insert("screens".into(), json!(count));
+            } else {
+                match guestops::screens(name, count as u8) {
+                    Ok(changed) => {
+                        if changed {
+                            ctx.progress(if count == 2 { "The machine has two screens now" } else { "The machine has one screen again" });
+                            restart_sunshine = true;
+                            done.shift_remove("display");
+                        }
+                        prepared.insert("screens".into(), json!(count));
+                    }
+                    Err(e) => ctx.warning(&format!("Couldn't set the machine's screens: {e}")),
+                }
+            }
+        }
         if guest {
             // The display is set in the user's session, so it has to be on the screen Sunshine captures first.
             match guestops::repair_console_session(name) {
@@ -949,6 +1034,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         }
         if guest && js::truthy(&streaming_cfg["virtualDisplay"]) {
             let mode = format!("{resolution}@{}", guestops::stream_fps(fps, 0.0));
+            let laid = format!("{mode}{}", side.map(|s| format!(" {s}")).unwrap_or_default());
             if saved["use"].as_str() == Some("agent") {
                 let told = guestops::agent_display_mode(&root, name, &mode).and_then(|changed| match (changed, guestops::parse_mode(&mode)) {
                     (true, Some((w, h, hz))) => guestops::vdd_preferred_mode(name, w, h, hz).map(|_| ()),
@@ -958,13 +1044,13 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                     ctx.warning(&format!("Couldn't tell the agent the viewer's display mode: {e}"));
                 }
             }
-            if done.get("display").map(ps_string).as_deref() == Some(mode.as_str()) {
-                prepared.insert("display".into(), json!(mode));
+            if done.get("display").map(ps_string).as_deref() == Some(laid.as_str()) {
+                prepared.insert("display".into(), json!(laid));
             } else {
-                match guestops::display_resolution(name, &resolution, fps, ctx) {
+                match guestops::display_resolution(name, &resolution, fps, side, ctx) {
                     Ok(res) if res.ok => {
                         ctx.progress(&format!("The VM's display set to {}", res.applied));
-                        prepared.insert("display".into(), json!(mode));
+                        prepared.insert("display".into(), json!(laid));
                         restart_sunshine = res.changed;
                     }
                     Ok(res) => {
@@ -1046,8 +1132,14 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         let gpu_on = load_vm(&root, name)?.gpu.as_deref() != Some(crate::hcs::cli::NO_GPU) && crate::core::gpu_share::host_block().is_none();
         set_encoder(&api, gpu_on.then(|| saved["gpu"]["name"].as_str().unwrap_or_default()), guest.then_some(name), ctx)?;
         if js::truthy(&streaming_cfg["virtualDisplay"]) {
-            let only = js::truthy(&streaming_cfg["disableHyperVVideo"]) || saved["use"].as_str() == Some("agent");
+            let only = js::truthy(&streaming_cfg["disableHyperVVideo"]) || saved["use"].as_str() == Some("agent") || side.is_some();
             set_virtual_display(&api, only, guest.then_some(name), ctx)?;
+        }
+        if can_two {
+            if let Err(e) = set_second_screen(&api, name, side.is_some(), ctx) {
+                ctx.warning(&format!("Couldn't prepare the second screen: {e}"));
+                second = None;
+            }
         }
 
         host_id = machine_host_id(&address)?;
@@ -1107,6 +1199,12 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                 }
             })?;
         }
+        // The second screen's Sunshine reads the paired viewers when it starts.
+        if paired_now && second.is_some() {
+            guestops::capture_mode(name, true, ctx)?;
+            std::thread::sleep(Duration::from_secs(5));
+            wait_sunshine(&api, 120, "Sunshine is restarting for the second screen", None, ctx)?;
+        }
         for id in old_clients {
             if let Err(e) = api.post("/api/clients/unpair", &json!({ "uuid": id })) {
                 ctx.warning(&format!("Couldn't remove an earlier pairing of the viewer from Sunshine: {e}"));
@@ -1158,7 +1256,19 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         ctx.warning("The VM's audio will be ready in a few seconds or the next time you open it.");
     }
     ctx.progress("Connecting the picture");
-    Ok(vec![json!({ "viewerLaunch": { "arguments": stream_arguments(&address, &host_id, &client)?, "monitor": target } })])
+    let mut launch = json!({ "arguments": stream_arguments(&address, &host_id, &client)?, "monitor": target });
+    if let Some(other) = second {
+        let mut both = launch["arguments"].as_array().cloned().unwrap_or_default();
+        both.extend([json!("--gpuvm-screens"), json!("2")]);
+        launch["arguments"] = Value::Array(both);
+        let mut side_client = client.clone();
+        // Full screen over the desktop, like the main window: a monitor's exclusive mode may not match the stream.
+        side_client.insert("displayMode".into(), json!("borderless"));
+        let mut a = stream_arguments(&format!("{address}:{}", crate::hcs::wfp::SECOND_SCREEN_PORT), &host_id, &side_client)?;
+        a.extend(["--gpuvm-screens".into(), "2".into(), "--gpuvm-second-screen".into()]);
+        launch["second"] = json!({ "arguments": a, "monitor": other });
+    }
+    Ok(vec![json!({ "viewerLaunch": launch })])
 }
 
 // Restart-VM -Wait -For Heartbeat: the agent answers again.

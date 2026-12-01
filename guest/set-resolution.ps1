@@ -2,7 +2,8 @@
     [Parameter(Mandatory)][int]$Width,
     [Parameter(Mandatory)][int]$Height,
     [int]$Refresh = 60,
-    [string]$Out = 'C:\GpuVM\resolution.json'
+    [string]$Out = 'C:\GpuVM\resolution.json',
+    [ValidateSet('', 'left', 'right')][string]$Second = ''
 )
 
 # All display logic lives in C#: modifying native structures from PowerShell is not reliable.
@@ -52,6 +53,17 @@ public static class GpuVMDisplay {
             if (Regex.IsMatch(d.DeviceString ?? "", pattern, RegexOptions.IgnoreCase)) return d.DeviceName;
         }
         return null;
+    }
+
+    public static string[] FindDevices(string pattern) {
+        var list = new List<string>();
+        for (uint i = 0; i < 32; i++) {
+            var d = new DISPLAY_DEVICE();
+            d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+            if (!EnumDisplayDevices(null, i, ref d, 0)) break;
+            if (Regex.IsMatch(d.DeviceString ?? "", pattern, RegexOptions.IgnoreCase)) list.Add(d.DeviceName);
+        }
+        return list.ToArray();
     }
 
     public static string[] Devices() {
@@ -136,13 +148,60 @@ public static class GpuVMDisplay {
         }
         return ApplyDisplaySettings(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero) == 0 ? off.ToArray() : null;
     }
+
+    /// Two screens: the first at 0,0 (main), the second beside it on the side the PC's other monitor is, both the same mode.
+    public static string[] MakeTwoDisplays(string first, string second, bool left) {
+        const uint UPDATEREGISTRY = 0x1, SET_PRIMARY = 0x10, NORESET = 0x10000000;
+        const int POSITION = 0x20, WIDTH = 0x80000, HEIGHT = 0x100000, FREQUENCY = 0x400000;
+        var off = new List<string>();
+        var one = new DEVMODE();
+        one.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        if (!EnumDisplaySettings(first, -1, ref one)) return null;
+        int x = left ? -one.dmPelsWidth : one.dmPelsWidth;
+        var two = new DEVMODE();
+        two.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        bool twoOn = EnumDisplaySettings(second, -1, ref two) && two.dmPelsWidth > 0;
+        bool placed = one.dmPositionX == 0 && one.dmPositionY == 0 && twoOn && two.dmPositionX == x && two.dmPositionY == 0 &&
+            two.dmPelsWidth == one.dmPelsWidth && two.dmPelsHeight == one.dmPelsHeight && two.dmDisplayFrequency == one.dmDisplayFrequency;
+        for (uint i = 0; placed && i < 32; i++) {
+            var d = new DISPLAY_DEVICE();
+            d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+            if (!EnumDisplayDevices(null, i, ref d, 0)) break;
+            if (d.DeviceName != first && d.DeviceName != second && (d.StateFlags & 0x1) != 0) placed = false;
+        }
+        if (placed) return off.ToArray();
+        Changed = true;
+        one.dmPositionX = 0; one.dmPositionY = 0;
+        one.dmFields = POSITION;
+        if (ChangeDisplaySettingsEx(first, ref one, IntPtr.Zero, UPDATEREGISTRY | SET_PRIMARY | NORESET, IntPtr.Zero) != 0) return null;
+        var put = new DEVMODE();
+        put.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+        put.dmDeviceName = second;
+        put.dmPositionX = x; put.dmPositionY = 0;
+        put.dmPelsWidth = one.dmPelsWidth; put.dmPelsHeight = one.dmPelsHeight; put.dmDisplayFrequency = one.dmDisplayFrequency;
+        put.dmFields = POSITION | WIDTH | HEIGHT | FREQUENCY;
+        if (ChangeDisplaySettingsEx(second, ref put, IntPtr.Zero, UPDATEREGISTRY | NORESET, IntPtr.Zero) != 0) return null;
+        for (uint i = 0; i < 32; i++) {
+            var d = new DISPLAY_DEVICE();
+            d.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+            if (!EnumDisplayDevices(null, i, ref d, 0)) break;
+            if (d.DeviceName == first || d.DeviceName == second || (d.StateFlags & 0x1) == 0) continue;
+            var detach = new DEVMODE();
+            detach.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+            detach.dmDeviceName = d.DeviceName;
+            detach.dmFields = POSITION | WIDTH | HEIGHT;
+            if (ChangeDisplaySettingsEx(d.DeviceName, ref detach, IntPtr.Zero, UPDATEREGISTRY | NORESET, IntPtr.Zero) == 0) off.Add(d.DeviceName);
+        }
+        return ApplyDisplaySettings(null, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero) == 0 ? off.ToArray() : null;
+    }
 }
 "@
 
 function Write-Result($Data) { $Data | ConvertTo-Json -Depth 4 | Set-Content -Path $Out -Encoding UTF8 }
 
 try {
-    $device = [GpuVMDisplay]::FindDevice('Virtual Display|MttVDD|IddSample')
+    $vdds = @([GpuVMDisplay]::FindDevices('Virtual Display|MttVDD|IddSample'))
+    $device = $vdds | Select-Object -First 1
     if (-not $device) {
         Write-Result @{ ok = $false; error = 'the virtual display wasn''t found.'; devices = [GpuVMDisplay]::Devices() -join '; ' }
         return
@@ -153,8 +212,19 @@ try {
         Write-Result @{ ok = $false; error = "the virtual display doesn't offer ${Width}x${Height}."; available = ([GpuVMDisplay]::Modes($device) -join ', ') }
         return
     }
-    $off = [GpuVMDisplay]::MakeOnlyDisplay($device)
-    $result = @{ ok = ($code -eq 0 -and $null -ne $off); code = $code; device = $device; applied = $applied; turnedOff = (@($off) -join ', '); changed = [GpuVMDisplay]::Changed }
+    $secondDevice = $null
+    if ($Second) {
+        $secondDevice = $vdds | Select-Object -Skip 1 -First 1
+        if (-not $secondDevice) {
+            Write-Result @{ ok = $false; error = 'the second virtual screen wasn''t found.'; devices = [GpuVMDisplay]::Devices() -join '; ' }
+            return
+        }
+        $off = [GpuVMDisplay]::MakeTwoDisplays($device, $secondDevice, $Second -eq 'left')
+    }
+    else {
+        $off = [GpuVMDisplay]::MakeOnlyDisplay($device)
+    }
+    $result = @{ ok = ($code -eq 0 -and $null -ne $off); code = $code; device = $device; second = $secondDevice; applied = $applied; turnedOff = (@($off) -join ', '); changed = [GpuVMDisplay]::Changed }
     if ($null -eq $off) { $result.error = 'Windows didn''t let the VM''s other displays be turned off.' }
     Write-Result $result
 }

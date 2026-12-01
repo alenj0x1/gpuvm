@@ -498,7 +498,7 @@ mod tests {
         for p in SUNSHINE_UDP {
             assert!(allows(&rules, A, CONNECT_V4, ip("172.29.4.2"), UDP, p, false), "udp {p}");
         }
-        for (proto, p) in [(TCP, 445), (TCP, 3389), (TCP, 47998), (UDP, 47984), (UDP, 53), (1, 0)] {
+        for (proto, p) in [(TCP, 445), (TCP, 3389), (TCP, 47998), (UDP, 47984), (UDP, 53), (TCP, 48090), (1, 0)] {
             assert!(!allows(&rules, A, CONNECT_V4, ip("172.29.4.2"), proto, p, false), "{proto} {p}");
         }
         // Another machine on a GpuVM network, the LAN, the internet.
