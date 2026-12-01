@@ -303,6 +303,11 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
       return [];
     case "Set-GpuVMStreamingClient": {
       const vm = vms.find((v) => v.name === args.Name)!;
+      if (args.SecondMonitor !== undefined && args.Resolution === undefined) {
+        const { secondMonitor: _, ...rest } = vm.client!;
+        vm.client = args.SecondMonitor === "none" ? rest : { ...rest, secondMonitor: String(args.SecondMonitor) };
+        if (args.Monitor === undefined) return [];
+      }
       if (args.Monitor !== undefined && args.Resolution === undefined) {
         const { monitor: _, ...rest } = vm.client!;
         vm.client = args.Monitor === "default" ? rest : { ...rest, monitor: String(args.Monitor) };
