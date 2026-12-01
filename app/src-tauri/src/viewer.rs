@@ -275,6 +275,10 @@ static VIEWERS: Mutex<Option<HashMap<String, Arc<Viewer>>>> = Mutex::new(None);
 // status only ever deal with the main window.
 static SECONDS: Mutex<Option<HashMap<String, Arc<Viewer>>>> = Mutex::new(None);
 
+// What the second screen's window needs, kept from the open until the main window shows its first picture.
+type SecondLaunch = (Value, String, PathBuf, Vec<u8>);
+static PENDING_SECOND: Mutex<Option<HashMap<String, SecondLaunch>>> = Mutex::new(None);
+
 fn seconds() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer>>>> {
     SECONDS.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -739,6 +743,17 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 viewer.visible.store(false, Ordering::Relaxed);
                 send_raw(&viewer, &json!({ "type": "hide" }));
             }
+            if kind == "first-frame" && !viewer.replaced.load(Ordering::Relaxed) {
+                let second = PENDING_SECOND.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|p| p.remove(&vm));
+                if let Some((launch, sandbox, exe, identity)) = second {
+                    let (app, vm) = (app.clone(), vm.clone());
+                    std::thread::spawn(move || {
+                        if let Err(e) = open_second(&app, &vm, &launch, &sandbox, &exe, &identity) {
+                            eprintln!("viewer {vm}: second screen: {e}");
+                        }
+                    });
+                }
+            }
             if kind == "first-frame" && viewer.embed && !viewer.first_frame.swap(true, Ordering::AcqRel) {
                 let late = viewer.clone();
                 std::thread::spawn(move || {
@@ -951,6 +966,15 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
         }
     };
     let (sandbox, identity) = identity;
+    {
+        let mut pending = PENDING_SECOND.lock().unwrap_or_else(|e| e.into_inner());
+        let pending = pending.get_or_insert_with(HashMap::new);
+        if launch["second"].is_object() {
+            pending.insert(vm.to_string(), (launch["second"].clone(), sandbox.clone(), exe.clone(), identity.clone()));
+        } else {
+            pending.remove(vm);
+        }
+    }
     if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), arguments.clone(), embed, full_screen, &identity) {
         WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
         return Err(e);
@@ -980,6 +1004,12 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
                     old.child.kill();
                 }
                 viewers().as_mut().map(|v| v.remove(vm));
+                // A second screen the replaced window already opened goes too; the new window opens it again.
+                to_second(vm, &json!({ "type": "quit" }));
+                if launch["second"].is_object() {
+                    PENDING_SECOND.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new)
+                        .insert(vm.to_string(), (launch["second"].clone(), sandbox.clone(), exe.clone(), identity.clone()));
+                }
                 crate::capture::on_recording(vm, false);
                 crate::agent::viewer_replaced(vm);
                 let args = with_embed(app, arguments.clone());
@@ -991,11 +1021,6 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
         }
     };
     WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
-    if msg["type"] == "first-frame" && launch["second"].is_object() {
-        if let Err(e) = open_second(app, vm, &launch["second"], &sandbox, &exe, &identity) {
-            eprintln!("viewer {vm}: second screen: {e}");
-        }
-    }
     match msg["type"].as_str().unwrap_or("") {
         "first-frame" => Ok(()),
         "error" => Err(msg["message"].as_str().unwrap_or("The viewer couldn't connect.").chars().take(200).collect()),
