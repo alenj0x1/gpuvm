@@ -19,6 +19,7 @@ const DISPLAY_RESOLUTION: &str = include_str!("../../../../guest/run/display-res
 const SET_RESOLUTION: &str = include_str!("../../../../guest/set-resolution.ps1");
 const REFRESH_RATE: &str = include_str!("../../../../guest/run/refresh-rate.ps1");
 const SCREENS: &str = include_str!("../../../../guest/run/screens.ps1");
+const VDD_REPAIR: &str = include_str!("../../../../guest/run/vdd-repair.ps1");
 const SECOND_SUNSHINE: &str = include_str!("../../../../guest/run/second-sunshine.ps1");
 const VDD_MODE: &str = include_str!("../../../../guest/run/vdd-mode.ps1");
 const AGENT_DISPLAY_MODE: &str = include_str!("../../../../guest/run/agent-display-mode.ps1");
@@ -202,6 +203,11 @@ pub fn screens(name: &str, count: u8) -> Result<bool, String> {
         return Err(format!("A machine has 1 or 2 screens, not {count}."));
     }
     Ok(last(&run(name, SCREENS, &[json!(count)])?) == json!(true))
+}
+
+// The virtual display driver started again when Windows stopped it (code 43): "ok", "repaired", or the problem left.
+pub fn vdd_repair(name: &str) -> Result<String, String> {
+    Ok(guest::text(&last(&run(name, VDD_REPAIR, &[])?), 60))
 }
 
 // The second screen's Sunshine settings (config\sunshine-2.conf), or none to stop it; true when they changed.
@@ -624,7 +630,7 @@ mod tests {
 
     #[test]
     fn guest_scripts_are_embedded_whole() {
-        for s in [SIGN_IN, CONSOLE_SESSION, DISPLAY_RESOLUTION, REFRESH_RATE, VDD_MODE, SCREENS, SECOND_SUNSHINE, AGENT_DISPLAY_MODE, HYPERV_VIDEO, CAPTURE, ADMIN_PROMPT_INSTALL, SUNSHINE_FORK, GAMEPAD, AUDIO, ADMIN_FOLDER, PENDING, IDENTITY_RESET] {
+        for s in [SIGN_IN, CONSOLE_SESSION, DISPLAY_RESOLUTION, REFRESH_RATE, VDD_MODE, SCREENS, VDD_REPAIR, SECOND_SUNSHINE, AGENT_DISPLAY_MODE, HYPERV_VIDEO, CAPTURE, ADMIN_PROMPT_INSTALL, SUNSHINE_FORK, GAMEPAD, AUDIO, ADMIN_FOLDER, PENDING, IDENTITY_RESET] {
             assert!(s.starts_with('#') && s.len() > 100, "{}", &s[..40.min(s.len())]);
         }
         assert!(SET_RESOLUTION.contains("param(") && CAPTURE_MODE.contains("param([switch]$Restart)"));

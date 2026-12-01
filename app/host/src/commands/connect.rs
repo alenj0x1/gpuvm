@@ -178,8 +178,21 @@ fn pick_screen<'a>(list: &'a [Value], want: &str, not: &str) -> Option<&'a Value
     rest.iter().find(|d| d["info"]["primary"] == true).or_else(|| rest.first()).copied()
 }
 
-fn set_virtual_display_on(api: &Api, only_display: bool, guest: Option<&str>, want: &str, ctx: &mut Ctx) -> Result<(), String> {
+// Sunshine lists the displays as they were when it started: a screen laid out since then is missing until it restarts.
+fn screens_seen(api: &Api, guest: Option<&str>, want: &[&str], count: usize, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let list = virtual_screens(api)?;
+    let named = |l: &[Value], w: &str| l.iter().any(|d| ps_string(&d["display_name"]).eq_ignore_ascii_case(w));
+    let missing = list.len() < count || want.iter().any(|w| !w.is_empty() && !named(&list, w));
+    let Some(name) = guest.filter(|_| missing) else { return Ok(list) };
+    ctx.progress("Sunshine is restarting to see the machine's screens");
+    guestops::capture_mode(name, true, ctx)?;
+    std::thread::sleep(Duration::from_secs(5));
+    wait_sunshine(api, 120, "Sunshine is restarting to see the machine's screens", None, ctx)?;
+    virtual_screens(api)
+}
+
+fn set_virtual_display_on(api: &Api, only_display: bool, guest: Option<&str>, want: &str, ctx: &mut Ctx) -> Result<(), String> {
+    let list = screens_seen(api, guest, &[want], 1, ctx)?;
     let Some(vdd) = pick_screen(&list, want, "") else {
         ctx.warning("Sunshine doesn't see the virtual display; the picture may be black. Check C:\\GpuVM\\setup.log in the VM.");
         return Ok(());
@@ -227,7 +240,7 @@ fn second_screen_settings(current: &Value, device: &str) -> Map<String, Value> {
 
 fn set_second_screen(api: &Api, name: &str, on: bool, want: &str, main: &str, ctx: &mut Ctx) -> Result<(), String> {
     let settings = if on {
-        let list = virtual_screens(api)?;
+        let list = screens_seen(api, Some(name), &[main, want], 2, ctx)?;
         let main_name = pick_screen(&list, main, "").map(|d| ps_string(&d["display_name"])).unwrap_or_default();
         let Some(device) = pick_screen(&list, want, &main_name).map(|d| ps_string(&d["device_id"])) else {
             return Err("Sunshine doesn't see the second virtual screen".into());
@@ -1072,13 +1085,26 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                     prepared.insert("screenNames".into(), names.clone());
                 }
             } else {
-                match guestops::display_resolution(name, &resolution, fps, side.zip(second_hz), ctx) {
+                let mut laid_out = guestops::display_resolution(name, &resolution, fps, side.zip(second_hz), ctx);
+                if laid_out.as_ref().is_ok_and(|r| !r.ok && r.error.contains("wasn't found")) {
+                    match guestops::vdd_repair(name) {
+                        Ok(state) if state == "repaired" => {
+                            ctx.progress("The machine's virtual display was stopped by Windows and started again");
+                            restart_sunshine = true;
+                            laid_out = guestops::display_resolution(name, &resolution, fps, side.zip(second_hz), ctx);
+                        }
+                        Ok(state) if state == "ok" || state == "missing" => {}
+                        Ok(state) => ctx.warning(&format!("The machine's virtual display doesn't start ({state}); turning the machine off and on again usually brings it back")),
+                        Err(e) => ctx.warning(&format!("Couldn't check the machine's virtual display: {e}")),
+                    }
+                }
+                match laid_out {
                     Ok(res) if res.ok => {
                         ctx.progress(&format!("The VM's display set to {}", res.applied));
                         prepared.insert("display".into(), json!(laid));
                         screen_names = (res.device.clone(), res.second.clone());
                         prepared.insert("screenNames".into(), json!([res.device, res.second]));
-                        restart_sunshine = res.changed;
+                        restart_sunshine |= res.changed;
                     }
                     Ok(res) => {
                         let detail = res.available.map(|a| format!(" Available: {a}")).unwrap_or_default();
