@@ -20,7 +20,8 @@ const FROM_VIEWER: &[&str] = &["hello", "stage", "stage-failed", "connected", "e
     "agent-resume",
     "capture", "capture-error", "recording",
     "input",
-    "notice"];
+    "notice",
+    "pointer-fence"];
 const TO_VIEWER: &[&str] = &["inset", "capture", "fullscreen", "stats", "quit", "focus", "screenshot", "record", "replay-save", "agent-watch", "agent-mouse"];
 
 struct Pipe(HANDLE);
@@ -50,6 +51,8 @@ struct Viewer {
     last_drag: Mutex<Option<Instant>>,
     full_screen: bool,
     replaced: std::sync::atomic::AtomicBool,
+    // Where the PC's pointer stays while this window is in front (screen pixels: x, y, width, height).
+    fence: Mutex<Option<[i32; 4]>>,
 }
 
 const TITLEBAR: f64 = 40.0;
@@ -268,6 +271,52 @@ static WAITERS: Mutex<Option<HashMap<String, std::sync::mpsc::Sender<Value>>>> =
 
 static VIEWERS: Mutex<Option<HashMap<String, Arc<Viewer>>>> = Mutex::new(None);
 
+// The second screen's window of a machine with two screens, apart from VIEWERS: GpuVM's panel, agents, captures and
+// status only ever deal with the main window.
+static SECONDS: Mutex<Option<HashMap<String, Arc<Viewer>>>> = Mutex::new(None);
+
+fn seconds() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer>>>> {
+    SECONDS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn to_second(vm: &str, msg: &Value) {
+    let Some(viewer) = seconds().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    send_raw(&viewer, msg);
+    if msg["type"] == "quit" {
+        let vm = vm.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            if viewer.child.running() {
+                eprintln!("viewer {vm}: the second screen didn't quit; ended");
+                viewer.child.kill();
+            }
+        });
+    }
+}
+
+// The second screen's window, on the PC's other monitor, once the main one shows the picture. Its own copy of the
+// viewer's saved hosts (the paired machine), so the two never write the same file.
+fn open_second(app: &AppHandle, vm: &str, launch: &Value, sandbox: &str, exe: &std::path::Path, identity: &[u8]) -> Result<(), String> {
+    let mut arguments: Vec<String> = launch["arguments"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    if arguments.first().map(String::as_str) != Some("stream") {
+        return Err("The module didn't say how to open the second screen.".into());
+    }
+    arguments = arguments.into_iter().map(|a| if a.len() >= 2 && a.starts_with('"') && a.ends_with('"') { a[1..a.len() - 1].to_string() } else { a }).collect();
+    let monitor = &launch["monitor"];
+    let (Some(x), Some(y), Some(w), Some(h)) = (monitor["x"].as_i64(), monitor["y"].as_i64(), monitor["width"].as_i64(), monitor["height"].as_i64()) else {
+        return Err("The module didn't say where the second screen goes.".into());
+    };
+    arguments.extend(["--gpuvm-display".into(), format!("{},{}", x + w / 2, y + h / 2)]);
+    let main = crate::lowbox::viewer_data(sandbox).ok_or("The viewer's sandbox for this machine isn't ready.")?;
+    let data = main.join("Screen2");
+    std::fs::create_dir_all(data.join("GpuVM")).map_err(|e| format!("Couldn't prepare the second screen's folder: {e}"))?;
+    std::fs::copy(main.join("GpuVM").join("Viewer.ini"), data.join("GpuVM").join("Viewer.ini")).map_err(|e| format!("Couldn't copy the viewer's paired machine: {e}"))?;
+    if let Some(old) = seconds().as_mut().and_then(|v| v.remove(vm)) {
+        old.child.kill();
+    }
+    open_window(app.clone(), vm.to_string(), sandbox, exe.to_path_buf(), arguments, false, true, identity, Some(&data)).map(|_| ())
+}
+
 fn viewers() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer>>>> {
     VIEWERS.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -449,6 +498,11 @@ fn viewer_identity(vm: &str) -> Result<Vec<u8>, String> {
 
 #[allow(clippy::too_many_arguments)]
 fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, arguments: Vec<String>, embed: bool, full_screen: bool, identity: &[u8]) -> Result<u32, String> {
+    open_window(app, vm, sandbox, exe, arguments, embed, full_screen, identity, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, arguments: Vec<String>, embed: bool, full_screen: bool, identity: &[u8], second: Option<&std::path::Path>) -> Result<u32, String> {
     let pipe_name = format!(r"\\.\pipe\gpuvm-viewer-{}", random_hex(16)?);
     let token = random_hex(32)?;
     // This user, and only through this machine's sandbox; the Low label lets the sandboxed viewer open it.
@@ -481,7 +535,12 @@ fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argume
     keys.close_ours();
     let mut all = arguments.clone();
     all.extend(["--gpuvm-pipe".into(), pipe_name.clone(), "--gpuvm-token-env".into(), TOKEN_VAR.into(), "--gpuvm-identity-in".into(), keys.child_value()]);
-    let child = crate::lowbox::spawn_low(sandbox, &exe, &all, &[(TOKEN_VAR, token.as_str())], &[keys.child]);
+    let data = second.map(|d| d.to_string_lossy().into_owned());
+    let mut env = vec![(TOKEN_VAR, token.as_str())];
+    if let Some(d) = &data {
+        env.push(("GPUVM_VIEWER_DATA", d.as_str()));
+    }
+    let child = crate::lowbox::spawn_low(sandbox, &exe, &all, &env, &[keys.child]);
     drop(keys);
     let child = child?;
     let pid = child.pid;
@@ -512,7 +571,44 @@ fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argume
     }
     drop(token);
 
-    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false) });
+    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None) });
+    if second.is_some() {
+        seconds().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
+        std::thread::spawn(move || {
+            // The second screen only shows the machine: what it says goes nowhere, and it ends with the main window.
+            while let Some(line) = read_line(viewer.pipe.0, &mut pending, None) {
+                let Ok(msg) = serde_json::from_slice::<Value>(&line) else { continue };
+                if msg["type"] == "window" {
+                    let hwnd = msg["hwnd"].as_f64().unwrap_or(0.0) as isize;
+                    let own = window_of(hwnd, viewer.child.pid);
+                    viewer.hwnd.store(if own { hwnd } else { 0 }, Ordering::Relaxed);
+                    // At Low integrity it can't come in front of the other monitor's windows by itself.
+                    if own && msg["fullScreen"] == true {
+                        raise_without_focus(hwnd, false);
+                    }
+                }
+                // Full screen on its monitor, taking the mouse, once it has a picture.
+                if msg["type"] == "first-frame" && !viewer.first_frame.swap(true, Ordering::AcqRel) {
+                    send_raw(&viewer, &json!({ "type": "reveal", "fullscreen": true }));
+                    let late = viewer.clone();
+                    std::thread::spawn(move || {
+                        for wait in [300, 700, 1500] {
+                            std::thread::sleep(Duration::from_millis(wait));
+                            let hwnd = late.hwnd.load(Ordering::Relaxed);
+                            if hwnd != 0 && window_of(hwnd, late.child.pid) {
+                                raise_without_focus(hwnd, false);
+                            }
+                        }
+                    });
+                }
+            }
+            let mut all = seconds();
+            if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
+                all.as_mut().map(|v| v.remove(&vm));
+            }
+        });
+        return Ok(pid);
+    }
     viewers().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
     crate::dropzone::watch(&app);
     let _ = app.emit("viewer", json!({ "vm": vm, "msg": { "type": "opened", "pid": pid } }));
@@ -554,6 +650,11 @@ fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argume
                 if let Some(o) = msg.as_object_mut() {
                     o.remove("hwnd");
                 }
+            }
+            if kind == "pointer-fence" {
+                *viewer.fence.lock().unwrap_or_else(|e| e.into_inner()) = fence_of(&msg);
+                start_fence();
+                continue;
             }
             if kind == "drag" {
                 let mut last = viewer.last_drag.lock().unwrap_or_else(|e| e.into_inner());
@@ -640,6 +741,7 @@ fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argume
             return;
         }
         set_background(&vm, false);
+        to_second(&vm, &json!({ "type": "quit" }));
         let mut all = viewers();
         if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
             all.as_mut().map(|v| v.remove(&vm));
@@ -845,6 +947,11 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
         }
     };
     WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
+    if msg["type"] == "first-frame" && launch["second"].is_object() {
+        if let Err(e) = open_second(app, vm, &launch["second"], &sandbox, &exe, &identity) {
+            eprintln!("viewer {vm}: second screen: {e}");
+        }
+    }
     match msg["type"].as_str().unwrap_or("") {
         "first-frame" => Ok(()),
         "error" => Err(msg["message"].as_str().unwrap_or("The viewer couldn't connect.").chars().take(200).collect()),
@@ -853,6 +960,59 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
         "closed" | "ended" => Err("The viewer closed before showing the picture.".into()),
         _ => Ok(()),
     }
+}
+
+fn fence_of(msg: &Value) -> Option<[i32; 4]> {
+    if msg["on"] != true {
+        return None;
+    }
+    let n = |k: &str| msg[k].as_i64().filter(|v| v.abs() < 100_000).map(|v| v as i32);
+    let r = [n("x")?, n("y")?, n("w")?, n("h")?];
+    (r[2] > 0 && r[3] > 0).then_some(r)
+}
+
+// The viewer's sandbox may not clip the PC's pointer, so GpuVM does it: to the picture of the viewer in front that
+// asked for it, and lets go once another window is in front. Only a clip GpuVM set is ever removed.
+fn start_fence() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            use windows_sys::Win32::Foundation::RECT;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClipCursor, GetForegroundWindow};
+            let mut ours: Option<RECT> = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                // SAFETY: reading the foreground window has no preconditions.
+                let front = unsafe { GetForegroundWindow() } as isize;
+                let want = viewers().as_ref().and_then(|all| {
+                    all.values().find(|v| front != 0 && v.hwnd.load(Ordering::Relaxed) == front && v.visible.load(Ordering::Relaxed) && window_of(front, v.child.pid))
+                        .and_then(|v| *v.fence.lock().unwrap_or_else(|e| e.into_inner()))
+                });
+                let mut now: RECT = unsafe { std::mem::zeroed() };
+                // SAFETY: valid out pointer.
+                unsafe { GetClipCursor(&mut now) };
+                let same = |a: &RECT, b: &RECT| a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+                match want {
+                    Some([x, y, w, h]) => {
+                        let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+                        if !same(&now, &r) {
+                            // SAFETY: valid rectangle.
+                            unsafe { ClipCursor(&r) };
+                        }
+                        ours = Some(r);
+                    }
+                    None => {
+                        if let Some(r) = ours.take() {
+                            if same(&now, &r) {
+                                // SAFETY: a null rectangle frees the pointer.
+                                unsafe { ClipCursor(std::ptr::null()) };
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
 }
 
 fn send_raw(viewer: &Viewer, msg: &Value) -> bool {
@@ -955,6 +1115,13 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
     crate::agent::picture_shown(&vm);
     if !viewer.visible.load(Ordering::Relaxed) {
         reveal(&viewer);
+        to_second(&vm, &json!({ "type": "show" }));
+        if let Some(second) = seconds().as_ref().and_then(|v| v.get(&vm).cloned()) {
+            let hwnd = second.hwnd.load(Ordering::Relaxed);
+            if hwnd != 0 {
+                raise_without_focus(hwnd, true);
+            }
+        }
     }
     if viewer.first_frame.load(Ordering::Relaxed) {
         publish_state(&vm, "picture");
@@ -977,6 +1144,7 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     announce_cover();
     let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
     let sent = send_raw(&viewer, &msg);
+    to_second(&vm, &msg);
     // Home is GpuVM's window, not whichever program was under the picture: only when another program's window covers
     // it (usually it is right under the picture and nothing changes). Plain Win32, on the main thread: Tauri's focus
     // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
@@ -1146,6 +1314,7 @@ pub fn picture_on_screen(vm: &str) -> bool {
 pub fn viewer_gone(vm: String) {
     let Some(viewer) = viewers().as_ref().and_then(|v| v.get(&vm).cloned()) else { return };
     send_raw(&viewer, &json!({ "type": "quit" }));
+    to_second(&vm, &json!({ "type": "quit" }));
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
         if viewer.child.running() {
@@ -1157,6 +1326,10 @@ pub fn viewer_gone(vm: String) {
 
 pub fn quit_all() {
     let list: Vec<Arc<Viewer>> = viewers().as_ref().map(|v| v.values().cloned().collect()).unwrap_or_default();
+    for viewer in list {
+        send_raw(&viewer, &json!({ "type": "quit" }));
+    }
+    let list: Vec<Arc<Viewer>> = seconds().as_ref().map(|v| v.values().cloned().collect()).unwrap_or_default();
     for viewer in list {
         send_raw(&viewer, &json!({ "type": "quit" }));
     }
