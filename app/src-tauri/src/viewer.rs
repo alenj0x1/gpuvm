@@ -281,6 +281,9 @@ fn seconds() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 
 fn to_second(vm: &str, msg: &Value) {
     let Some(viewer) = seconds().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    if msg["type"] == "quit" {
+        viewer.replaced.store(true, Ordering::Relaxed);
+    }
     send_raw(&viewer, msg);
     if msg["type"] == "quit" {
         let vm = vm.to_string();
@@ -291,6 +294,33 @@ fn to_second(vm: &str, msg: &Value) {
                 viewer.child.kill();
             }
         });
+    }
+}
+
+// The port in the second screen's address ("stream", "ip:port", ...).
+fn second_port(arguments: &[String]) -> Option<u16> {
+    arguments.get(1)?.rsplit_once(':')?.1.parse().ok()
+}
+
+// The viewer's saved hosts with every saved port (HTTP) on the second screen's Sunshine.
+fn second_ini(ini: &str, port: u16) -> String {
+    ini.lines()
+        .map(|l| match l.split_once('=') {
+            Some((k, v)) if k.ends_with("port") && v.parse::<u16>().is_ok_and(|p| p != 0) => format!("{k}={port}"),
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+#[cfg(test)]
+mod second_screen_tests {
+    #[test]
+    fn the_second_screen_viewer_only_knows_its_port() {
+        let ini = "[hosts]\r\n1\\localport=0\r\n1\\manualaddress=172.29.0.2\r\n1\\manualport=47989\r\nsize=1";
+        let out = super::second_ini(ini, 48089);
+        assert!(out.contains("1\\manualport=48089") && out.contains("1\\localport=0") && out.contains("size=1"), "{out}");
+        assert_eq!(super::second_port(&["stream".into(), "172.29.0.2:48089".into()]), Some(48089));
     }
 }
 
@@ -310,8 +340,12 @@ fn open_second(app: &AppHandle, vm: &str, launch: &Value, sandbox: &str, exe: &s
     let main = crate::lowbox::viewer_data(sandbox).ok_or("The viewer's sandbox for this machine isn't ready.")?;
     let data = main.join("Screen2");
     std::fs::create_dir_all(data.join("GpuVM")).map_err(|e| format!("Couldn't prepare the second screen's folder: {e}"))?;
-    std::fs::copy(main.join("GpuVM").join("Viewer.ini"), data.join("GpuVM").join("Viewer.ini")).map_err(|e| format!("Couldn't copy the viewer's paired machine: {e}"))?;
+    // The copy points at the second screen's Sunshine only: a saved main port polled first would stream the main screen.
+    let ini = std::fs::read_to_string(main.join("GpuVM").join("Viewer.ini")).map_err(|e| format!("Couldn't read the viewer's paired machine: {e}"))?;
+    let port = second_port(&arguments).ok_or("The module didn't say the second screen's port.")?;
+    std::fs::write(data.join("GpuVM").join("Viewer.ini"), second_ini(&ini, port)).map_err(|e| format!("Couldn't copy the viewer's paired machine: {e}"))?;
     if let Some(old) = seconds().as_mut().and_then(|v| v.remove(vm)) {
+        old.replaced.store(true, Ordering::Relaxed);
         old.child.kill();
     }
     open_window(app.clone(), vm.to_string(), sandbox, exe.to_path_buf(), arguments, false, true, identity, Some(&data)).map(|_| ())
@@ -606,6 +640,13 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
             if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
                 all.as_mut().map(|v| v.remove(&vm));
             }
+            drop(all);
+            // Closed from its own window (Ctrl+Alt+Shift+Q): the machine's picture closes as a whole.
+            if !viewer.replaced.load(Ordering::Relaxed) {
+                if let Some(main) = viewers().as_ref().and_then(|v| v.get(&vm).cloned()) {
+                    send_raw(&main, &json!({ "type": "quit" }));
+                }
+            }
         });
         return Ok(pid);
     }
@@ -650,6 +691,9 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 if let Some(o) = msg.as_object_mut() {
                     o.remove("hwnd");
                 }
+            }
+            if kind == "ended" {
+                to_second(&vm, &json!({ "type": "quit" }));
             }
             if kind == "pointer-fence" {
                 *viewer.fence.lock().unwrap_or_else(|e| e.into_inner()) = fence_of(&msg);
