@@ -6,6 +6,19 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Añadido
+- **Dos pantallas.** La opción **Monitores** de una máquina marca los monitores donde muestra una pantalla, hasta dos, con el principal fijado con una estrella. Con dos, la máquina tiene una segunda pantalla al lado de la primera, acomodada como tus monitores, cada una a pantalla completa en su monitor y delante de las ventanas de ese monitor. El puntero pasa de una a otra y el clic que trae la otra al frente llega a la máquina. La segunda pantalla va a la frecuencia de su monitor y la principal conserva el sonido y los controles; **Ctrl+Alt+Shift+Q** en cualquiera cierra las dos. Un segundo Sunshine en la máquina transmite la segunda pantalla, en puertos 100 por encima de los principales y solo al alcance del visor de esa máquina en este PC. `Set-GpuVMStreamingClient -SecondMonitor` elige el monitor (`none` para una pantalla).
+
+### Cambiado
+- **Monitores** reemplaza a **Abrir en**: un solo selector para los monitores y el principal.
+- En modo claro, la opción elegida de un selector es una píldora blanca sobre una pista gris suave, en la app y en el sitio web.
+
+### Corregido
+- A pantalla completa con más de un monitor, el puntero del PC podía salirse de la imagen hacia el otro monitor mientras el de la máquina se quedaba en el borde, y un clic ahí iba al otro monitor. Ahora el puntero se queda en la imagen mientras el visor está al frente, también con **Para juegos**; **Ctrl+Alt+Shift+Z** o cambiar de ventana lo suelta.
+- Cuando Windows detenía la pantalla virtual de la máquina (código 43, a veces después de que se reinicia por un cambio en la cantidad de pantallas o en la frecuencia), la máquina se abría en otra pantalla o con la imagen negra. Ahora, al abrirla, la pantalla virtual vuelve a arrancar.
+
 ## [1.3.1] - 2026-11-30
 
 ### Corregido
