@@ -9,7 +9,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ## [Unreleased]
 
 ### Changed
-- **Full colour.** The picture streams in 4:4:4: coloured text, thin lines and small details keep their colour (with 4:2:0, a 1-pixel red line came out pinkish grey). Where this PC's GPU can't decode it, the picture stays 4:2:0. The default bitrate doubles for it, within this PC.
+- **Full colour.** The picture streams in 4:4:4: coloured text, thin lines and small details keep their colour (with 4:2:0, a 1-pixel red line came out pinkish grey). Where this PC's GPU can't decode it, or the machine has no GPU, the picture stays 4:2:0. The default bitrate doubles for it, within this PC.
 - Recordings and last-30-second clips are saved as H.264, which any player opens, without Microsoft's HEVC extension: at 60 fps while recording, or at the picture's own rate after you stop (**Settings → Captures → Recordings**). Screenshots keep the full colour. The **HEVC videos** setting is gone.
 
 ### Fixed
