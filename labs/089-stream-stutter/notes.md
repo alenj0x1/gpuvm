@@ -62,6 +62,19 @@ Before 1.4.0 the sandboxed viewer couldn't clip the pointer, so it escaped anywa
 It now frees the mouse like Ctrl+Alt+Shift+Z: `cursor.ps1` saw the clip go from the main screen (0-1920) to the
 whole desktop and the pointer reach the other monitor.
 
+## 4. What the e2e run found
+
+- **Copies of a template refused at open** ("showed another certificate"): the template kept the Sunshine certificate
+  pinned for the machine it was made from (`certSha256`), while each copy's Sunshine makes a new one. Fixed: the
+  template doesn't keep it and copies of older templates drop it. It also made the template's update fail.
+- **A machine without a GPU streams 4:2:0**: its CPU encoder (libx264) offers H.264 only, whose 4:4:4 this RTX 4060
+  can't decode, so the viewer takes 4:2:0 (never CPU decoding). Sunshine streams ~27 Mb/s, as before: Moonlight's own
+  check halves the 4:4:4 default bitrate when no 4:4:4 format is left (the 69 Mb/s viewer log line comes earlier).
+- **Deny on the administrator card, sometimes late** (`prompt-deny.ps1` opens a prompt and answers No through the
+  secure desktop, GpuVM's fallback; the console can't answer, only the app): on the 4-core machine without a GPU, answering through the secure
+  desktop takes ~8 s at rest, and over 15 s with the CPU stream running, so the first try can time out and the
+  retry passes. Not from this work.
+
 ## Pitfalls met here
 
 - A full-speed build (`ninja -j12`) with an 11-core, 11 GB machine on a 12-thread, 16 GB PC froze the PC (the viewer
@@ -75,5 +88,5 @@ whole desktop and the pointer reach the other monitor.
 `diag.ps1` (helper and Sunshine logs), `stats.ps1` (helper 15 s lines), `watch.ps1` (GPU clocks + helper),
 `load.ps1` (a YouTube video in Edge with its own profile), `tears.py` / `where.py` (count and show tears),
 `color.ps1`, `cursor.ps1`, `rec.ps1` (a screenshot or recording through the viewer's shortcut, checked with ffprobe),
-`recfps.ps1` (Settings > Captures > Recordings through the app's page), `boost.py`, `helper-swap.ps1` (a helper build into a running machine through the
+`recfps.ps1` (Settings > Captures > Recordings through the app's page), `prompt-deny.ps1`, `boost.py`, `helper-swap.ps1` (a helper build into a running machine through the
 agent channel, `-Restore`), `build-helper.ps1`, `open.ps1`, `shot.ps1`, `timer.ps1`. All need an elevated shell.
