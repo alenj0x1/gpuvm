@@ -32,6 +32,8 @@ export interface Prefs {
   animFps: number;
   animQuality: number;
   replay: boolean;
+  /** The person's recordings turned into H.264: 60 fps, or 0 for the stream's own rate. */
+  recordFps: 60 | 0;
   shotsDir: string;
   videosDir: string;
   takeControl: TakeControlPref;
@@ -62,7 +64,7 @@ const clampPos = (p: unknown, d: Pos): Pos => {
 };
 
 const KEY = "gpuvm.prefs";
-const DEFAULTS: Prefs = { theme: "system", close: "quit", vmsOnQuit: "stop", noticesAfterQuit: true, service: "app", monitor: "primary", accent: "blue", lang: "system", viewerHome: "keep", animFps: 0, animQuality: 100, replay: false, shotsDir: "", videosDir: "", takeControl: "input", statusPlacement: "picture", notchPos: NOTCH_POS, dockPos: DOCK_POS };
+const DEFAULTS: Prefs = { theme: "system", close: "quit", vmsOnQuit: "stop", noticesAfterQuit: true, service: "app", monitor: "primary", accent: "blue", lang: "system", viewerHome: "keep", animFps: 0, animQuality: 100, replay: false, recordFps: 60, shotsDir: "", videosDir: "", takeControl: "input", statusPlacement: "picture", notchPos: NOTCH_POS, dockPos: DOCK_POS };
 const EVENT = "gpuvm-prefs";
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -158,7 +160,7 @@ async function applyService(mode: ServicePref) {
 async function applyCapture(prefs: Prefs) {
   if (!inTauri) return;
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("set_capture_prefs", { replay: prefs.replay, shotsDir: prefs.shotsDir || null, videosDir: prefs.videosDir || null, lang: resolveLang(prefs.lang) })
+  await invoke("set_capture_prefs", { replay: prefs.replay, shotsDir: prefs.shotsDir || null, videosDir: prefs.videosDir || null, lang: resolveLang(prefs.lang), recordFps: prefs.recordFps === 0 ? 0 : 60 })
     .catch(() => {});
 }
 
@@ -172,7 +174,7 @@ export function savePrefs(change: Partial<Prefs>) {
   if (change.noticesAfterQuit !== undefined) applyNoticesAfterQuit(next.noticesAfterQuit);
   if (change.service) applyService(next.service);
   if (change.lang) applyLang(next.lang);
-  if ("replay" in change || "shotsDir" in change || "videosDir" in change || change.lang) applyCapture(next);
+  if ("replay" in change || "recordFps" in change || "shotsDir" in change || "videosDir" in change || change.lang) applyCapture(next);
   if ("takeControl" in change) applyAgents(next);
   if ("statusPlacement" in change || "notchPos" in change || "dockPos" in change) applyStatus(next);
   window.dispatchEvent(new Event(EVENT));

@@ -284,12 +284,12 @@ const prefSections = (): { id: PrefSection; label: string; icon: React.ReactNode
 
 function CapturePrefs() {
   const prefs = usePrefs();
-  const [folders, setFolders] = useState<{ shots: string | null; videos: string | null; hevc?: boolean }>({ shots: null, videos: null });
+  const [folders, setFolders] = useState<{ shots: string | null; videos: string | null }>({ shots: null, videos: null });
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!inTauri) { setFolders({ shots: "C:\\Users\\…\\Pictures\\GpuVM", videos: "C:\\Users\\…\\Videos\\GpuVM", hevc: false }); return; }
-    import("@tauri-apps/api/core").then(({ invoke }) => invoke<{ shots: string | null; videos: string | null; hevc: boolean }>("capture_folders")).then(setFolders).catch(() => {});
+    if (!inTauri) { setFolders({ shots: "C:\\Users\\…\\Pictures\\GpuVM", videos: "C:\\Users\\…\\Videos\\GpuVM" }); return; }
+    import("@tauri-apps/api/core").then(({ invoke }) => invoke<{ shots: string | null; videos: string | null }>("capture_folders")).then(setFolders).catch(() => {});
   }, [prefs.shotsDir, prefs.videosDir]);
 
   const choose = async (video: boolean) => {
@@ -328,7 +328,7 @@ function CapturePrefs() {
       <div className="pref-row">
         <div className="pref-text">
           <strong>{t("Save the last 30 s")}</strong>
-          <span>{t("The viewer keeps the last 30 seconds of the picture in memory, ready to save as a clip with Ctrl+Alt+Shift+B or from the panel. It takes about 130 MB at 35 Mb/s.")}</span>
+          <span>{t("The viewer keeps the last 30 seconds of the picture in memory, ready to save as a clip with Ctrl+Alt+Shift+B or from the panel. It takes about 260 MB at 70 Mb/s.")}</span>
         </div>
         <Segmented<boolean> value={prefs.replay} onChange={(replay) => savePrefs({ replay })} options={[
           { value: false, label: <><IconHistoryOff size={15} />{t("Off|setting")}</> },
@@ -337,19 +337,16 @@ function CapturePrefs() {
       </div>
       {folderRow(false)}
       {folderRow(true)}
-      {folders.hevc === false && (
-        <div className="pref-row">
-          <div className="pref-text">
-            <strong>{t("HEVC videos")}</strong>
-            <span>{t("Recordings of machines that stream in HEVC don't open in Movies & TV without Microsoft's HEVC extension. Browsers and VLC already play them.")}</span>
-          </div>
-          <div className="pref-side">
-            <button type="button" className="btn" onClick={() => import("@tauri-apps/api/core").then(({ invoke }) => invoke("capture_get_hevc")).catch((e) => setError(humanError(e)))}>
-              <IconExternalLink size={16} />{t("View in Microsoft Store")}
-            </button>
-          </div>
+      <div className="pref-row">
+        <div className="pref-text">
+          <strong>{t("Recordings")}</strong>
+          <span>{t("Saved as H.264 so any player opens them. At 60 fps they're ready when you stop; at the picture's own rate (up to 120 fps) they take a moment to save after you stop.")}</span>
         </div>
-      )}
+        <Segmented<60 | 0> value={prefs.recordFps} onChange={(recordFps) => savePrefs({ recordFps })} options={[
+          { value: 60, label: <>{t("60 fps")}</> },
+          { value: 0, label: <>{t("Like the picture")}</> },
+        ]} />
+      </div>
       <div className="pref-row">
         <div className="pref-text">
           <strong>{t("Shortcuts")}</strong>

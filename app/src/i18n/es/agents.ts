@@ -95,6 +95,7 @@ export default {
   "Only in the side panel": "Solo en el panel lateral",
   "Screenshot saved": "Captura guardada",
   "Recording saved": "Grabación guardada",
+  "Saving the recording…": "Guardando la grabación…",
   "Clip saved": "Clip guardado",
   "Turn on the last 30 s in Settings": "Activa los últimos 30 s en Ajustes",
   "Recording": "Grabando",

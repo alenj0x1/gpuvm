@@ -23,6 +23,8 @@ struct Prefs {
     shots: Option<PathBuf>,
     videos: Option<PathBuf>,
     lang: String,
+    // The person's recordings, turned into H.264 (a 4:4:4 or HEVC stream): 60 fps, or 0 for the stream's own rate.
+    record_fps: Option<u32>,
 }
 
 static PREFS: Mutex<Option<Prefs>> = Mutex::new(None);
@@ -420,7 +422,7 @@ fn recover_one(source: &Path, name: &str, base: &Path) -> Result<PathBuf, &'stat
 
 pub fn setup_message() -> Value {
     let p = prefs();
-    json!({ "type": "capture-setup", "replay": p.replay, "seconds": 30, "lang": if p.lang == "en" { "en" } else { "es" } })
+    json!({ "type": "capture-setup", "replay": p.replay, "seconds": 30, "lang": if p.lang == "en" { "en" } else { "es" }, "recordFps": p.record_fps.unwrap_or(60) })
 }
 
 fn check_dir(dir: Option<String>) -> Result<Option<PathBuf>, String> {
@@ -434,47 +436,12 @@ fn check_dir(dir: Option<String>) -> Result<Option<PathBuf>, String> {
 }
 
 #[tauri::command]
-pub fn set_capture_prefs(replay: bool, shots_dir: Option<String>, videos_dir: Option<String>, lang: String) -> Result<(), String> {
-    let next = Prefs { replay, shots: check_dir(shots_dir)?, videos: check_dir(videos_dir)?, lang };
+pub fn set_capture_prefs(replay: bool, shots_dir: Option<String>, videos_dir: Option<String>, lang: String, record_fps: Option<u32>) -> Result<(), String> {
+    let record_fps = Some(if record_fps == Some(0) { 0 } else { 60 });
+    let next = Prefs { replay, shots: check_dir(shots_dir)?, videos: check_dir(videos_dir)?, lang, record_fps };
     *PREFS.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
     crate::viewer::broadcast(&setup_message());
     Ok(())
-}
-
-pub fn windows_decodes(fourcc: &[u8; 4]) -> bool {
-    use windows_sys::core::GUID;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    #[repr(C)]
-    struct TypeInfo { major: GUID, sub: GUID }
-    #[link(name = "mfplat")]
-    extern "system" {
-        fn MFTEnumEx(category: GUID, flags: u32, input: *const TypeInfo, output: *const TypeInfo, activates: *mut *mut *mut core::ffi::c_void, count: *mut u32) -> i32;
-    }
-    // MFT_CATEGORY_VIDEO_DECODER, MFMediaType_Video, and the format's FOURCC GUID (MFVideoFormat_HEVC = 'HEVC').
-    let category = GUID { data1: 0xd6c02d4b, data2: 0x6833, data3: 0x45b4, data4: [0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91] };
-    let base = [0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71];
-    let video = GUID { data1: 0x73646976, data2: 0, data3: 0x10, data4: base };
-    let input = TypeInfo { major: video, sub: GUID { data1: u32::from_le_bytes(*fourcc), data2: 0, data3: 0x10, data4: base } };
-    let mut list: *mut *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut count = 0u32;
-    // SAFETY: MFTEnumEx fills a CoTaskMem array of IMFActivate pointers; each is released and the array freed.
-    unsafe {
-        let hr = MFTEnumEx(category, 0x3f /* MFT_ENUM_FLAG_ALL */, &input, std::ptr::null(), &mut list, &mut count);
-        if hr != 0 || list.is_null() {
-            return false;
-        }
-        for i in 0..count as usize {
-            let item = *list.add(i);
-            if !item.is_null() {
-                // IUnknown::Release, the third entry of the vtable.
-                let vtbl = *(item as *const *const usize);
-                let release: extern "system" fn(*mut core::ffi::c_void) -> u32 = std::mem::transmute(*vtbl.add(2));
-                release(item);
-            }
-        }
-        CoTaskMemFree(list as _);
-    }
-    count > 0
 }
 
 #[tauri::command]
@@ -482,14 +449,7 @@ pub fn capture_folders() -> Value {
     json!({
         "shots": folder(false).map(|p| p.to_string_lossy().to_string()),
         "videos": folder(true).map(|p| p.to_string_lossy().to_string()),
-        "hevc": windows_decodes(b"HEVC"),
-        "av1": windows_decodes(b"AV01"),
     })
-}
-
-#[tauri::command]
-pub fn capture_get_hevc() -> Result<(), String> {
-    shell_open(Path::new("ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7"))
 }
 
 fn shell_open(target: &Path) -> Result<(), String> {
@@ -556,13 +516,6 @@ mod tests {
         assert_eq!(safe_name("a/b:c*"), "abc");
         assert_eq!(safe_name(".."), "GpuVM");
         assert_eq!(safe_name("  "), "GpuVM");
-    }
-
-    #[test]
-    fn decoders() {
-        assert!(windows_decodes(b"H264"));
-        let _ = windows_decodes(b"HEVC");
-        assert!(!windows_decodes(b"ZZZZ"));
     }
 
     #[test]
