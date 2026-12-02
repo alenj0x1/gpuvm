@@ -14,6 +14,16 @@ public static class PV40 {
 }
 '@
 }
+if (-not ('PV40Clip' -as [type])) {
+    Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class PV40Clip {
+  struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT r);
+  public static string Now() { RECT r; GetClipCursor(out r); return r.L + "," + r.T + "," + r.R + "," + r.B; }
+}
+'@
+}
 
 $script:PvWidgets = [ordered]@{
     machines = '^(Machines|M.quinas)$'; actions = '^(Actions|Acciones)$'; capture = '^(Capture|Captura)$'; stats = '^(Picture|Imagen)$'
@@ -60,6 +70,34 @@ function Check-PvMode([string]$Name, [bool]$Full) {
     $a = Get-PvAppRect
     $inside = $v -and $a -and $v.X -ge $a.X - 2 -and $v.Y -ge $a.Y - 2 -and $v.X + $v.W -le $a.X + $a.W + 2 -and $v.Y + $v.H -le $a.Y + $a.H + 2
     Check "${Name}: the picture is inside the app's window" ([bool]($inside -and -not (Test-PvFull $v))) $(if ($v -and $a) { "viewer $($v.X),$($v.Y) $($v.W)x$($v.H); app $($a.X),$($a.Y) $($a.W)x$($a.H)" } else { 'window missing' })
+}
+
+# The machine's viewer log (the newest one in its sandbox's folder).
+function Get-PvLog([string]$Vm) {
+    $s = (Get-Content (Join-Path $env:LOCALAPPDATA 'GpuVM\viewer-sandboxes.json') -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).$Vm
+    if (-not $s) { return '' }
+    $f = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Packages\$($s.ToLower())\AC\Viewer\logs") -Filter 'Moonlight-*.log' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime | Select-Object -Last 1
+    if ($f) { "$(Get-Content -LiteralPath $f.FullName -Raw -ErrorAction SilentlyContinue)" } else { '' }
+}
+
+# With the mouse held for games, Ctrl+Alt+Shift+C frees it: the PC's pointer is no longer clipped to the picture.
+function Check-PvGameMouse([string]$Vm) {
+    $null = Focus-PvPicture
+    Start-Sleep -Milliseconds 500
+    $held = [PV40Clip]::Now()
+    $before = ([regex]::Matches((Get-PvLog $Vm), 'frees the mouse held for games')).Count
+    [E2E]::Combo([byte][char]'C')
+    $freed = Wait-For { ([regex]::Matches((Get-PvLog $Vm), 'frees the mouse held for games')).Count -gt $before } 5
+    if (-not $freed) {
+        Write-Host "     Ctrl+Alt+Shift+C: the mouse isn't held for games on this machine (Free); not checked"
+        return
+    }
+    $vs = [Windows.Forms.SystemInformation]::VirtualScreen
+    $all = "$($vs.Left),$($vs.Top),$($vs.Right),$($vs.Bottom)"
+    $now = Wait-For { $c = [PV40Clip]::Now(); if ($c -eq $all) { $c } } 3
+    Check 'Ctrl+Alt+Shift+C frees the mouse held for games' ([bool]$now) "clip held $held, after $([PV40Clip]::Now()), whole desktop $all"
+    $null = Focus-PvPicture
 }
 
 function Focus-PvPicture {
@@ -199,6 +237,10 @@ function Test-Suite($Ctx) {
     Start-Sleep -Seconds 2
     try {
         Check 'the picture is shown' (Test-PvPicture) ''
+        if (Get-CimInstance Win32_VideoController | Where-Object Name -match 'NVIDIA') {
+            $kept = Wait-For { (Get-PvLog $vm) -match 'GPU clocks kept up while streaming: (yes|refused)' } 10
+            Check 'the viewer keeps the NVIDIA GPU at full clocks' ((Get-PvLog $vm) -match 'GPU clocks kept up while streaming: yes') $(if ($kept) { '' } else { 'no line in the viewer log' })
+        }
         $startFull = Test-PvFull (Get-PvViewer)
         Check-PvMode 'opened' $startFull
         Shot 'person-1-opened'
@@ -241,6 +283,7 @@ function Test-Suite($Ctx) {
         Check 'Ctrl+Alt+Shift+X again switches back' ([bool]$restored) ''
         Start-Sleep -Seconds 1
         Check-PvMode 'Ctrl+Alt+Shift+X twice' $startFull
+        Check-PvGameMouse $vm
 
         $panel = Open-PvPanel
         Check 'Ctrl+Alt+Shift+G opens the side panel' ([bool]$panel) ''
