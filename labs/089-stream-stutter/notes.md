@@ -45,6 +45,16 @@ Capture with the video: 169-180 fps; unfinished frames finished in ~1.6 ms, none
 of 70/255 (pure red as 135,47,71), the 4:2:0 chroma of H.264. The person chose 4:4:4 always (HEVC; the PC's GPU
 decodes HEVC 4:4:4), with recordings converted to H.264 when saved: a phase of its own.
 
+### Full colour, built and measured
+
+| check | result |
+| --- | --- |
+| viewer log | `Video stream is 1920x1080x180 (format 0x400)` (HEVC Rext 8-bit 4:4:4), bitrate 69 Mb/s once `--yuv444` is read before the default bitrate (Moonlight read it after) |
+| `color.ps1`, 4:4:4 | big patches ±1; **1-px stripes 0.2/255** (was 70), red 254,0,0 |
+| screenshot (`rec.ps1 -Key P`) of the stripes | 0.18/255: the AYUV picture read in full colour |
+| recording at 60 fps (`rec.ps1 -Key R`), video playing | H.264 High 4:2:0, 59.9 fps, saved 0.5 s after stopping; viewer 1.2-1.4 cores while recording (0.18 idle) |
+| recording at the picture's rate | Windows' encoder refuses 180 fps ("encoder-output"): saved at 120. First 93 fps (stream jitter dropped one frame in two), with a quarter-interval tolerance **119.9 fps**; saved ~27 s after a 21 s recording |
+
 ## 3. Ctrl+Alt+Shift+C
 
 The person uses the mouse **For games** (relative). Ctrl+Alt+Shift+C is Moonlight's "show cursor", a no-op there.
@@ -64,5 +74,6 @@ whole desktop and the pointer reach the other monitor.
 
 `diag.ps1` (helper and Sunshine logs), `stats.ps1` (helper 15 s lines), `watch.ps1` (GPU clocks + helper),
 `load.ps1` (a YouTube video in Edge with its own profile), `tears.py` / `where.py` (count and show tears),
-`color.ps1`, `cursor.ps1`, `boost.py`, `helper-swap.ps1` (a helper build into a running machine through the
+`color.ps1`, `cursor.ps1`, `rec.ps1` (a screenshot or recording through the viewer's shortcut, checked with ffprobe),
+`recfps.ps1` (Settings > Captures > Recordings through the app's page), `boost.py`, `helper-swap.ps1` (a helper build into a running machine through the
 agent channel, `-Restore`), `build-helper.ps1`, `open.ps1`, `shot.ps1`, `timer.ps1`. All need an elevated shell.
