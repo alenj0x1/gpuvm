@@ -105,6 +105,7 @@ Una línea por laboratorio, agrupados por tema. Un laboratorio marcado **script*
 - **057 (adoptado en parte):** a partir de una sesión de agente de una hora, el ayudante de captura ahora se reinicia en 1,4–2,0 s tras una caída; esperar la copia bajó los destellos negros de 80 a 37,5 por minuto sin quitarlos.
 - **063 (adoptado):** las bandas negras eran cuadros que Windows entregaba antes de terminarlos (alfa 0); el ayudante copia de nuevo un cuadro hasta que está completo, y los destellos bajaron a 0–2 por corrida sin costo medible.
 - **066 (sin conclusión):** la revisión de cuadros sin terminar no explica la menor fluidez a 60 FPS (52,0 vs 53,4 actualizaciones/s); un panel de red abierto explica una parte, y los tirones de 3–23 % siguen sin explicación.
+- **089 (adoptado):** una máquina que se ponía lenta y mostraba tirones después de un rato: la GPU NVIDIA del PC bajaba a ~210 MHz porque el driver no cuenta el trabajo de una máquina, y la captura caía a ~60 fps. El visor mantiene la GPU a toda velocidad mientras transmite, y el ayudante también espera los cuadros limpiados a un color opaco: los tirones pasaron de 54 por minuto a ninguno en 3 minutos de video. El color del stream era exacto en zonas grandes, pero el detalle de color de 1 px se desviaba 70 de 255 (4:2:0), así que el stream ahora es 4:4:4.
 
 #### Visor
 
