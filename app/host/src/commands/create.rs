@@ -263,12 +263,9 @@ fn build_base(path: &Path, image_file: &str, index: u32, ctx: &mut Ctx) -> Resul
         std::fs::create_dir_all(Path::new(&efi.root).join(r"EFI\Microsoft\Boot")).map_err(|e| format!("Couldn't prepare the boot volume: {e}"))?;
         let bcdboot = |offline: bool| {
             use std::os::windows::process::CommandExt;
-            let mut cmd = std::process::Command::new(paths::system_exe("bcdboot.exe"));
-            cmd.arg(os.path.join("Windows")).arg("/s").arg(efi.root.trim_end_matches('\\')).args(["/f", "UEFI"]);
-            if offline {
-                cmd.arg("/offline");
-            }
-            cmd.stdin(std::process::Stdio::null()).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())
+            std::process::Command::new(paths::system_exe("bcdboot.exe"))
+                .arg(os.path.join("Windows")).arg("/s").arg(efi.root.trim_end_matches('\\')).args(["/f", "UEFI"]).args(offline.then_some("/offline"))
+                .stdin(std::process::Stdio::null()).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())
         };
         let mut out = bcdboot(true)?;
         if out.status.code() == Some(87) {
@@ -642,6 +639,10 @@ fn copy_state(name: &str, template: &str, config: &Value, dir: &Path, meta: &Val
         "guest": super::guest_password::for_copy(&meta["guest"]),
         "pendingRename": true,
     });
+    // reset_cloned_identity removed the template's certificate: the copy's own is pinned on its first open.
+    if let Some(s) = saved["streaming"].as_object_mut() {
+        s.shift_remove("certSha256");
+    }
     if js::truthy(&meta["gamepad"]) {
         saved["gamepad"] = json!(super::inside::ps_string(&meta["gamepad"]));
     }
@@ -1020,7 +1021,7 @@ mod copies {
 
     #[test]
     fn a_copy_of_an_agent_template_is_born_an_agent_machine_and_isolated() {
-        let meta = json!({ "use": "agent", "agentSignInAs": "own", "pendingApps": "vlc", "installedApps": ["7zip"], "guest": { "user": "gpuvm" }, "streaming": { "provider": "sunshine" } });
+        let meta = json!({ "use": "agent", "agentSignInAs": "own", "pendingApps": "vlc", "installedApps": ["7zip"], "guest": { "user": "gpuvm" }, "streaming": { "provider": "sunshine", "certSha256": "a".repeat(64) } });
         let mut config = json!({ "vm": { "network": { "isolation": false } }, "streaming": { "disableHyperVVideo": true } });
         agent_copy_config(&mut config);
         assert_eq!((config["vm"]["network"]["isolation"].clone(), config["streaming"]["disableHyperVVideo"].clone()), (json!(true), json!(false)));
@@ -1031,6 +1032,7 @@ mod copies {
         assert_eq!((s["pendingApps"].clone(), s["installedApps"].clone()), (json!(["vlc"]), json!(["7zip"])));
         assert!(s["disposable"]["createdAt"].is_string() && s["disposable"]["startedAt"].is_null());
         assert!(s.get("streamingFromTemplate").is_none(), "a template never updated sets Sunshine up again");
+        assert_eq!(s["streaming"], json!({ "provider": "sunshine" }), "the copy's Sunshine makes a new certificate");
 
         let plain = json!({ "guest": { "user": "gpuvm" } });
         let other = copy_state("c2", "tpl", &json!({}), Path::new(r"C:\GpuVM\c2"), &plain, Value::Null, false, false, &Map::new());
