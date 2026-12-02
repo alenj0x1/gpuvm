@@ -240,6 +240,9 @@ function Test-Suite($Ctx) {
         if (Get-CimInstance Win32_VideoController | Where-Object Name -match 'NVIDIA') {
             $kept = Wait-For { (Get-PvLog $vm) -match 'GPU clocks kept up while streaming: (yes|refused)' } 10
             Check 'the viewer keeps the NVIDIA GPU at full clocks' ((Get-PvLog $vm) -match 'GPU clocks kept up while streaming: yes') $(if ($kept) { '' } else { 'no line in the viewer log' })
+            # VIDEO_FORMAT_MASK_YUV444 (Limelight.h): full colour where the GPU decodes it.
+            $format = [regex]::Match((Get-PvLog $vm), 'Video stream is \S+ \(format 0x([0-9a-fA-F]+)\)').Groups[1].Value
+            Check 'the picture streams in full colour (4:4:4)' ($format -and (([Convert]::ToInt32($format, 16) -band 0xCC04) -ne 0)) "format 0x$format"
         }
         $startFull = Test-PvFull (Get-PvViewer)
         Check-PvMode 'opened' $startFull
@@ -268,6 +271,12 @@ function Test-Suite($Ctx) {
         Check 'Ctrl+Alt+Shift+R again: recording stops' ([bool]$gone) "notch: $((Get-Notch).Text)"
         $file = Wait-PvNewFile $videoDirs $vm $before '\.(mp4|mkv|mov)$' 30
         Check 'Ctrl+Alt+Shift+R: a video file is saved after stopping' ([bool]$file) $(if ($file) { $file } else { "looked in: $($videoDirs -join '; ')" })
+        if ($file) {
+            # The sample entry in the MP4: avc1 is H.264, which every Windows player opens.
+            $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file))
+            $entry = [regex]::Match($text, 'avc1|hvc1|hev1|av01').Value
+            Check 'Ctrl+Alt+Shift+R: the video is H.264' ($entry -eq 'avc1') "sample entry: $entry"
+        }
 
         $null = Focus-PvPicture
         [E2E]::Combo([byte][char]'X')
