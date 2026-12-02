@@ -3,19 +3,19 @@
     "description": "GpuVM's viewer, a fork of Moonlight PC (GPL-3.0). Its gpuvm\\publish.ps1 copies the build into viewer\\ and updates this entry.",
     "repo": "alenj0x1/gpuvm-viewer",
     "folder": "viewer",
-    "version": "v6.2.0+gpuvm.63760c28",
+    "version": "v6.2.0+gpuvm.14b448f6",
     "sha256": {
-      "GpuVMViewer.exe": "b61d32f83a16f2bb56fa2dbcc5bdcbd408a2e565b50779715060b1da57917f80"
+      "GpuVMViewer.exe": "d37c6889981b95c98a46b37867b48db470bff367ac0f459892ca8cec5050ff00"
     }
   },
   "sunshine": {
     "description": "GpuVM's Sunshine, a fork of Sunshine (GPL-3.0). Its gpuvm\\publish.ps1 copies the build into sunshine\\ and updates this entry.",
     "repo": "alenj0x1/gpuvm-sunshine",
     "folder": "sunshine",
-    "version": "v2026.914.233613+gpuvm.3698b79d",
+    "version": "v2026.914.233613+gpuvm.ea18c659",
     "sha256": {
-      "sunshine.exe": "64f310f9022efccaae05ea91e6c8c512e106bcd815bfe9cc2decbb6ebd4f129c",
-      "tools/sunshine_wgc_capture.exe": "8e6925ae884c0829a911bbb28674f534445faad058c74d7517628949f11a3be8"
+      "sunshine.exe": "9b45286c9c47118dcc80bdec01b85f4ecebaa9ef4905cfc19aa7637e37adeb55",
+      "tools/sunshine_wgc_capture.exe": "edbb3ac40aded63fcfdc235512b0ee8d225cbde821094d85703df0c167e4df0f"
     }
   }
 }
