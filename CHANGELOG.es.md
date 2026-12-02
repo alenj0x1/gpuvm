@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## Sin publicar
+## [Sin publicar]
 
 ### Cambiado
 - **Color completo.** La imagen se transmite en 4:4:4: el texto de color, las líneas finas y los detalles pequeños conservan su color (con 4:2:0, una línea roja de 1 píxel salía gris rosado). Donde la GPU de este PC no puede decodificarlo, la imagen sigue en 4:2:0. El bitrate por defecto se duplica para eso, dentro de este PC.
