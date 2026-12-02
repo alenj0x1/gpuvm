@@ -45,12 +45,35 @@ Capture with the video: 169-180 fps; unfinished frames finished in ~1.6 ms, none
 of 70/255 (pure red as 135,47,71), the 4:2:0 chroma of H.264. The person chose 4:4:4 always (HEVC; the PC's GPU
 decodes HEVC 4:4:4), with recordings converted to H.264 when saved: a phase of its own.
 
+### Full colour, built and measured
+
+| check | result |
+| --- | --- |
+| viewer log | `Video stream is 1920x1080x180 (format 0x400)` (HEVC Rext 8-bit 4:4:4), bitrate 69 Mb/s once `--yuv444` is read before the default bitrate (Moonlight read it after) |
+| `color.ps1`, 4:4:4 | big patches ±1; **1-px stripes 0.2/255** (was 70), red 254,0,0 |
+| screenshot (`rec.ps1 -Key P`) of the stripes | 0.18/255: the AYUV picture read in full colour |
+| recording at 60 fps (`rec.ps1 -Key R`), video playing | H.264 High 4:2:0, 59.9 fps, saved 0.5 s after stopping; viewer 1.2-1.4 cores while recording (0.18 idle) |
+| recording at the picture's rate | Windows' encoder refuses 180 fps ("encoder-output"): saved at 120. First 93 fps (stream jitter dropped one frame in two), with a quarter-interval tolerance **119.9 fps**; saved ~27 s after a 21 s recording |
+
 ## 3. Ctrl+Alt+Shift+C
 
 The person uses the mouse **For games** (relative). Ctrl+Alt+Shift+C is Moonlight's "show cursor", a no-op there.
 Before 1.4.0 the sandboxed viewer couldn't clip the pointer, so it escaped anyway; since 1.4.0 the app clips it.
 It now frees the mouse like Ctrl+Alt+Shift+Z: `cursor.ps1` saw the clip go from the main screen (0-1920) to the
 whole desktop and the pointer reach the other monitor.
+
+## 4. What the e2e run found
+
+- **Copies of a template refused at open** ("showed another certificate"): the template kept the Sunshine certificate
+  pinned for the machine it was made from (`certSha256`), while each copy's Sunshine makes a new one. Fixed: the
+  template doesn't keep it and copies of older templates drop it. It also made the template's update fail.
+- **A machine without a GPU streams 4:2:0**: its CPU encoder (libx264) offers H.264 only, whose 4:4:4 this RTX 4060
+  can't decode, so the viewer takes 4:2:0 (never CPU decoding). Sunshine streams ~27 Mb/s, as before: Moonlight's own
+  check halves the 4:4:4 default bitrate when no 4:4:4 format is left (the 69 Mb/s viewer log line comes earlier).
+- **Deny on the administrator card, sometimes late** (`prompt-deny.ps1` opens a prompt and answers No through the
+  secure desktop, GpuVM's fallback; the console can't answer, only the app): on the 4-core machine without a GPU, answering through the secure
+  desktop takes ~8 s at rest, and over 15 s with the CPU stream running, so the first try can time out and the
+  retry passes. Not from this work.
 
 ## Pitfalls met here
 
@@ -64,5 +87,6 @@ whole desktop and the pointer reach the other monitor.
 
 `diag.ps1` (helper and Sunshine logs), `stats.ps1` (helper 15 s lines), `watch.ps1` (GPU clocks + helper),
 `load.ps1` (a YouTube video in Edge with its own profile), `tears.py` / `where.py` (count and show tears),
-`color.ps1`, `cursor.ps1`, `boost.py`, `helper-swap.ps1` (a helper build into a running machine through the
+`color.ps1`, `cursor.ps1`, `rec.ps1` (a screenshot or recording through the viewer's shortcut, checked with ffprobe),
+`recfps.ps1` (Settings > Captures > Recordings through the app's page), `prompt-deny.ps1`, `boost.py`, `helper-swap.ps1` (a helper build into a running machine through the
 agent channel, `-Restore`), `build-helper.ps1`, `open.ps1`, `shot.ps1`, `timer.ps1`. All need an elevated shell.

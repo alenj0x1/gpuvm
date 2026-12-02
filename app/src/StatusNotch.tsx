@@ -35,6 +35,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 const NOTICE: Record<string, { text: () => string; icon: Icon; warn?: boolean }> = {
   shot: { text: () => t("Screenshot saved"), icon: IconCamera },
   recording: { text: () => t("Recording saved"), icon: IconVideo },
+  saving: { text: () => t("Saving the recording…"), icon: IconLoader2 },
   replay: { text: () => t("Clip saved"), icon: IconMovie },
   "replay-off": { text: () => t("Turn on the last 30 s in Settings"), icon: IconHistoryOff, warn: true },
   "disk-full": { text: () => t("The disk is full"), icon: IconAlertTriangle, warn: true },

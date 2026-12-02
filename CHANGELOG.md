@@ -8,9 +8,14 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ## Unreleased
 
+### Changed
+- **Full colour.** The picture streams in 4:4:4: coloured text, thin lines and small details keep their colour (with 4:2:0, a 1-pixel red line came out pinkish grey). Where this PC's GPU can't decode it, the picture stays 4:2:0. The default bitrate doubles for it, within this PC.
+- Recordings and last-30-second clips are saved as H.264, which any player opens, without Microsoft's HEVC extension: at 60 fps while recording, or at the picture's own rate after you stop (**Settings → Captures → Recordings**). Screenshots keep the full colour. The **HEVC videos** setting is gone.
+
 ### Fixed
 - After a while streaming, a machine slowed down (the picture dropping from 180 to 60-100 frames a second) and showed black or grey wedges for a frame, mostly with a video playing. NVIDIA's driver doesn't count a machine's work when it picks the GPU's speed, so it lowered it to ~210 MHz and the machine couldn't draw in time. The viewer now keeps the GPU at full speed while it streams, and the capture in the machine waits for frames Windows hasn't finished drawing also when they are cleared to an opaque colour.
 - With the mouse **For games**, **Ctrl+Alt+Shift+C** did nothing and the pointer stayed inside the viewer; it now frees the mouse, like **Ctrl+Alt+Shift+Z**.
+- A template made from a machine that had been opened kept that machine's streaming certificate, so its copies (agent machines included) were refused when opened ("showed another certificate") and updating the template failed. Each copy now keeps its own certificate.
 
 ## [1.4.0] - 2026-12-01
 

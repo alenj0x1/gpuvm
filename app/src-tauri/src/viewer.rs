@@ -948,11 +948,6 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
     }
     arguments.push("--display-mode".into());
     arguments.push("windowed".into());
-    // Recordings keep the stream's codec: HEVC files don't open in Windows' players without the Store extension, so auto picks H.264 there.
-    if !arguments.iter().any(|a| a == "--video-codec") && !crate::capture::windows_decodes(b"HEVC") {
-        arguments.push("--video-codec".into());
-        arguments.push("H.264".into());
-    }
     if let Some((hwnd, x, y, w, h)) = content_rect(app) {
         arguments.push("--gpuvm-embed".into());
         arguments.push(format!("{hwnd},{x},{y},{w},{h}"));

@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
 
 pub const LABEL: &str = "status-notch";
-const NOTICES: &[&str] = &["shot", "recording", "replay", "replay-off", "disk-full", "error"];
+const NOTICES: &[&str] = &["shot", "recording", "saving", "replay", "replay-off", "disk-full", "error"];
 const NOTICE_MS: u64 = 2500;
 const RECORDING_NOTICE_WAIT_MS: u64 = 1200;
 /// When each machine's viewer last closed or lost its stream.

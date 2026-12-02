@@ -172,7 +172,7 @@ The **Capture** widget and these shortcuts work on the machine's picture:
 | **Ctrl+Alt+Shift+R** | Starts or stops recording. |
 | **Ctrl+Alt+Shift+B** | Saves the last 30 seconds. |
 
-They are saved without re-encoding, in `Pictures\GpuVM\<machine>` and `Videos\GpuVM\<machine>`; those of a machine with a [password lock](/docs/lock/#captures) stay inside its encrypted disk instead. **Settings → Captures** changes the folders and turns on **Save the last 30 s** (off by default: the viewer keeps those seconds in memory, about 130 MB at 35 Mb/s).
+They are saved in `Pictures\GpuVM\<machine>` and `Videos\GpuVM\<machine>`; those of a machine with a [password lock](/docs/lock/#captures) stay inside its encrypted disk instead. Screenshots keep the picture's full colour. Videos are saved as H.264, which any player opens: the picture streams in full colour (4:4:4), so it is turned into H.264 on this PC's processor, at 60 fps while recording, or at the picture's own rate (up to 120 fps) after you stop, which takes a moment. **Settings → Captures** picks that rate, changes the folders and turns on **Save the last 30 s** (off by default: the viewer keeps those seconds in memory, about 260 MB at 70 Mb/s).
 
 ## Status notch
 
@@ -375,7 +375,7 @@ The copy only goes from this PC to the disk. Before writing, GpuVM checks that t
   - **Open machines on** (with more than one monitor): Windows' main monitor (the default) or a monitor by its name. Each machine can have its own in its options. In full screen, the machine's picture goes to that monitor.
   - **Lock after inactivity:** how long a machine with a [password lock](/docs/lock/#when-it-locks) can go unused before it shuts down and locks: **Never**, 5, 15 or 30 minutes (the default), 1 or 2 hours. On Windows Home it says the lock needs another edition.
 - **Agents:** **Take control**, **Time to answer** and **Session limit**. See [Agents](/docs/agents/).
-- **Captures:** the screenshots and videos folders and **Save the last 30 s** ([Captures](#captures)).
+- **Captures:** the screenshots and videos folders, **Save the last 30 s** and the **Recordings** rate ([Captures](#captures)).
 - **Service**, the Windows service that runs the machines for the app:
   - **With GpuVM** (the default): it starts when GpuVM opens and stops when it quits, once what it was doing is finished (shutting the machines down, a machine being created).
   - **With Windows**: it starts with Windows.

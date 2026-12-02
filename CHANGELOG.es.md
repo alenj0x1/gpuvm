@@ -8,9 +8,14 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ## Sin publicar
 
+### Cambiado
+- **Color completo.** La imagen se transmite en 4:4:4: el texto de color, las líneas finas y los detalles pequeños conservan su color (con 4:2:0, una línea roja de 1 píxel salía gris rosado). Donde la GPU de este PC no puede decodificarlo, la imagen sigue en 4:2:0. El bitrate por defecto se duplica para eso, dentro de este PC.
+- Las grabaciones y los clips de los últimos 30 s se guardan en H.264, que cualquier reproductor abre, sin la extensión HEVC de Microsoft: a 60 fps mientras grabas, o al ritmo de la imagen después de detener (**Ajustes → Capturas → Grabaciones**). Las capturas conservan el color completo. Se quitó el ajuste **Videos en HEVC**.
+
 ### Corregido
 - Después de un rato en el stream, una máquina se ponía lenta (la imagen bajaba de 180 a 60-100 cuadros por segundo) y mostraba cuñas negras o grises durante un cuadro, sobre todo con un video reproduciéndose. El driver de NVIDIA no cuenta el trabajo de una máquina al elegir la velocidad de la GPU, así que la bajaba a ~210 MHz y la máquina no alcanzaba a dibujar a tiempo. El visor ahora mantiene la GPU a toda velocidad mientras transmite, y la captura en la máquina espera los cuadros que Windows no terminó de dibujar también cuando se limpian a un color opaco.
 - Con el mouse **Para juegos**, **Ctrl+Alt+Shift+C** no hacía nada y el puntero se quedaba dentro del visor; ahora libera el mouse, como **Ctrl+Alt+Shift+Z**.
+- Una plantilla creada desde una máquina que ya se había abierto guardaba el certificado de streaming de esa máquina, así que sus copias (incluidas las de agentes) se rechazaban al abrirlas («showed another certificate») y actualizar la plantilla fallaba. Ahora cada copia guarda su propio certificado.
 
 ## [1.4.0] - 2026-12-01
 

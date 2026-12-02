@@ -105,6 +105,7 @@ One line per lab, grouped by subject. A lab marked **script** keeps the measurem
 - **057 (partly adopted):** from a one-hour agent session, the capture helper now restarts in 1.4–2.0 s after a crash; waiting for the copy cut black flashes from 80 to 37.5 per minute without removing them.
 - **063 (adopted):** black bands were frames Windows handed over before finishing them (alpha 0); the helper copies a frame again until it is complete, and flashes fell to 0–2 per run at no measurable cost.
 - **066 (inconclusive):** the unfinished-frame check doesn't explain the weaker 60 FPS smoothness (52.0 vs 53.4 updates/s); an open network panel explains part of it, and 3–23 % stutter is still unexplained.
+- **089 (adopted):** a machine that slowed down and tore after a while: the PC's NVIDIA GPU dropped to ~210 MHz because the driver doesn't count a machine's work, and the capture fell to ~60 fps. The viewer keeps the GPU at full clocks while it streams, and the helper also waits for frames cleared to an opaque colour: tears went from 54 a minute to none in 3 minutes of video. Colour through the stream was exact in large areas but 1-px colour detail was off by 70 of 255 (4:2:0), so the stream is now 4:4:4.
 
 #### Viewer
 

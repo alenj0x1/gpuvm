@@ -768,6 +768,9 @@ pub fn stream_arguments(address: &str, host_id: &str, client: &Map<String, Value
         };
         a.extend(["--video-codec".into(), known.to_string()]);
     }
+    // Full colour (4:4:4): sharp coloured text and lines. The viewer falls back to 4:2:0 where the PC's GPU can't
+    // decode it (lab 089).
+    a.push("--yuv444".into());
     for (key, flag) in [("vsync", "vsync"), ("framePacing", "frame-pacing"), ("performanceOverlay", "performance-overlay")] {
         let v = get(key);
         if !v.is_null() {
@@ -1375,10 +1378,10 @@ mod tests {
     fn stream_arguments_follow_the_module() {
         let client = json!({ "app": "Desktop", "resolution": "1920x1080", "fps": 60, "bitrateKbps": 0, "codec": "auto", "vsync": false, "framePacing": false, "mouse": "capture", "displayMode": "fullscreen" });
         let a = stream_arguments("172.20.0.2", "AB-12", client.as_object().unwrap()).unwrap();
-        assert_eq!(a, ["stream", "172.20.0.2", "\"Desktop\"", "--resolution", "1920x1080", "--fps", "60", "--no-vsync", "--no-frame-pacing", "--no-absolute-mouse", "--display-mode", "fullscreen", "--capture-system-keys", "fullscreen", "--gpuvm-host-id", "AB-12"]);
+        assert_eq!(a, ["stream", "172.20.0.2", "\"Desktop\"", "--resolution", "1920x1080", "--fps", "60", "--yuv444", "--no-vsync", "--no-frame-pacing", "--no-absolute-mouse", "--display-mode", "fullscreen", "--capture-system-keys", "fullscreen", "--gpuvm-host-id", "AB-12"]);
         let b = json!({ "app": "Steam Big", "codec": "HEVC", "bitrateKbps": 40000, "vsync": true, "mouse": "absolute", "captureSystemKeys": "never" });
         let b = stream_arguments("ip", "", b.as_object().unwrap()).unwrap();
-        assert_eq!(b, ["stream", "ip", "\"Steam Big\"", "--bitrate", "40000", "--video-codec", "HEVC", "--vsync", "--absolute-mouse", "--capture-system-keys", "never"]);
+        assert_eq!(b, ["stream", "ip", "\"Steam Big\"", "--bitrate", "40000", "--video-codec", "HEVC", "--yuv444", "--vsync", "--absolute-mouse", "--capture-system-keys", "never"]);
         assert!(stream_arguments("ip", "", json!({ "app": "a\"b" }).as_object().unwrap()).unwrap_err().contains("Invalid Moonlight app name"));
     }
 

@@ -172,7 +172,7 @@ El widget **Captura** y estos atajos funcionan sobre la imagen de la máquina:
 | **Ctrl+Alt+Shift+R** | Empieza o detiene la grabación. |
 | **Ctrl+Alt+Shift+B** | Guarda los últimos 30 segundos. |
 
-Se guardan sin volver a codificar, en `Pictures\GpuVM\<máquina>` y `Videos\GpuVM\<máquina>` (Imágenes y Videos); las de una máquina con [bloqueo con contraseña](/docs/es/lock/#capturas) se quedan dentro de su disco cifrado. **Ajustes → Capturas** cambia las carpetas y activa **Guardar los últimos 30 s** (desactivado por defecto: el visor guarda esos segundos en memoria, unos 130 MB a 35 Mb/s).
+Se guardan en `Pictures\GpuVM\<máquina>` y `Videos\GpuVM\<máquina>` (Imágenes y Videos); las de una máquina con [bloqueo con contraseña](/docs/es/lock/#capturas) se quedan dentro de su disco cifrado. Las capturas conservan el color completo de la imagen. Los videos se guardan en H.264, que cualquier reproductor abre: la imagen se transmite con color completo (4:4:4), así que se convierte a H.264 en el procesador de este PC, a 60 fps mientras grabas, o al ritmo de la imagen (hasta 120 fps) después de detener, lo que tarda un momento. **Ajustes → Capturas** elige ese ritmo, cambia las carpetas y activa **Guardar los últimos 30 s** (desactivado por defecto: el visor guarda esos segundos en memoria, unos 260 MB a 70 Mb/s).
 
 ## Muesca de estado
 
@@ -375,7 +375,7 @@ La copia solo va de este equipo al disco. Antes de escribir, GpuVM revisa que el
   - **Abrir las máquinas en** (con más de un monitor): el monitor principal de Windows (el predeterminado) o un monitor por su nombre. Cada máquina puede tener el suyo en sus opciones. En pantalla completa, la imagen de la máquina va a ese monitor.
   - **Bloquear tras inactividad:** cuánto tiempo puede pasar sin uso una máquina con [bloqueo con contraseña](/docs/es/lock/#cuándo-se-bloquea) antes de apagarse y bloquearse: **Nunca**, 5, 15 o 30 minutos (por defecto), 1 o 2 horas. En Windows Home indica que el bloqueo necesita otra edición.
 - **Agentes:** **Tomar el control**, **Tiempo para responder** y **Límite por sesión**. Consulta [Agentes](/docs/es/agents/).
-- **Capturas:** las carpetas de capturas y videos, y **Guardar los últimos 30 s** ([Capturas](#capturas)).
+- **Capturas:** las carpetas de capturas y videos, **Guardar los últimos 30 s** y el ritmo de las **Grabaciones** ([Capturas](#capturas)).
 - **Servicio**, el servicio de Windows que maneja las máquinas para la app:
   - **Con GpuVM** (el predeterminado): se enciende al abrir GpuVM y se apaga al salir, cuando termina lo que estaba haciendo (apagar las máquinas, una máquina que se está creando).
   - **Con Windows:** se enciende con Windows.

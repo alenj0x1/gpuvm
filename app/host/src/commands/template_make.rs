@@ -65,7 +65,7 @@ fn make(name: &str, vm_name: &str, saved: &Value, source: &Path, dir: &Path, ctx
     disk::compact(&target)?;
     set_read_only(&target, true);
     let streaming = match saved["streaming"].as_object() {
-        Some(s) => Value::Object(s.iter().filter(|(k, _)| !["pairedClient", "pairedAt", "viewerPairing"].iter().any(|x| x.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect()),
+        Some(s) => Value::Object(s.iter().filter(|(k, _)| !["pairedClient", "pairedAt", "viewerPairing", "certSha256"].iter().any(|x| x.eq_ignore_ascii_case(k))).map(|(k, v)| (k.clone(), v.clone())).collect()),
         None => Value::Null,
     };
     let (size, _) = disk::size_of(&target)?;

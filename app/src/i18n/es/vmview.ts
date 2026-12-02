@@ -199,7 +199,6 @@ export default {
   "Main screen": "Pantalla principal",
   "Make main": "Hacer principal",
   "A screen of the machine on each monitor; the pointer moves between them": "Una pantalla de la máquina en cada monitor, el puntero pasa de una a otra",
-  "Capture": "Captura",
   "Advanced": "Avanzado",
   "Codec": "Códec",
   "The viewer picks the best one your PC can show.": "El visor elige el mejor que tu equipo puede mostrar.",
