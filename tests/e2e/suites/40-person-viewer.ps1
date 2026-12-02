@@ -240,9 +240,16 @@ function Test-Suite($Ctx) {
         if (Get-CimInstance Win32_VideoController | Where-Object Name -match 'NVIDIA') {
             $kept = Wait-For { (Get-PvLog $vm) -match 'GPU clocks kept up while streaming: (yes|refused)' } 10
             Check 'the viewer keeps the NVIDIA GPU at full clocks' ((Get-PvLog $vm) -match 'GPU clocks kept up while streaming: yes') $(if ($kept) { '' } else { 'no line in the viewer log' })
-            # VIDEO_FORMAT_MASK_YUV444 (Limelight.h): full colour where the GPU decodes it.
+            # VIDEO_FORMAT_MASK_YUV444 (Limelight.h): full colour where the GPU decodes it. A machine without a GPU
+            # encodes on its CPU in H.264 only, whose 4:4:4 this GPU can't decode: 4:2:0 there.
             $format = [regex]::Match((Get-PvLog $vm), 'Video stream is \S+ \(format 0x([0-9a-fA-F]+)\)').Groups[1].Value
-            Check 'the picture streams in full colour (4:4:4)' ($format -and (([Convert]::ToInt32($format, 16) -band 0xCC04) -ne 0)) "format 0x$format"
+            $bits = if ($format) { [Convert]::ToInt32($format, 16) } else { 0 }
+            $machineGpu = @(Get-GpuVM -Name $vm -ErrorAction SilentlyContinue)[0].Gpu
+            if ($machineGpu -and $machineGpu -ne 'none') {
+                Check 'the picture streams in full colour (4:4:4)' ([bool]($bits -band 0xCC04)) "format 0x$format"
+            } else {
+                Check 'without a GPU in the machine the picture streams in 4:2:0, decoded by this GPU' ([bool]$bits -and -not ($bits -band 0xCC04)) "format 0x$format"
+            }
         }
         $startFull = Test-PvFull (Get-PvViewer)
         Check-PvMode 'opened' $startFull
