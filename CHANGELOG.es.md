@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## [Sin publicar]
+## [1.5.0] - 2026-12-02
 
 ### Cambiado
 - **Color completo.** La imagen se transmite en 4:4:4: el texto de color, las líneas finas y los detalles pequeños conservan su color (con 4:2:0, una línea roja de 1 píxel salía gris rosado). Donde la GPU de este PC no puede decodificarlo, o la máquina no tiene GPU, la imagen sigue en 4:2:0. El bitrate por defecto se duplica para eso, dentro de este PC.
@@ -467,6 +467,7 @@ Primera versión.
 - Los instaladores de terceros están fijados por SHA-256 y se vuelven a verificar justo antes de copiarlos a la VM.
 - Las credenciales de streaming y del invitado se cifran con DPAPI.
 
+[1.5.0]: https://github.com/alenj0x1/gpuvm/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/alenj0x1/gpuvm/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/alenj0x1/gpuvm/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/alenj0x1/gpuvm/compare/v1.2.0...v1.3.0
