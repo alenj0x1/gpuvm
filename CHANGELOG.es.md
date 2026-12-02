@@ -15,6 +15,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Corregido
 - Después de un rato en el stream, una máquina se ponía lenta (la imagen bajaba de 180 a 60-100 cuadros por segundo) y mostraba cuñas negras o grises durante un cuadro, sobre todo con un video reproduciéndose. El driver de NVIDIA no cuenta el trabajo de una máquina al elegir la velocidad de la GPU, así que la bajaba a ~210 MHz y la máquina no alcanzaba a dibujar a tiempo. El visor ahora mantiene la GPU a toda velocidad mientras transmite, y la captura en la máquina espera los cuadros que Windows no terminó de dibujar también cuando se limpian a un color opaco.
 - Con el mouse **Para juegos**, **Ctrl+Alt+Shift+C** no hacía nada y el puntero se quedaba dentro del visor; ahora libera el mouse, como **Ctrl+Alt+Shift+Z**.
+- Una plantilla creada desde una máquina que ya se había abierto guardaba el certificado de streaming de esa máquina, así que sus copias (incluidas las de agentes) se rechazaban al abrirlas («showed another certificate») y actualizar la plantilla fallaba. Ahora cada copia guarda su propio certificado.
 
 ## [1.4.0] - 2026-12-01
 
