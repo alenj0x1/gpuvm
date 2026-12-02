@@ -6,6 +6,12 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## Unreleased
+
+### Fixed
+- After a while streaming, a machine slowed down (the picture dropping from 180 to 60-100 frames a second) and showed black or grey wedges for a frame, mostly with a video playing. NVIDIA's driver doesn't count a machine's work when it picks the GPU's speed, so it lowered it to ~210 MHz and the machine couldn't draw in time. The viewer now keeps the GPU at full speed while it streams, and the capture in the machine waits for frames Windows hasn't finished drawing also when they are cleared to an opaque colour.
+- With the mouse **For games**, **Ctrl+Alt+Shift+C** did nothing and the pointer stayed inside the viewer; it now frees the mouse, like **Ctrl+Alt+Shift+Z**.
+
 ## [1.4.0] - 2026-12-01
 
 ### Added
