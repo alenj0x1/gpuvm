@@ -270,12 +270,12 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             return Err(format!("{name} didn't turn off; games mode changes with it off."));
         }
         machine::set_gpu_paired(&m, games::paired(games))?;
-        let proxy = if games::dlss(games) { Some(games::nvapi_proxy()?) } else { None };
-        machine::place_nvapi(&m, proxy.as_deref())?;
+        let files = games::Files::of(games)?;
+        machine::place_games_files(&m, &files)?;
         machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(games))?;
         let mut changed = state::load(&root, name)?;
         changed["games"] = games.clone();
-        games::record_proxy(&mut changed, proxy.as_deref());
+        files.record(&mut changed);
         state::save(&root, name, &changed)
     };
     ctx.progress("Setting up Windows for games");

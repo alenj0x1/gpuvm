@@ -96,6 +96,7 @@ export interface GamesMode {
   cpuAwake: boolean;
   dlss: boolean;
   nvidiaUpdates: boolean;
+  openGl: boolean;
 }
 
 export type DisplayMode = "fullscreen" | "windowed" | "borderless";

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  IconAdjustments, IconBrandWindows, IconAlertTriangle, IconAppWindow, IconApps, IconArrowsMaximize, IconBolt, IconBoltOff, IconCheck, IconChevronRight, IconClipboardText, IconClock, IconCopy, IconCpu, IconDeviceDesktop, IconDeviceFloppy, IconDeviceGamepad2, IconDots, IconDownload, IconExternalLink, IconEye, IconEyeOff, IconFileExport, IconFolders, IconGauge, IconKey, IconLayoutBoard, IconLayoutGrid, IconLink, IconList, IconLoader2, IconNetwork, IconPalette, IconPencil, IconPlayerPause, IconPlayerPlay, IconPlayerTrackNext, IconPlugConnected, IconPlugOff, IconPlus, IconPointer, IconPower, IconRectangle, IconRefresh, IconRocket, IconRotate360, IconRefreshAlert, IconRoute2, IconScreenShare, IconSearch, IconShieldCheck, IconSparkles, IconTemplate, IconTopologyStar3, IconTrash, IconWaveSine, IconWorld, IconUser, IconUserShield,
+  IconAdjustments, IconBrandWindows, IconAlertTriangle, IconAppWindow, IconApps, IconArrowsMaximize, IconBolt, IconBoltOff, IconCheck, IconChevronRight, IconClipboardText, IconClock, IconCopy, IconCpu, IconCube, IconDeviceDesktop, IconDeviceFloppy, IconDeviceGamepad2, IconDots, IconDownload, IconExternalLink, IconEye, IconEyeOff, IconFileExport, IconFolders, IconGauge, IconKey, IconLayoutBoard, IconLayoutGrid, IconLink, IconList, IconLoader2, IconNetwork, IconPalette, IconPencil, IconPlayerPause, IconPlayerPlay, IconPlayerTrackNext, IconPlugConnected, IconPlugOff, IconPlus, IconPointer, IconPower, IconRectangle, IconRefresh, IconRocket, IconRotate360, IconRefreshAlert, IconRoute2, IconScreenShare, IconSearch, IconShieldCheck, IconSparkles, IconTemplate, IconTopologyStar3, IconTrash, IconWaveSine, IconWorld, IconUser, IconUserShield,
 } from "@tabler/icons-react";
 import type { AppInfo, CleanupLevelId, DiskBudget, SharedDiskInfo, DisplayMode, GamesMode, HostInfo, MouseMode, Sample, StreamSettings, VmOverview } from "./types";
 import { usePrefs } from "./prefs";
@@ -1046,6 +1046,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     cpuAwake: vm.options!.games?.cpuAwake ?? true,
     dlss: vm.options!.games?.dlss ?? true,
     nvidiaUpdates: vm.options!.games?.nvidiaUpdates ?? true,
+    openGl: vm.options!.games?.openGl ?? true,
     monitor: vm.client?.monitor ?? "default",
     secondMonitor: (vm.client?.secondMonitor ?? null) as string | null,
     forAgents: vm.use === "agent" || (vm.forAgents ?? false),
@@ -1081,12 +1082,13 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const gpuBlocked = vm.options!.gpuBlocked ?? null;
   const gpuBlockedKind = vm.options!.gpuBlockedKind ?? null;
   const gpuDirty = draft.gpuShared !== initial.gpuShared;
-  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"], ["cpuAwake", "cpuAwake"], ["dlss", "dlss"], ["nvidiaUpdates", "nvidiaUpdates"]] as const)
+  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"], ["cpuAwake", "cpuAwake"], ["dlss", "dlss"], ["nvidiaUpdates", "nvidiaUpdates"], ["openGl", "openGl"]] as const)
     .filter(([, k]) => draft[k] !== initial[k]).map(([name, k]) => [name, draft[k]]));
   const gamesDirty = Object.keys(gamesChanges).length > 0;
   // How Windows presents on the GPU, and DLSS's file, are written on the machine's disk with it off.
   const gamesPairing = (draft.gamesOn && draft.directGpu) !== (initial.gamesOn && initial.directGpu)
-    || (draft.gamesOn && draft.dlss) !== (initial.gamesOn && initial.dlss);
+    || (draft.gamesOn && draft.dlss) !== (initial.gamesOn && initial.dlss)
+    || (draft.gamesOn && draft.openGl) !== (initial.gamesOn && initial.openGl);
   const monitorDirty = draft.monitor !== initial.monitor;
   const screensDirty = draft.secondMonitor !== initial.secondMonitor;
   const agentDirty = draft.forAgents !== initial.forAgents || draft.agentUser !== initial.agentUser;
@@ -1185,6 +1187,17 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 : t("The machine's processors sleep when idle, as Windows does by default.")}
                 below={draft.cpuAwake ? <OptionWarn>{t("Uses more of your PC's processor while the machine is on, also when nothing is playing.")}</OptionWarn> : undefined}>
                 <Segmented value={draft.cpuAwake} onChange={(cpuAwake) => setDraft({ ...draft, cpuAwake })} options={[
+                  { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
+                  { value: false, label: t("Off|option") },
+                ]} />
+              </OptionRow>
+            )}
+            {draft.gamesOn && (
+              <OptionRow sub icon={<IconCube size={17} />} title={t("OpenGL and Vulkan")} desc={draft.openGl
+                ? t("Games and apps made for OpenGL or Vulkan draw on your PC's GPU.")
+                : t("OpenGL apps draw with the processor and Vulkan games don't start, as in a machine without games mode.")}
+                below={draft.openGl ? <OptionWarn>{t("GpuVM replaces NVIDIA's OpenGL and Vulkan file in the machine with its own, which loads NVIDIA's. Some anti-cheat systems may refuse it.")}</OptionWarn> : undefined}>
+                <Segmented value={draft.openGl} onChange={(openGl) => setDraft({ ...draft, openGl })} options={[
                   { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
                   { value: false, label: t("Off|option") },
                 ]} />

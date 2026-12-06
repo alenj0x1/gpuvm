@@ -4,7 +4,7 @@
 use serde_json::{json, Map, Value};
 
 /// The options, each with what it is when games mode is turned on and the option isn't named.
-pub const OPTIONS: &[(&str, bool)] = &[("directGpu", true), ("cpuAwake", true), ("dlss", true), ("nvidiaUpdates", true)];
+pub const OPTIONS: &[(&str, bool)] = &[("directGpu", true), ("cpuAwake", true), ("dlss", true), ("nvidiaUpdates", true), ("openGl", true)];
 
 /// Where the agent in the machine reads the choices it applies at every start (its protected folder).
 pub const GUEST_FILE: &str = r"ProgramData\GpuVM\Agent\games.json";
@@ -53,9 +53,14 @@ pub fn dlss(games: &Value) -> bool {
     on_with(games, "dlss")
 }
 
+/// Whether GpuVM's OpenGL/Vulkan bridge is in the machine's driver copy, which OpenGL and Vulkan need to reach the GPU.
+pub fn gl_bridge(games: &Value) -> bool {
+    on_with(games, "openGl")
+}
+
 /// Whether a change from `before` to `after` is made on the machine's disk, with it off.
 pub fn on_disk(before: &Value, after: &Value) -> bool {
-    paired(before) != paired(after) || dlss(before) != dlss(after)
+    paired(before) != paired(after) || dlss(before) != dlss(after) || gl_bridge(before) != gl_bridge(after)
 }
 
 /// What the agent in the machine applies: everything off, as Windows has it, unless games mode is on. NVIDIA's
@@ -65,26 +70,54 @@ pub fn guest_file(games: &Value) -> Vec<u8> {
     serde_json::to_vec(&json!({ "cpuAwake": on_with(games, "cpuAwake"), "dlss": dlss(games), "nvidiaUpdates": updates })).unwrap_or_default()
 }
 
-/// What the machine's file records of the proxy in its Windows (`nvapiProxy`), to know when this GpuVM ships another.
-pub fn proxy_hash(bytes: &[u8]) -> String {
-    crate::wire::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
+/// GpuVM's files a machine's Windows has for its games mode: the nvapi proxy (DLSS) and the OpenGL/Vulkan bridge
+/// (64 and 32 bits), each only when its option is on.
+#[derive(Default)]
+pub struct Files {
+    pub nvapi: Option<Vec<u8>>,
+    pub gl: Option<[Vec<u8>; 2]>,
 }
 
-/// The machine's file after the proxy went in (`proxy`) or out.
-pub fn record_proxy(saved: &mut Value, proxy: Option<&[u8]>) {
-    match (proxy, saved.as_object_mut()) {
-        (Some(p), _) => saved["nvapiProxy"] = json!(proxy_hash(p)),
-        (None, Some(o)) => {
-            o.remove("nvapiProxy");
-        }
-        _ => {}
+impl Files {
+    /// The ones `games` needs, as this GpuVM ships them (guest\nvapi\dist and guest\glbridge\dist).
+    pub fn of(games: &Value) -> Result<Files, String> {
+        let guest = crate::core::paths::repo_root().join("guest");
+        let read = |path: std::path::PathBuf| std::fs::read(&path).map_err(|e| format!("A file games mode needs isn't in this GpuVM build ({}: {e}).", path.display()));
+        let nvapi = if dlss(games) { Some(read(guest.join("nvapi").join("dist").join("nvapi64.dll"))?) } else { None };
+        let gl = if gl_bridge(games) {
+            let dist = guest.join("glbridge").join("dist");
+            Some([read(dist.join("nvoglv64.dll"))?, read(dist.join("nvoglv32.dll"))?])
+        } else {
+            None
+        };
+        Ok(Files { nvapi, gl })
     }
-}
 
-/// The nvapi proxy this GpuVM ships (guest\nvapi\dist, built by guest\nvapi\build.cmd).
-pub fn nvapi_proxy() -> Result<Vec<u8>, String> {
-    let path = crate::core::paths::repo_root().join("guest").join("nvapi").join("dist").join("nvapi64.dll");
-    std::fs::read(&path).map_err(|e| format!("DLSS's file isn't in this GpuVM build ({}: {e}).", path.display()))
+    pub fn any(&self) -> bool {
+        self.nvapi.is_some() || self.gl.is_some()
+    }
+
+    pub fn gl(&self) -> Option<[&[u8]; 2]> {
+        self.gl.as_ref().map(|[a, b]| [a.as_slice(), b.as_slice()])
+    }
+
+    /// What the machine's file records of them (`gamesFiles`), to know when this GpuVM ships others.
+    pub fn hash(&self) -> String {
+        let mut all = Vec::new();
+        for part in [self.nvapi.as_deref(), self.gl.as_ref().map(|g| g[0].as_slice()), self.gl.as_ref().map(|g| g[1].as_slice())] {
+            all.extend_from_slice(&crate::wire::sha256(part.unwrap_or_default()));
+        }
+        crate::wire::sha256(&all).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The machine's file after these went in.
+    pub fn record(&self, saved: &mut Value) {
+        if self.any() {
+            saved["gamesFiles"] = json!(self.hash());
+        } else if let Some(o) = saved.as_object_mut() {
+            o.remove("gamesFiles");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -94,10 +127,10 @@ mod tests {
     #[test]
     fn a_machine_from_before_games_mode_has_it_off_and_paired() {
         let g = of(&json!({}));
-        assert_eq!(g, json!({ "on": false, "directGpu": true, "cpuAwake": true, "dlss": true, "nvidiaUpdates": true }));
+        assert_eq!(g, json!({ "on": false, "directGpu": true, "cpuAwake": true, "dlss": true, "nvidiaUpdates": true, "openGl": true }));
         let file: Value = serde_json::from_slice(&guest_file(&g)).unwrap();
         assert_eq!(file, json!({ "cpuAwake": false, "dlss": false, "nvidiaUpdates": true }), "off is Windows as it is");
-        assert!(paired(&g) && !dlss(&g));
+        assert!(paired(&g) && !dlss(&g) && !gl_bridge(&g));
     }
 
     #[test]
@@ -107,6 +140,8 @@ mod tests {
         let file: Value = serde_json::from_slice(&guest_file(&on)).unwrap();
         assert_eq!(file, json!({ "cpuAwake": true, "dlss": true, "nvidiaUpdates": true }));
         assert!(on_disk(&of(&json!({})), &on));
+        assert!(gl_bridge(&on));
+        assert!(on_disk(&on, &changed(&on, &json!({ "openGl": false })).unwrap()));
         let shared = changed(&on, &json!({ "directGpu": false })).unwrap();
         assert!(paired(&shared));
         assert_eq!(shared["on"], json!(true));

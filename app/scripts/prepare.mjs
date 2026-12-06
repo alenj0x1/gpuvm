@@ -20,5 +20,8 @@ execFileSync(join(windowsPowerShell, "powershell.exe"), ["-NoProfile", "-Executi
 // The nvapi proxy DLSS needs in a machine (MSVC Build Tools); only its dist\ ships, its objects stay outside guest\.
 execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/d", "/c", join(app, "..", "guest", "nvapi", "build.cmd")], { stdio: "inherit" });
 
+// The OpenGL/Vulkan bridge games mode puts in a machine's driver copy (64 and 32 bits).
+execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/d", "/c", join(app, "..", "guest", "glbridge", "build.cmd")], { stdio: "inherit" });
+
 // Always into host/target (tauri.conf.json reads it there), whatever CARGO_TARGET_DIR says.
 execFileSync("cargo", ["build", "--release", "--manifest-path", join(app, "host", "Cargo.toml"), "--target-dir", join(app, "host", "target")], { stdio: "inherit" });

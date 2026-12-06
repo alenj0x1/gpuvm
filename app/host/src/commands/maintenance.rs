@@ -120,20 +120,17 @@ pub fn sync_driver(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             let Some(g) = &gpu else { return Err(format!("The GPU '{matching}' wasn't found on the host.")) };
             ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
             let set = driver::file_set(&g.pnp_id, &g.driver_version)?;
-            // The driver brings NVIDIA's nvapi64.dll: DLSS's proxy goes back over it, keeping the new one beside it.
-            let proxy = if crate::core::games::dlss(&crate::core::games::of(&saved)) { Some(crate::core::games::nvapi_proxy()?) } else { None };
+            // The driver brings NVIDIA's own files: games mode's go back over them, keeping the new ones beside them.
+            let games = crate::core::games::Files::of(&crate::core::games::of(&saved))?;
             let (folders, files) = with_windows(&m.disk(), false, |win| {
                 let copied = copy_driver(&set, win)?;
-                if let Some(p) = &proxy {
-                    crate::hcs::offline::place_nvapi(win, Some(p))?;
-                }
+                crate::hcs::offline::place_nvapi(win, games.nvapi.as_deref())?;
+                crate::hcs::offline::place_gl_bridge(win, games.gl())?;
                 Ok(copied)
             })?;
             // Read again: the hold on a disposable machine is in its file now.
             let mut saved = load_state(&root, name)?;
-            if proxy.is_some() {
-                crate::core::games::record_proxy(&mut saved, proxy.as_deref());
-            }
+            games.record(&mut saved);
             ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
             saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
             state::save(&root, name, &saved)

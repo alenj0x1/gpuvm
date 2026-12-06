@@ -109,6 +109,10 @@ pub fn set_gpu_paired(volume: &Path, hive: &Path, paired: bool) -> Result<bool, 
 
 pub const NVAPI: &str = r"Windows\System32\nvapi64.dll";
 pub const NVAPI_ORIG: &str = r"Windows\System32\nvapi64_orig.dll";
+/// The driver's copy in the machine, and NVIDIA's OpenGL/Vulkan driver in it (64 and 32 bits) with the name the bridge
+/// loads it by.
+pub const HOST_STORE: &str = r"Windows\System32\HostDriverStore\FileRepository";
+pub const GL_DRIVERS: [(&str, &str); 2] = [("nvoglv64.dll", "nvoglv64_nv.dll"), ("nvoglv32.dll", "nvoglv32_nv.dll")];
 /// NVIDIA's own files are tens of MB (nvoglv64.dll is about 50).
 const DRIVER_FILE_LIMIT: u64 = 256 << 20;
 
@@ -155,6 +159,29 @@ fn swap_in(volume: &Path, dll: &Path, kept: &Path, ours: Option<&[u8]>) -> Resul
 /// machine); without, NVIDIA's goes back. Returns whether anything changed.
 pub fn place_nvapi(volume: &Path, proxy: Option<&[u8]>) -> Result<bool, String> {
     swap_in(volume, Path::new(NVAPI), Path::new(NVAPI_ORIG), proxy)
+}
+
+/// With `bridge` (64 and 32 bits), every NVIDIA OpenGL/Vulkan driver in the machine's driver copy is kept under the
+/// name the bridge loads and the bridge takes its place (what OpenGL and Vulkan need to reach the GPU in a machine);
+/// without, NVIDIA's go back. Returns whether anything changed.
+pub fn place_gl_bridge(volume: &Path, bridge: Option<[&[u8]; 2]>) -> Result<bool, String> {
+    use super::safe;
+    let store = Path::new(HOST_STORE);
+    let mut changed = false;
+    for (name, kind) in safe::list(volume, store)?.unwrap_or_default() {
+        if !matches!(kind, safe::Entry::Folder) {
+            continue;
+        }
+        let folder = store.join(&name);
+        for (i, (dll, kept)) in GL_DRIVERS.iter().enumerate() {
+            let (dll, kept) = (folder.join(dll), folder.join(kept));
+            if !safe::is_file(volume, &dll) && !safe::is_file(volume, &kept) {
+                continue;
+            }
+            changed |= swap_in(volume, &dll, &kept, bridge.map(|b| b[i]))?;
+        }
+    }
+    Ok(changed)
 }
 
 /// The boot configuration store on a machine's EFI partition.
@@ -251,6 +278,34 @@ mod tests {
         assert_eq!(std::fs::read(&dll).unwrap(), b"MZ nvidia 620");
         assert!(!orig.exists());
         assert!(!place_nvapi(&root, None).unwrap(), "NVIDIA's is left alone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_bridge_takes_both_opengl_drivers_and_gives_them_back() {
+        let root = std::env::temp_dir().join(format!("gpuvm-glbridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let nv = root.join(HOST_STORE).join("nvmd.inf_amd64_1");
+        let other = root.join(HOST_STORE).join("other.inf_amd64_2");
+        std::fs::create_dir_all(&nv).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(nv.join("nvoglv64.dll"), b"MZ nv gl 64").unwrap();
+        std::fs::write(nv.join("nvoglv32.dll"), b"MZ nv gl 32").unwrap();
+        let (b64, b32) = (loader("bridge 64", "nvoglv64_nv.dll"), loader("bridge 32", "nvoglv32_nv.dll"));
+        // A bridge put in by hand earlier: it goes, NVIDIA's file it loaded stays the one kept.
+        std::fs::write(nv.join("nvoglv64_nv.dll"), b"MZ nv gl 64").unwrap();
+        std::fs::write(nv.join("nvoglv64.dll"), loader("lab", "nvoglv64_nv.dll")).unwrap();
+        assert!(place_gl_bridge(&root, Some([&b64, &b32])).unwrap());
+        assert_eq!(std::fs::read(nv.join("nvoglv64_nv.dll")).unwrap(), b"MZ nv gl 64");
+        assert_eq!(std::fs::read(nv.join("nvoglv64.dll")).unwrap(), b64);
+        assert_eq!(std::fs::read(nv.join("nvoglv32_nv.dll")).unwrap(), b"MZ nv gl 32");
+        assert!(std::fs::read_dir(&other).unwrap().next().is_none(), "a folder without NVIDIA's OpenGL is left alone");
+        assert!(!place_gl_bridge(&root, Some([&b64, &b32])).unwrap(), "already there");
+        assert!(place_gl_bridge(&root, None).unwrap());
+        assert_eq!(std::fs::read(nv.join("nvoglv64.dll")).unwrap(), b"MZ nv gl 64");
+        assert_eq!(std::fs::read(nv.join("nvoglv32.dll")).unwrap(), b"MZ nv gl 32");
+        assert!(!nv.join("nvoglv64_nv.dll").exists() && !nv.join("nvoglv32_nv.dll").exists());
+        assert!(!place_gl_bridge(&root, None).unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 
