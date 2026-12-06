@@ -27,6 +27,7 @@ public static class E2ETN {
     return GetForegroundWindow() == h;
   }
   public static void Key(byte vk) { keybd_event(vk, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(40); keybd_event(vk, 0, 2, IntPtr.Zero); }
+  public static void WinKey(byte vk) { keybd_event(0x5B, 0, 0, IntPtr.Zero); Key(vk); keybd_event(0x5B, 0, 2, IntPtr.Zero); }
   public static void RightClick(int x, int y) {
     SetCursorPos(x - 30, y - 20); System.Threading.Thread.Sleep(80);
     for (int i = 1; i <= 6; i++) { SetCursorPos(x - 30 + 5 * i, y - 20 + (20 * i) / 6); System.Threading.Thread.Sleep(15); }
@@ -250,12 +251,54 @@ function Get-TnMenu {
     [pscustomobject]@{ Root = $null; Items = $items; Names = @($items | ForEach-Object { $_.Current.Name }) }
 }
 
-function Open-TnTrayMenu {
-    for ($try = 0; $try -lt 2; $try++) {
+# The window at a point of the notification area when it is not the taskbar or the hidden icons: Windows shows its
+# notification banners right over the hidden icons.
+function Get-TnCover([int]$X, [int]$Y) {
+    $h = [E2E]::RootAt($X, $Y)
+    if ($h -eq [E2ETN]::Find('Shell_TrayWnd') -or $h -eq [E2ETN]::OverflowWindow()) { return $null }
+    $name = try { (Get-Element $h).Current.Name } catch { '' }
+    "$([E2E]::Describe($h)) '$name'"
+}
+
+# A banner leaves by itself in a few seconds unless the pointer is on it; one that stays (a reminder, as GpuVM's agent
+# requests) is closed with its own button, and the notification center, opened and closed, takes any other.
+function Clear-TnBanners([int]$X, [int]$Y) {
+    $s = Screen
+    [E2E]::Move($s.X + [int]($s.Width / 2), $s.Y + [int]($s.Height / 2))
+    if (Wait-For { -not (Get-TnCover $X $Y) } 8) { return }
+    $close = Find-TnAll (Get-Element ([E2E]::RootAt($X, $Y))) 'Button' | Where-Object { $c = $_.Current; $c.AutomationId -match '^(Dismiss|Close)' -or $c.Name -match '^(Dismiss|Close|Descartar|Cerrar)' } | Select-Object -First 1
+    if ($close) {
+        try { $null = Invoke-Element $close } catch { }
+        if (Wait-For { -not (Get-TnCover $X $Y) } 3) { return }
+    }
+    [E2ETN]::WinKey(0x41)
+    Start-Sleep -Milliseconds 1200
+    [E2ETN]::WinKey(0x41)
+    Start-Sleep -Milliseconds 800
+}
+
+# GpuVM's icon where a click reaches it; otherwise $script:TnTrayWhy says what was in the way.
+function Get-TnReachableIcon {
+    $script:TnTrayWhy = ''
+    for ($try = 0; $try -lt 3; $try++) {
         $i = Show-TnTrayIcon
-        if (-not $i) { Start-Sleep -Seconds 1; continue }
+        if (-not $i) { $script:TnTrayWhy = Get-TnTrayNames; Start-Sleep -Seconds 1; continue }
         $r = $i.Element.Current.BoundingRectangle
         if ($r.Width -le 0) { Start-Sleep -Milliseconds 500; continue }
+        $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
+        $cover = Get-TnCover $x $y
+        if (-not $cover) { $script:TnTrayWhy = ''; return $i }
+        $script:TnTrayWhy = "over the icon: $cover"
+        Clear-TnBanners $x $y
+    }
+    $null
+}
+
+function Open-TnTrayMenu {
+    for ($try = 0; $try -lt 2; $try++) {
+        $i = Get-TnReachableIcon
+        if (-not $i) { continue }
+        $r = $i.Element.Current.BoundingRectangle
         [E2ETN]::RightClick([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
         $m = Wait-For { Get-TnMenu } 4
         if ($m) { return $m }
@@ -294,15 +337,15 @@ function Test-TnTray {
         Check 'the tray icon is in the notification area, not on the taskbar' ([bool]$icon) $(if ($icon) { "$($icon.Area) ($($icon.Toolbar)): $($icon.Element.Current.Name)" } else { "no GpuVM button in the notification area toolbars; buttons there: $(Get-TnTrayNames)" })
         Shot 'tray-hidden'
         if (-not $icon) { return }
-        $i = Show-TnTrayIcon
+        $i = Get-TnReachableIcon
         $clicked = $i -and (Click-Element $i.Element 'explorer')
         $back = Wait-For { [E2ETN]::IsWindowVisible($h) } 8
-        Check 'a left click on the tray icon brings the window back' ($clicked -and [bool]$back) "clicked: $clicked"
+        Check 'a left click on the tray icon brings the window back' ($clicked -and [bool]$back) "clicked: $clicked $script:TnTrayWhy"
         $menu = Open-TnTrayMenu
         $names = if ($menu) { $menu.Names } else { @() }
         $hasOpen = @($names | Where-Object { $_ -match '^(Open GpuVM|Abrir GpuVM)$' }).Count -gt 0
         $hasQuit = @($names | Where-Object { $_ -match '^(Quit|Salir)$' }).Count -gt 0
-        Check 'a right click on the tray icon shows Open GpuVM and Quit' ($hasOpen -and $hasQuit) ($names -join ', ')
+        Check 'a right click on the tray icon shows Open GpuVM and Quit' ($hasOpen -and $hasQuit) $(if ($menu) { $names -join ', ' } else { "no menu $script:TnTrayWhy" })
         Shot 'tray-menu'
         Close-TnMenu
     }
@@ -327,6 +370,29 @@ function Get-TnServiceState {
 
 function Find-TnStart { Find-TnOne (Get-TnMainEl) 'Button' '^(Start service|Iniciar servicio|Start|Iniciar)$' }
 
+function Get-TnHostLog([long]$From) {
+    $path = Join-Path $env:ProgramData 'GpuVM\host.log'
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try { $null = $fs.Seek([Math]::Min($From, $fs.Length), 'Begin'); [IO.StreamReader]::new($fs).ReadToEnd() -split "`r?`n" } finally { $fs.Dispose() }
+}
+
+function Get-TnHostLogSize { $f = Get-Item -LiteralPath (Join-Path $env:ProgramData 'GpuVM\host.log') -ErrorAction SilentlyContinue; if ($f) { $f.Length } else { 0 } }
+
+# The service ends its running jobs before it stops (its log names the one it waits for, as a template update GpuVM
+# starts by itself), then takes about 30 s at most: 5 s for the last requests and up to 25 s turning machines off.
+function Wait-TnServiceStopped([long]$LogFrom) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $stopped = { (Get-Service GpuVM -ErrorAction SilentlyContinue).Status -eq 'Stopped' }
+    $ok = Wait-For $stopped 45
+    $job = ''
+    if (-not $ok) {
+        $job = Get-TnHostLog $LogFrom | ForEach-Object { if ($_ -match 'stopping: waiting for (.+)$') { $Matches[1] } } | Select-Object -Last 1
+        if ($job) { $ok = Wait-For $stopped 300 }
+    }
+    [pscustomobject]@{ Ok = [bool]$ok; Seconds = [int]$sw.Elapsed.TotalSeconds; Job = $job }
+}
+
 function Test-TnService($Ctx) {
     $list = Invoke-TnCall $Ctx.Mcp 'list_machines' @{} 30
     $others = @()
@@ -345,12 +411,13 @@ function Test-TnService($Ctx) {
     try {
         Check '"Manual" is selected so Stop and Start show' (Select-TnRadio $modes[2]) ''
         $stop = Wait-For { Find-TnOne (Get-TnMainEl) 'Button' '^(Stop|Detener)$' '^btn\b' } 5
+        $logFrom = Get-TnHostLogSize
         $null = Press-TnReal $stop
         $stopped = $true
         $ui = Wait-For { $s = Get-TnServiceState; if ($s -match 'Stopped|Detenido') { $s } } 30
-        $svc = Wait-For { (Get-Service GpuVM -ErrorAction SilentlyContinue).Status -eq 'Stopped' } 10
         Check 'Stop: GpuVM shows the service Stopped' ([bool]$ui) "GpuVM: $(Get-TnServiceState)"
-        Check 'Stop: Windows reports the GpuVM service Stopped' ([bool]$svc) "Get-Service: $((Get-Service GpuVM -ErrorAction SilentlyContinue).Status)"
+        $svc = Wait-TnServiceStopped $logFrom
+        Check 'Stop: Windows reports the GpuVM service Stopped' $svc.Ok "Get-Service: $((Get-Service GpuVM -ErrorAction SilentlyContinue).Status) after $($svc.Seconds) s$(if ($svc.Job) { ", waiting for $($svc.Job)" })"
         Shot 'service-stopped'
         $start = Wait-For { Find-TnStart } 5
         $null = Press-TnReal $start
@@ -368,11 +435,12 @@ function Test-TnService($Ctx) {
         }
         $null = Open-TnSettings '^(Service|Servicio)$'
         Check "the service mode goes back to $(Get-TnLabel $orig)" (Select-TnRadio $orig) "service: $((Get-Service GpuVM -ErrorAction SilentlyContinue).Status)"
-        # Stopping the service ends every agent connection: the suite's agent connects again.
+        # Stopping the service ends every agent connection: the suite's agent connects again. The restarted service forgot
+        # which machine it held, and taking it again would wait for the person (its notification stays over the hidden
+        # tray icons): Use-Machine replaces it instead.
         if ($stopped) {
             Stop-Mcp $Ctx.Mcp
             try { $Ctx.Mcp = Start-Mcp $Ctx.Exe } catch { Write-Host "     the agent couldn't connect again: $($_.Exception.Message)" }
-            if ($Ctx.Machine) { $t = Invoke-TnCall $Ctx.Mcp 'take_machine' @{ machine = $Ctx.Machine; waitSeconds = 60; task = 'End-to-end suite' } 90; Write-Host "     the agent takes $($Ctx.Machine) again: $t" }
         }
     }
 }
@@ -402,7 +470,7 @@ function Test-TnNoticesOnly($Ctx) {
 
         $menu = Open-TnTrayMenu
         $quit = if ($menu) { $menu.Items | Where-Object { $_.Current.Name -match '^(Quit|Salir)$' } | Select-Object -First 1 }
-        Check 'the tray menu offers Quit' ([bool]$quit) $(if ($menu) { $menu.Names -join ', ' } else { 'no menu' })
+        Check 'the tray menu offers Quit' ([bool]$quit) $(if ($menu) { $menu.Names -join ', ' } else { "no menu $script:TnTrayWhy" })
         if (-not $quit) { Close-TnMenu; return }
         $quitPressed = $true
         $null = Press-TnMenuItem $quit
@@ -415,7 +483,7 @@ function Test-TnNoticesOnly($Ctx) {
         Start-Sleep -Seconds 1
         $menu = Open-TnTrayMenu
         $stopItem = if ($menu) { $menu.Items | Where-Object { $_.Current.Name -match '^(Stop watching and quit|Dejar de vigilar y salir)$' } | Select-Object -First 1 }
-        Check 'notices-only mode: the tray menu offers "Stop watching and quit"' ([bool]$stopItem) $(if ($menu) { $menu.Names -join ', ' } else { 'no menu' })
+        Check 'notices-only mode: the tray menu offers "Stop watching and quit"' ([bool]$stopItem) $(if ($menu) { $menu.Names -join ', ' } else { "no menu $script:TnTrayWhy" })
         Shot 'tray-notices-only'
         if (-not $stopItem) { Close-TnMenu; return }
         $null = Press-TnMenuItem $stopItem
