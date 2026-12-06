@@ -170,9 +170,70 @@ fn failure(dir: &Path) -> Option<(i64, String)> {
     Some((at, data["message"].as_str().unwrap_or_default().to_string()))
 }
 
+#[derive(Debug, PartialEq)]
+enum Wait {
+    Agents,
+    Disposable(String),
+    Memory(String),
+}
+
+impl Wait {
+    fn kind(&self) -> &'static str {
+        match self {
+            Wait::Agents => "agents",
+            Wait::Disposable(_) => "disposable",
+            Wait::Memory(_) => "memory",
+        }
+    }
+    fn text(&self) -> String {
+        match self {
+            Wait::Agents => "an agent session is at work".into(),
+            Wait::Disposable(n) => format!("the disposable machine '{n}' is on"),
+            Wait::Memory(why) => why.clone(),
+        }
+    }
+}
+
+// An automatic update waits for the PC to be free: no agent session at work and no disposable machine on.
+fn busy(agents_at_work: bool, disposable_on: Option<String>) -> Option<Wait> {
+    if agents_at_work {
+        return Some(Wait::Agents);
+    }
+    disposable_on.map(Wait::Disposable)
+}
+
+fn disposable_on(root: &Path) -> Option<String> {
+    machine::list(root).into_iter().find(|m| state::load(root, &m.name).is_ok_and(|s| s["disposable"].is_object()) && machine::running(m).is_some()).map(|m| m.name)
+}
+
+// "needs 4.3 GB free and there are 3.1 GB", from assert_free_memory's answer.
+fn copy_needs(error: &str) -> String {
+    let first = error.split(". ").next().unwrap_or(error).trim_end_matches('.');
+    first.strip_prefix("The VM ").unwrap_or(first).to_string()
+}
+
+const DEFERRED: &str = "update-deferred.json";
+
+// A wait is written to the service's log once, when it starts or its reason changes; the next run that isn't held back clears it.
+fn note_wait(root: &Path, wait: Option<&Wait>, ctx: &mut Ctx) {
+    let path = root.join(".templates").join(DEFERRED);
+    let Some(w) = wait else {
+        let _ = std::fs::remove_file(&path);
+        return;
+    };
+    let text = format!("Template updates wait: {}.", w.text());
+    ctx.progress(&text);
+    if js::read(&path).is_ok_and(|d| d["kind"].as_str() == Some(w.kind())) {
+        return;
+    }
+    crate::server::log(&format!("templates: {text} GpuVM tries again later."));
+    let _ = state::write(&path, &json!({ "kind": w.kind(), "at": time::utc_iso(std::time::SystemTime::now()), "reason": w.text() }));
+}
+
 // Update-GpuVMTemplate: each template that needs it gets a new layer (add_layer); the others are reported as they are.
+// Without a name or -Force it runs on its own (from the app), and then it waits instead of taking memory others need.
 pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "Stale", "Force", "Confirm", "WhatIf"])?;
+    only(args, &["Name", "Stale", "Force", "Confirm", "WhatIf", "AgentsAtWork"])?;
     let name = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty());
     if let Some(n) = name {
         if !paths::valid_name(n) {
@@ -192,8 +253,10 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             v
         }
     };
+    let automatic = name.is_none() && !force;
     let bundled = bundled_stamp();
     let mut out = Vec::new();
+    let mut waited: Option<Wait> = None;
     for n in names {
         let t = match templates::read(&root, &n) {
             Ok(t) => t,
@@ -212,9 +275,30 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                 if flag(args, "WhatIf") {
                     continue;
                 }
+                if automatic {
+                    if let Some(w) = busy(flag(args, "AgentsAtWork"), disposable_on(&root)) {
+                        waited = Some(w);
+                        break;
+                    }
+                }
+                // The temporary copy turns on like any machine: with the memory it needs free, or not at all.
+                if let Err(e) = power::assert_free_memory(super::create::template_copy_memory_gb(&t.meta)?, 0.0) {
+                    let short = copy_needs(&e);
+                    if !automatic {
+                        return Err(format!("The template '{n}' is updated in a temporary copy that {short}. Close programs or turn a machine off, and try again."));
+                    }
+                    waited = Some(Wait::Memory(format!("the temporary copy of '{n}' {short}")));
+                    continue;
+                }
+                if automatic {
+                    note_wait(&root, None, ctx);
+                }
                 out.push(add_layer(&root, &t, &bundled, ctx)?);
             }
         }
+    }
+    if automatic {
+        note_wait(&root, waited.as_ref(), ctx);
     }
     Ok(out)
 }
@@ -286,6 +370,14 @@ fn clear_identity(name: &str, keys: &[String], ctx: &mut Ctx) -> Result<Map<Stri
         components.insert(key.clone(), if ok { json!(hash) } else { Value::Null });
     }
     Ok(components)
+}
+
+fn sunshine_unfinished(why: &Value) -> String {
+    let why: String = why.as_str().unwrap_or_default().chars().take(300).collect();
+    if why.is_empty() {
+        return "Sunshine's setup in the temporary copy didn't finish; the template stays as it was.".into();
+    }
+    format!("Sunshine's setup in the temporary copy didn't finish ({}); the template stays as it was.", why.trim_end_matches('.'))
 }
 
 // Add-TemplateLayer: a temporary copy gets the install every copy would otherwise get, is shut down cleanly and its
@@ -366,7 +458,7 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
             let sign_in = if t.meta["agentSignInAs"].as_str() == Some("own") { "own" } else { "agent" };
             let installed = super::agent_setup::install(root, &copy, sign_in, ctx)?;
             if installed["streaming"] == json!("failed") {
-                return Err("Sunshine's setup in the temporary copy didn't finish; the template stays as it was.".into());
+                return Err(sunshine_unfinished(&installed["streamingError"]));
             }
             if streams && installed["streaming"] != json!("ready") {
                 super::guestops::install_sunshine_capture(root, &copy, ctx)?;
@@ -492,7 +584,7 @@ fn decide(n: &str, meta: &Value, dir: &Path, bundled: &Map<String, Value>, named
     if !named && !force {
         if let Some((at, message)) = failure(dir) {
             let lower = message.to_lowercase();
-            let window = if ["allocate", "insufficient system resources", "memory"].iter().any(|w| lower.contains(w)) { 60 } else { 24 * 60 };
+            let window = if ["allocate", "insufficient system resources", "memory", "0x800705aa"].iter().any(|w| lower.contains(w)) { 60 } else { 24 * 60 };
             if at > time::now_ticks() - window * time::MINUTE {
                 return Step::Skip;
             }
@@ -560,7 +652,54 @@ mod tests {
         assert_eq!(decide("tpl", &t, &dir, &bundled(), false, false), Step::Layer);
         failed(&dir, 2, "Insufficient system resources");
         assert_eq!(decide("tpl", &t, &dir, &bundled(), false, false), Step::Layer, "a lack of memory is tried again after an hour");
+        failed(&dir, 2, "0x800705AA start: 'Virtual Machine' failed to start.");
+        assert_eq!(decide("tpl", &t, &dir, &bundled(), false, false), Step::Layer, "HCS's no-resources code too");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_automatic_update_waits_for_agents_and_disposables() {
+        assert_eq!(busy(true, Some("d1".into())), Some(Wait::Agents));
+        assert_eq!(busy(false, Some("d1".into())), Some(Wait::Disposable("d1".into())));
+        assert_eq!(busy(false, None), None);
+        assert_eq!(Wait::Disposable("d1".into()).text(), "the disposable machine 'd1' is on");
+    }
+
+    #[test]
+    fn the_memory_a_copy_needs_is_said_without_the_advice_for_machines() {
+        let e = power::assert_free_memory(1_000_000.0, 0.0).unwrap_err();
+        let short = copy_needs(&e);
+        assert!(short.starts_with("needs 1000000.3 GB free and there are "), "{short}");
+        assert!(!short.contains("Close programs") && !short.contains("Options") && !short.ends_with('.'), "{short}");
+        assert_eq!(copy_needs("The VM needs 4.3 GB free and there are 4.1 GB. Close programs."), "needs 4.3 GB free and there are 4.1 GB");
+    }
+
+    #[test]
+    fn a_wait_is_logged_once_until_a_run_is_not_held_back() {
+        let root = std::env::temp_dir().join(format!("gpuvm-tpl-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".templates")).unwrap();
+        let marker = root.join(".templates").join(DEFERRED);
+        let mut out = Vec::new();
+        let id = json!(1);
+        let mut ctx = Ctx::new(&id, &mut out);
+        note_wait(&root, Some(&Wait::Agents), &mut ctx);
+        let first = js::read(&marker).unwrap();
+        assert_eq!(first["kind"], "agents");
+        note_wait(&root, Some(&Wait::Agents), &mut ctx);
+        assert_eq!(js::read(&marker).unwrap()["at"], first["at"], "the same wait isn't written again");
+        note_wait(&root, Some(&Wait::Memory("the temporary copy of 't' needs 4.3 GB free and there are 2.0 GB".into())), &mut ctx);
+        assert_eq!(js::read(&marker).unwrap()["kind"], "memory", "a new reason is");
+        note_wait(&root, None, &mut ctx);
+        assert!(!marker.exists());
+        assert!(String::from_utf8_lossy(&out).contains("Template updates wait: an agent session is at work."));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unfinished_sunshine_setup_says_why() {
+        assert_eq!(sunshine_unfinished(&Value::Null), "Sunshine's setup in the temporary copy didn't finish; the template stays as it was.");
+        assert_eq!(sunshine_unfinished(&json!("Sunshine didn't answer in 180 s.")), "Sunshine's setup in the temporary copy didn't finish (Sunshine didn't answer in 180 s); the template stays as it was.");
     }
 }
 

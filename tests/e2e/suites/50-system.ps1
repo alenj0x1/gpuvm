@@ -154,6 +154,14 @@ function Test-Suite($Ctx) {
                   else { "built $((Get-Item (Join-Path $tplDir 'template.json')).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" }
         Check "$($Ctx.Template) is current (no failed update)" ((Test-Path (Join-Path $tplDir 'template.json')) -and -not (Test-Path $failed)) $detail
 
+        # The suite is an agent session at work: an automatic template update waits instead of taking its memory.
+        $during = @(Get-ChildItem 'C:\GpuVM\.templates\*\updating.json' -ErrorAction SilentlyContinue | ForEach-Object {
+            $mark = Get-Content -Raw $_.FullName | ConvertFrom-Json
+            $at = ([datetime]$mark.startedAt).ToUniversalTime()
+            if ($at -ge $Ctx.Started) { "$($_.Directory.Name) (copy $($mark.copy), started $($at.ToString('HH:mm:ss')) UTC)" }
+        })
+        Check 'no template update started during this agent session' ($during.Count -eq 0) $(if ($during.Count) { $during -join '; ' } else { 'none running' })
+
         $vm = Use-Machine $Ctx
         $viewers = @(Get-Process GpuVMViewer -ErrorAction SilentlyContinue)
         Check 'the viewer is running' ($viewers.Count -gt 0) "$($viewers.Count) viewer process(es)"

@@ -196,7 +196,8 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     const check = () => api.templates()
       .then((list) => { if (list.some((t) => t.stale && !t.updating)) return runJob("template-update", "Update-GpuVMTemplate", { Stale: true, Confirm: false }); })
       .catch(() => {});
-    const first = window.setTimeout(check, 60_000);
+    // Not right after the app opens: that is when the person starts a machine and needs the memory.
+    const first = window.setTimeout(check, 600_000);
     const id = window.setInterval(check, 3_600_000);
     return () => { clearTimeout(first); clearInterval(id); };
   }, []);

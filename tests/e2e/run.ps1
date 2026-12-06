@@ -100,7 +100,7 @@ $all = -not $Suite
 # Leftovers of an earlier run would hold the memory the suite's own machine needs.
 $removedLeftovers = @(Clear-E2ELeftovers $Template | ForEach-Object { [regex]::Escape($_) })
 
-$ctx = [pscustomobject]@{ Exe = $Exe; Template = $Template; Out = $Out; Mcp = $null; Machine = $null }
+$ctx = [pscustomobject]@{ Exe = $Exe; Template = $Template; Out = $Out; Mcp = $null; Machine = $null; Started = (Get-Date).ToUniversalTime() }
 try {
     $ctx.Mcp = Start-Mcp $Exe
     $appLog = Join-Path $env:LOCALAPPDATA 'GpuVM\app.log'
