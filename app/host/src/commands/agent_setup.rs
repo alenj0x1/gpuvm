@@ -232,7 +232,7 @@ fn off_then_on(sw: &mut dyn Switch, name: &str, w: &Waits, ctx: &mut Ctx, start:
 }
 
 // A disposable machine being power-cycled isn't deleted by the sweep for being off meanwhile (for 10 minutes at most).
-fn hold_disposable(root: &Path, name: &str) -> Result<bool, String> {
+pub(crate) fn hold_disposable(root: &Path, name: &str) -> Result<bool, String> {
     let mut s = state::load(root, name)?;
     if !s["disposable"].is_object() {
         return Ok(false);
@@ -242,7 +242,7 @@ fn hold_disposable(root: &Path, name: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-fn release_disposable(root: &Path, name: &str) {
+pub(crate) fn release_disposable(root: &Path, name: &str) {
     if let Ok(mut s) = state::load(root, name) {
         if let Some(d) = s["disposable"].as_object_mut() {
             if d.shift_remove("cyclingUntil").is_some() {
@@ -250,6 +250,16 @@ fn release_disposable(root: &Path, name: &str) {
             }
         }
     }
+}
+
+// `work` with a disposable machine held when it turns the machine off and on again (`hold`).
+pub(crate) fn holding<T>(root: &Path, name: &str, hold: bool, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let held = hold && hold_disposable(root, name)?;
+    let done = work();
+    if held {
+        release_disposable(root, name);
+    }
+    done
 }
 
 // Restart-GpuVMCold: a power cycle, not a restart: some copies get no display path, a GPU partition state only a power

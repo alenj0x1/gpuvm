@@ -187,46 +187,49 @@ pub fn set_gpu(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if running && !restart {
         return Err(format!("{name} is running; its GPU changes with it off."));
     }
-    if restart {
-        ctx.progress("Shutting down");
-        power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
-    }
-    let applied = (|| {
-        if power_state(&machine::load(&root, name)?) != "Off" {
-            return Err(format!("{name} didn't turn off; its GPU changes with it off."));
+    super::agent_setup::holding(&root, name, restart, || {
+        if restart {
+            ctx.progress("Shutting down");
+            power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
         }
-        let mut changed = saved.clone();
-        changed["gpuShared"] = json!(shared);
-        power::sync_gpu(&root, name, &changed)?;
-        state::save(&root, name, &changed)?;
-        if let Some(o) = over {
-            set(&Map::from_iter([("Name".to_string(), json!(name)), ("Override".to_string(), o.clone())]), ctx)?;
-        }
-        let host = shared.then(|| sys::host_gpu(changed["config"]["gpu"]["match"].as_str().unwrap_or_default())).flatten();
-        if host.is_some_and(|g| !js::truthy(&changed["gpu"]) || changed["gpu"]["driverVersion"].as_str() != Some(g.driver_version.as_str())) {
-            ctx.progress("Copying the GPU driver to the machine");
-            let a = Map::from_iter([("Name".to_string(), json!(name)), ("Confirm".to_string(), json!(false))]);
-            if let Err(e) = super::maintenance::sync_driver(&a, ctx) {
-                ctx.warning(&format!("The GPU driver couldn't be copied to {name} ({e}); it is copied the next time you open it."));
+        let applied = (|| {
+            if power_state(&machine::load(&root, name)?) != "Off" {
+                return Err(format!("{name} didn't turn off; its GPU changes with it off."));
             }
+            // Read again: the hold on a disposable machine is in its file now.
+            let mut changed = state::load(&root, name)?;
+            changed["gpuShared"] = json!(shared);
+            power::sync_gpu(&root, name, &changed)?;
+            state::save(&root, name, &changed)?;
+            if let Some(o) = over {
+                set(&Map::from_iter([("Name".to_string(), json!(name)), ("Override".to_string(), o.clone())]), ctx)?;
+            }
+            let host = shared.then(|| sys::host_gpu(changed["config"]["gpu"]["match"].as_str().unwrap_or_default())).flatten();
+            if host.is_some_and(|g| !js::truthy(&changed["gpu"]) || changed["gpu"]["driverVersion"].as_str() != Some(g.driver_version.as_str())) {
+                ctx.progress("Copying the GPU driver to the machine");
+                let a = Map::from_iter([("Name".to_string(), json!(name)), ("Confirm".to_string(), json!(false))]);
+                if let Err(e) = super::maintenance::sync_driver(&a, ctx) {
+                    ctx.warning(&format!("The GPU driver couldn't be copied to {name} ({e}); it is copied the next time you open it."));
+                }
+            }
+            Ok(())
+        })();
+        if restart {
+            ctx.progress("Starting");
+            let mut start = |ctx: &mut Ctx| {
+                let m = machine::load(&root, name)?;
+                power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))
+            };
+            let mut restore = |ctx: &mut Ctx| {
+                let back = restored(&saved, &state::load(&root, name)?);
+                state::save(&root, name, &back)?;
+                power::sync_gpu(&root, name, &back)?;
+                apply(&root, name, &back["config"], ctx)
+            };
+            start_or_restore(ctx, &mut start, &mut restore)?;
         }
-        Ok(())
-    })();
-    if restart {
-        ctx.progress("Starting");
-        let mut start = |ctx: &mut Ctx| {
-            let m = machine::load(&root, name)?;
-            power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))
-        };
-        let mut restore = |ctx: &mut Ctx| {
-            let back = restored(&saved, &state::load(&root, name)?);
-            state::save(&root, name, &back)?;
-            power::sync_gpu(&root, name, &back)?;
-            apply(&root, name, &back["config"], ctx)
-        };
-        start_or_restore(ctx, &mut start, &mut restore)?;
-    }
-    applied?;
+        applied
+    })?;
     Ok(vec![json!({ "name": name, "gpuShared": shared })])
 }
 

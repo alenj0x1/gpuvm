@@ -561,12 +561,21 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     let dir = machine_from_disk(root, name, &config, machine::DiskSource::Template(&layer), gpu)?;
     // Each copy has its own Sunshine web login: a copy's guest can't sign in to its siblings' Sunshine.
     let web = meta["streaming"].is_object().then(|| (meta["streaming"]["user"].as_str().filter(|u| !u.is_empty()).unwrap_or("gpuvm").to_string(), secure::random_password()));
+    let host_gpu = if gpu { sys::host_gpu(config["gpu"]["match"].as_str().unwrap_or_default()) } else { None };
+    let driver = host_gpu.filter(|g| needs_driver(&meta["gpu"], g));
     let agent = (|| {
         {
             let attached = disk::attach(&dir.join("disk.vhdx"), false)?;
             let vol = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", dir.join("disk.vhdx").display()))?;
             ctx.progress("Giving the copy its own streaming identity");
             reset_cloned_identity(Path::new(&vol), web.as_ref().map(|(u, p)| (u.as_str(), p.as_str())))?;
+            if let Some(g) = &driver {
+                ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
+                let set = driver::file_set(&g.pnp_id, &g.driver_version)?;
+                ctx.progress("Copying the GPU driver to the guest");
+                let (folders, files) = copy_driver(&set, Path::new(&vol))?;
+                ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
+            }
         }
         install_agent(root, name, ctx)
     })();
@@ -582,6 +591,9 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     };
     let mut saved = copy_state(name, template, &config, &dir, meta, agent, disposable, agent_copy, &super::templates::bundled_stamp());
     saved["gpuShared"] = json!(gpu);
+    if let Some(g) = &driver {
+        saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
+    }
     if let Some((user, password)) = &web {
         saved["streaming"]["user"] = json!(user);
         saved["streaming"]["password"] = json!(secure::protect(password)?);
@@ -590,6 +602,12 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
     let started = start.then(|| start_new(root, name, disposable, ctx));
     with_start(root, name, started, ctx)
+}
+
+// A copy that shares the GPU needs the PC's driver in its Windows: a template made without the GPU has none, and one
+// made on an older driver has that one.
+fn needs_driver(template_gpu: &Value, host: &sys::Gpu) -> bool {
+    template_gpu["driverVersion"].as_str() != Some(host.driver_version.as_str())
 }
 
 // New-GpuVM's -Gpu: what was asked, or the default for the kind of machine. Never the GPU while Windows here lacks the
@@ -1023,6 +1041,14 @@ mod copies {
         assert_eq!(start_outcome(Ok(())), json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }));
         let comma = start_outcome(Err("The VM needs 8,3 GB free and there are 3,6 GB. Close programs.".into()));
         assert_eq!((comma["neededGB"].as_f64(), comma["freeGB"].as_f64()), (Some(8.3), Some(3.6)));
+    }
+
+    #[test]
+    fn a_copy_sharing_the_gpu_gets_the_pcs_driver_unless_its_template_has_it() {
+        let host = sys::Gpu { name: "NVIDIA GeForce RTX 4060".into(), driver_version: "32.0.16.1088".into(), pnp_id: "PCI-VEN_10DE".into() };
+        assert!(needs_driver(&Value::Null, &host), "a template made without the GPU has no driver");
+        assert!(needs_driver(&json!({ "driverVersion": "32.0.15.6094" }), &host), "an older driver is replaced");
+        assert!(!needs_driver(&json!({ "driverVersion": "32.0.16.1088" }), &host));
     }
 
     #[test]

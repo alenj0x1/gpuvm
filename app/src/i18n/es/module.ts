@@ -477,6 +477,7 @@ export const patterns: [RegExp, string][] = [
   [/^Disk '(.+?)' deleted$/, "Disco '$1' eliminado"],
 
   [/^Its GPU driver isn't the one on this PC \((.+)\)$/, "Su driver de la GPU no es el del equipo ($1)"],
+  [/^Its Windows doesn't have the GPU driver yet$/, "Su Windows todavía no tiene el driver de la GPU"],
   [/^Still to install: (.+)$/, "Faltan por instalar: $1"],
   [/^(.+?) GB left on the machines' disk$/, "Quedan $1 GB libres en el disco de las máquinas"],
 

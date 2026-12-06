@@ -100,7 +100,7 @@ pub fn sync_driver(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "ShutdownIfRunning", "Confirm", "WhatIf"])?;
     let name = name_arg(args, "Name")?;
     let root = paths::default_root()?;
-    let mut saved = load_state(&root, name)?;
+    let saved = load_state(&root, name)?;
     if flag(args, "WhatIf") {
         return Ok(Vec::new());
     }
@@ -108,27 +108,31 @@ pub fn sync_driver(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let matching = ps_string(&saved["config"]["gpu"]["match"]);
     let gpu = sys::host_gpu(&matching);
     let restart = power_state(&m) == "Running" && flag(args, "ShutdownIfRunning");
-    if restart {
-        ctx.progress("Shutting down");
-        power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
-    }
-    let synced = (|| {
-        if power_state(&m) != "Off" {
-            return Err(format!("Turn off the VM '{name}' before syncing the driver."));
+    super::agent_setup::holding(&root, name, restart, || {
+        if restart {
+            ctx.progress("Shutting down");
+            power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
         }
-        let Some(g) = &gpu else { return Err(format!("The GPU '{matching}' wasn't found on the host.")) };
-        ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
-        let set = driver::file_set(&g.pnp_id, &g.driver_version)?;
-        let (folders, files) = with_windows(&m.disk(), false, |win| copy_driver(&set, win))?;
-        ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
-        saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
-        state::save(&root, name, &saved)
-    })();
-    if restart {
-        ctx.progress("Starting");
-        power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))?;
-    }
-    synced?;
+        let synced = (|| {
+            if power_state(&m) != "Off" {
+                return Err(format!("Turn off the VM '{name}' before syncing the driver."));
+            }
+            let Some(g) = &gpu else { return Err(format!("The GPU '{matching}' wasn't found on the host.")) };
+            ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
+            let set = driver::file_set(&g.pnp_id, &g.driver_version)?;
+            let (folders, files) = with_windows(&m.disk(), false, |win| copy_driver(&set, win))?;
+            ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
+            // Read again: the hold on a disposable machine is in its file now.
+            let mut saved = load_state(&root, name)?;
+            saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
+            state::save(&root, name, &saved)
+        })();
+        if restart {
+            ctx.progress("Starting");
+            power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))?;
+        }
+        synced
+    })?;
     listed(name, ctx)
 }
 

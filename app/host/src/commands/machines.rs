@@ -374,8 +374,15 @@ pub fn home(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         }
         if let Some(gpu_match) = s["config"]["gpu"]["match"].as_str().filter(|_| crate::core::gpu_share::shared(s)) {
             if let Some(host) = host_gpus.get(gpu_match) {
-                if js::truthy(&s["gpu"]) && host.driver_version != str_of(&s["gpu"]["driverVersion"]) {
-                    attention.push(issue(name, "driver", format!("Its GPU driver isn't the one on this PC ({})", host.driver_version), "Update driver",
+                let why = if !js::truthy(&s["gpu"]) {
+                    Some("Its Windows doesn't have the GPU driver yet".to_string())
+                } else if host.driver_version != str_of(&s["gpu"]["driverVersion"]) {
+                    Some(format!("Its GPU driver isn't the one on this PC ({})", host.driver_version))
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    attention.push(issue(name, "driver", why, "Update driver",
                         json!("Sync-GpuVMDriver"), json!({ "Name": name, "Confirm": false, "ShutdownIfRunning": true })));
                 }
             }
