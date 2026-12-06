@@ -805,8 +805,10 @@ function Test-SlGame {
         Check 'Stack starts with a score' ($null -ne $s0 -and $s0 -ne '') "score: $s0"
         $null = Show-SlMain
         for ($i = 0; $i -lt 4; $i++) { Start-Sleep -Milliseconds 800; [E2ESL]::Key(0x20) }
-        $s1 = Wait-For { $x = Get-SlScore; if ($x -and $x -ne $s0) { $x } } 3
-        Check 'pressing Space in Stack changes the score' ([bool]$s1) "score $s0 -> $(Get-SlScore)"
+        # A press lands the block where it is: off the tower ends the game with the score unchanged, which still shows
+        # the key reached it.
+        $s1 = Wait-For { $x = Get-SlScore; if ($x -and $x -ne $s0) { $x } elseif (Find-Named (Get-MainElement) '^(Game over|Fin del juego)$') { 'game over' } } 3
+        Check 'pressing Space in Stack plays (the score changes or the game ends)' ([bool]$s1) "score $s0 -> $(Get-SlScore) ($s1)"
         Shot 'game-stack'
         $exit = Find-SlOne (Get-MainElement) 'Button' '^(Exit the game|Salir del juego|Exit|Salir)$'
         $null = Press-SlReal $exit
