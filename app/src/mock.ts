@@ -55,7 +55,7 @@ for (const name of agentMachines) {
 for (const vm of vms) {
   if (!vm.options) continue;
   vm.options.gpuShared ??= true;
-  vm.options.games ??= { on: false, directGpu: true, cpuAwake: true };
+  vm.options.games ??= { on: false, directGpu: true, cpuAwake: true, dlss: true, nvidiaUpdates: true };
   vm.options.gpuBlocked = gpuBlocked;
   vm.options.gpuBlockedKind = gpuBlockedKind;
   if (gpuBlocked) { vm.hasGpu = false; vm.gpuPercent = 0; }

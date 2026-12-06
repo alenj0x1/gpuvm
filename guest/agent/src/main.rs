@@ -2,6 +2,7 @@
 //! gpuvm-agent run       the same loop in a console (diagnostics; must run as SYSTEM to start helpers)
 //! gpuvm-agent helper    the session helper (started by the service with inherited pipes)
 //! gpuvm-agent check     checks the secret's ACL and prints what the service would do
+//! gpuvm-agent games     applies games mode's choices now, as the service does at start (SYSTEM)
 //! gpuvm-agent version
 #![windows_subsystem = "windows"]
 use gpuvm_agent::*;
@@ -50,6 +51,7 @@ fn main() {
             });
             println!("{r}");
         }
+        Some("games") => games::apply(),
         Some("version") => {
             console();
             println!("{}", util::VERSION);

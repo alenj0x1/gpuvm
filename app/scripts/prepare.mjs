@@ -17,5 +17,8 @@ const windowsPowerShell = join(process.env.SystemRoot ?? "C:\\Windows", "System3
 execFileSync(join(windowsPowerShell, "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(app, "..", "guest", "agent", "build.ps1")],
   { stdio: "inherit", env: { ...process.env, PSModulePath: join(windowsPowerShell, "Modules") } });
 
+// The nvapi proxy DLSS needs in a machine (MSVC Build Tools); only its dist\ ships, its objects stay outside guest\.
+execFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "cmd.exe"), ["/d", "/c", join(app, "..", "guest", "nvapi", "build.cmd")], { stdio: "inherit" });
+
 // Always into host/target (tauri.conf.json reads it there), whatever CARGO_TARGET_DIR says.
 execFileSync("cargo", ["build", "--release", "--manifest-path", join(app, "host", "Cargo.toml"), "--target-dir", join(app, "host", "target")], { stdio: "inherit" });

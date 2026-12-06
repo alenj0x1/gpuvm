@@ -107,6 +107,56 @@ pub fn set_gpu_paired(volume: &Path, hive: &Path, paired: bool) -> Result<bool, 
     })
 }
 
+pub const NVAPI: &str = r"Windows\System32\nvapi64.dll";
+pub const NVAPI_ORIG: &str = r"Windows\System32\nvapi64_orig.dll";
+/// NVIDIA's own files are tens of MB (nvoglv64.dll is about 50).
+const DRIVER_FILE_LIMIT: u64 = 256 << 20;
+
+/// Whether a file loads `kept` (it names it, as GpuVM's files and other proxies and bridges do): that one is never
+/// NVIDIA's, whoever put it there.
+fn loads(bytes: &[u8], kept: &Path) -> bool {
+    let name: Vec<u8> = kept.file_name().unwrap_or_default().to_string_lossy().encode_utf16().flat_map(u16::to_le_bytes).collect();
+    !name.is_empty() && bytes.windows(name.len()).any(|w| w == name.as_slice())
+}
+
+/// With `ours`, NVIDIA's `dll` is kept as `kept` and GpuVM's file takes its place; without, NVIDIA's goes back. A file
+/// that loads `kept` is never kept as NVIDIA's. Returns whether anything changed.
+fn swap_in(volume: &Path, dll: &Path, kept: &Path, ours: Option<&[u8]>) -> Result<bool, String> {
+    use super::safe;
+    let now = safe::read_file(volume, dll, DRIVER_FILE_LIMIT)?;
+    let in_place = now.as_deref().is_some_and(|b| loads(b, kept));
+    match ours {
+        Some(p) => {
+            if now.as_deref() == Some(p) {
+                return Ok(false);
+            }
+            if !in_place {
+                let name = dll.file_name().unwrap_or_default().to_string_lossy();
+                let nvidia = now.ok_or_else(|| format!("NVIDIA's {name} isn't in the machine's Windows (its GPU driver isn't copied)"))?;
+                safe::write_file(volume, kept, &nvidia)?;
+            }
+            safe::write_file(volume, dll, p)?;
+        }
+        None => {
+            if !in_place {
+                return Ok(false);
+            }
+            match safe::read_file(volume, kept, DRIVER_FILE_LIMIT)? {
+                Some(nvidia) if !loads(&nvidia, kept) => safe::write_file(volume, dll, &nvidia)?,
+                _ => safe::delete_file(volume, dll)?,
+            }
+            safe::delete_file(volume, kept)?;
+        }
+    }
+    Ok(true)
+}
+
+/// With `proxy`, NVIDIA's nvapi64.dll is kept as nvapi64_orig.dll and the proxy takes its place (what DLSS needs in a
+/// machine); without, NVIDIA's goes back. Returns whether anything changed.
+pub fn place_nvapi(volume: &Path, proxy: Option<&[u8]>) -> Result<bool, String> {
+    swap_in(volume, Path::new(NVAPI), Path::new(NVAPI_ORIG), proxy)
+}
+
 /// The boot configuration store on a machine's EFI partition.
 pub const BCD: &str = r"EFI\Microsoft\Boot\BCD";
 const BOOT_MANAGER: &str = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
@@ -167,6 +217,42 @@ pub fn boot_without_repair(volume: &Path, bcd: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in for a proxy or bridge: it names the file it loads, as a DLL does in UTF-16.
+    fn loader(tag: &str, kept: &str) -> Vec<u8> {
+        let mut b = format!("MZ {tag} ").into_bytes();
+        b.extend(kept.encode_utf16().flat_map(u16::to_le_bytes));
+        b
+    }
+
+    #[test]
+    fn the_proxy_takes_nvidias_place_and_gives_it_back() {
+        let root = std::env::temp_dir().join(format!("gpuvm-nvapi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(r"Windows\System32")).unwrap();
+        let (dll, orig) = (root.join(NVAPI), root.join(NVAPI_ORIG));
+        let proxy = loader("v1", "nvapi64_orig.dll");
+        assert!(place_nvapi(&root, Some(&proxy)).unwrap_err().contains("isn't in"), "no driver, nothing to keep");
+        std::fs::write(&dll, b"MZ nvidia 610").unwrap();
+        assert!(place_nvapi(&root, Some(&proxy)).unwrap());
+        assert_eq!(std::fs::read(&dll).unwrap(), proxy);
+        assert_eq!(std::fs::read(&orig).unwrap(), b"MZ nvidia 610");
+        assert!(!place_nvapi(&root, Some(&proxy)).unwrap(), "already there");
+        let newer = loader("v2", "nvapi64_orig.dll");
+        assert!(place_nvapi(&root, Some(&newer)).unwrap());
+        assert_eq!(std::fs::read(&orig).unwrap(), b"MZ nvidia 610", "an older proxy is never kept as NVIDIA's");
+        std::fs::write(&dll, loader("someone else's", "nvapi64_orig.dll")).unwrap();
+        assert!(place_nvapi(&root, Some(&newer)).unwrap());
+        assert_eq!(std::fs::read(&orig).unwrap(), b"MZ nvidia 610", "nor another proxy put there by hand");
+        std::fs::write(&dll, b"MZ nvidia 620").unwrap();
+        assert!(place_nvapi(&root, Some(&newer)).unwrap());
+        assert_eq!(std::fs::read(&orig).unwrap(), b"MZ nvidia 620", "a driver copied meanwhile becomes the one kept");
+        assert!(place_nvapi(&root, None).unwrap());
+        assert_eq!(std::fs::read(&dll).unwrap(), b"MZ nvidia 620");
+        assert!(!orig.exists());
+        assert!(!place_nvapi(&root, None).unwrap(), "NVIDIA's is left alone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn failure_actions_layout() {

@@ -243,7 +243,7 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let (m, saved) = load(&root, name)?;
     let before = games::of(&saved);
     let after = games::changed(&before, asked)?;
-    let disk_changes = games::paired(&before) != games::paired(&after);
+    let disk_changes = games::on_disk(&before, &after);
     let running = power_state(&m) != "Off";
     if !disk_changes {
         if running {
@@ -270,9 +270,12 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             return Err(format!("{name} didn't turn off; games mode changes with it off."));
         }
         machine::set_gpu_paired(&m, games::paired(games))?;
+        let proxy = if games::dlss(games) { Some(games::nvapi_proxy()?) } else { None };
+        machine::place_nvapi(&m, proxy.as_deref())?;
         machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(games))?;
         let mut changed = state::load(&root, name)?;
         changed["games"] = games.clone();
+        games::record_proxy(&mut changed, proxy.as_deref());
         state::save(&root, name, &changed)
     };
     ctx.progress("Setting up Windows for games");
@@ -294,12 +297,9 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 fn to_running_guest(name: &str, games: &Value) -> Result<(), String> {
     let reach = |e: String| format!("Couldn't reach Windows in {name} to change games mode ({e}). Nothing changed.");
     broker::agent_blob(name, "sys.write", json!({ "path": games::GUEST_PATH }), Some(&games::guest_file(games)), 60).map_err(reach)?;
-    let awake = games["on"].as_bool() == Some(true) && games["cpuAwake"].as_bool() == Some(true);
-    for args in games::awake_args(awake) {
-        let r = broker::agent(name, "sys.exec", json!({ "file": "powercfg.exe", "args": args, "timeoutMs": 15000 }), 30).map_err(reach)?;
-        if r["exitCode"] != json!(0) {
-            return Err(format!("Windows in {name} didn't take the processor setting (powercfg exited {}); it is applied at the next start.", r["exitCode"]));
-        }
+    let r = broker::agent(name, "sys.exec", json!({ "file": games::AGENT_EXE, "args": ["games"], "timeoutMs": 60000 }), 75).map_err(reach)?;
+    if r["exitCode"] != json!(0) {
+        return Err(format!("Windows in {name} didn't take games mode now (exit {}); it is applied at the next start.", r["exitCode"]));
     }
     Ok(())
 }

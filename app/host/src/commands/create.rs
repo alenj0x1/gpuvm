@@ -574,6 +574,10 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
                 let set = driver::file_set(&g.pnp_id, &g.driver_version)?;
                 ctx.progress("Copying the GPU driver to the guest");
                 let (folders, files) = copy_driver(&set, Path::new(&vol))?;
+                // The driver brings NVIDIA's nvapi64.dll: the template's DLSS proxy goes back over it.
+                if crate::core::games::dlss(&crate::core::games::of(meta)) {
+                    crate::hcs::offline::place_nvapi(Path::new(&vol), Some(&crate::core::games::nvapi_proxy()?))?;
+                }
                 ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
             }
         }

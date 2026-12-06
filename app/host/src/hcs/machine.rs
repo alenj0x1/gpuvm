@@ -537,6 +537,16 @@ pub fn set_gpu_paired(m: &Machine, paired: bool) -> Result<bool, String> {
     super::offline::set_gpu_paired(Path::new(&volume), hive, paired)
 }
 
+/// GpuVM's nvapi proxy put in (`proxy`) or taken out of a machine that is off (offline::place_nvapi).
+pub fn place_nvapi(m: &Machine, proxy: Option<&[u8]>) -> Result<bool, String> {
+    if running(m).is_some() {
+        return Err(format!("{} is running; its disk is written with it off", m.name));
+    }
+    let attached = disk::attach(&m.disk(), false)?;
+    let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+    super::offline::place_nvapi(Path::new(&volume), proxy)
+}
+
 /// A file in the agent's protected folder of a machine that is off (SYSTEM and administrators only).
 pub fn write_agent_file(m: &Machine, relative: &str, bytes: &[u8]) -> Result<(), String> {
     if running(m).is_some() {

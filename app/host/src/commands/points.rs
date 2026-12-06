@@ -13,7 +13,7 @@ use crate::worker::{only, pattern_error, Args, Ctx};
 const MAX_POINTS: usize = 10;
 const POINT_FREE_GB: f64 = 10.0;
 const MARGIN_GB: f64 = 20.0;
-const STATE_KEYS: &[&str] = &["guest", "streaming", "installedApps", "pendingApps", "pendingRename", "gpu", "cleanup", "edition", "games"];
+const STATE_KEYS: &[&str] = &["guest", "streaming", "installedApps", "pendingApps", "pendingRename", "gpu", "cleanup", "edition", "games", "nvapiProxy"];
 const ID_PATTERN: &str = "^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$";
 
 fn valid_id(id: &str) -> bool {

@@ -1044,6 +1044,8 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     gamesOn: vm.options!.games?.on ?? false,
     directGpu: vm.options!.games?.directGpu ?? true,
     cpuAwake: vm.options!.games?.cpuAwake ?? true,
+    dlss: vm.options!.games?.dlss ?? true,
+    nvidiaUpdates: vm.options!.games?.nvidiaUpdates ?? true,
     monitor: vm.client?.monitor ?? "default",
     secondMonitor: (vm.client?.secondMonitor ?? null) as string | null,
     forAgents: vm.use === "agent" || (vm.forAgents ?? false),
@@ -1079,11 +1081,12 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const gpuBlocked = vm.options!.gpuBlocked ?? null;
   const gpuBlockedKind = vm.options!.gpuBlockedKind ?? null;
   const gpuDirty = draft.gpuShared !== initial.gpuShared;
-  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"], ["cpuAwake", "cpuAwake"]] as const)
+  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"], ["cpuAwake", "cpuAwake"], ["dlss", "dlss"], ["nvidiaUpdates", "nvidiaUpdates"]] as const)
     .filter(([, k]) => draft[k] !== initial[k]).map(([name, k]) => [name, draft[k]]));
   const gamesDirty = Object.keys(gamesChanges).length > 0;
-  // Whether Windows pairs the GPU with its display changes: that is written with the machine off.
-  const gamesPairing = (draft.gamesOn && draft.directGpu) !== (initial.gamesOn && initial.directGpu);
+  // How Windows presents on the GPU, and DLSS's file, are written on the machine's disk with it off.
+  const gamesPairing = (draft.gamesOn && draft.directGpu) !== (initial.gamesOn && initial.directGpu)
+    || (draft.gamesOn && draft.dlss) !== (initial.gamesOn && initial.dlss);
   const monitorDirty = draft.monitor !== initial.monitor;
   const screensDirty = draft.secondMonitor !== initial.secondMonitor;
   const agentDirty = draft.forAgents !== initial.forAgents || draft.agentUser !== initial.agentUser;
@@ -1182,6 +1185,28 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 : t("The machine's processors sleep when idle, as Windows does by default.")}
                 below={draft.cpuAwake ? <OptionWarn>{t("Uses more of your PC's processor while the machine is on, also when nothing is playing.")}</OptionWarn> : undefined}>
                 <Segmented value={draft.cpuAwake} onChange={(cpuAwake) => setDraft({ ...draft, cpuAwake })} options={[
+                  { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
+                  { value: false, label: t("Off|option") },
+                ]} />
+              </OptionRow>
+            )}
+            {draft.gamesOn && (
+              <OptionRow sub icon={<IconSparkles size={17} />} title={t("DLSS")} desc={draft.dlss
+                ? t("Games that support it can use NVIDIA DLSS to draw at a lower resolution and sharpen it, for more frames.")
+                : t("Games don't find DLSS in the machine and use their other upscalers.")}
+                below={draft.dlss ? <OptionWarn>{t("GpuVM adds its own file to the machine's Windows so games find DLSS. Some anti-cheat systems may refuse it.")}</OptionWarn> : undefined}>
+                <Segmented value={draft.dlss} onChange={(dlss) => setDraft({ ...draft, dlss })} options={[
+                  { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
+                  { value: false, label: t("Off|option") },
+                ]} />
+              </OptionRow>
+            )}
+            {draft.gamesOn && draft.dlss && (
+              <OptionRow sub icon={<IconDownload size={17} />} title={t("NVIDIA updates")} desc={draft.nvidiaUpdates
+                ? t("NVIDIA's updater brings newer DLSS versions into the machine when a game starts.")
+                : t("Games use the DLSS versions they came with.")}
+                below={draft.nvidiaUpdates ? <OptionWarn>{t("NVIDIA's code is downloaded into the machine without asking you first.")}</OptionWarn> : undefined}>
+                <Segmented value={draft.nvidiaUpdates} onChange={(nvidiaUpdates) => setDraft({ ...draft, nvidiaUpdates })} options={[
                   { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
                   { value: false, label: t("Off|option") },
                 ]} />

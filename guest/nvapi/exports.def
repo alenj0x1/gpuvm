@@ -1,0 +1,4 @@
+LIBRARY nvapi64
+EXPORTS
+    nvapi_QueryInterface
+    gpuvm_nvapi_proxy

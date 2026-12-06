@@ -142,9 +142,29 @@ fn refresh_agent_if_old(root: &Path, name: &str, saved: Option<&Value>, ctx: &mu
     }
 }
 
+// A machine with DLSS on gets the proxy this GpuVM ships when its Windows has another (or one it didn't record).
+fn refresh_nvapi_if_old(root: &Path, name: &str, saved: Option<&Value>, ctx: &mut Ctx) {
+    use crate::core::games;
+    let Some(saved) = saved.filter(|s| games::dlss(&games::of(s))) else { return };
+    let Ok(proxy) = games::nvapi_proxy() else { return };
+    if saved["nvapiProxy"].as_str() == Some(&games::proxy_hash(&proxy)) {
+        return;
+    }
+    ctx.progress("Updating DLSS's file in the machine");
+    let done = load(root, name).and_then(|m| machine::place_nvapi(&m, Some(&proxy))).and_then(|_| {
+        let mut s = state::load(root, name)?;
+        games::record_proxy(&mut s, Some(&proxy));
+        state::save(root, name, &s)
+    });
+    if let Err(e) = done {
+        ctx.warning(&format!("Couldn't update DLSS's file in the machine: {e}"));
+    }
+}
+
 pub fn start_machine(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), String> {
     let saved = state::load(root, name).ok();
     refresh_agent_if_old(root, name, saved.as_ref(), ctx);
+    refresh_nvapi_if_old(root, name, saved.as_ref(), ctx);
     sync_isolation(root, name, saved.as_ref(), ctx)?;
     if let Some(s) = &saved {
         sync_gpu(root, name, s)?;

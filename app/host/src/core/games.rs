@@ -4,15 +4,14 @@
 use serde_json::{json, Map, Value};
 
 /// The options, each with what it is when games mode is turned on and the option isn't named.
-pub const OPTIONS: &[(&str, bool)] = &[("directGpu", true), ("cpuAwake", true)];
+pub const OPTIONS: &[(&str, bool)] = &[("directGpu", true), ("cpuAwake", true), ("dlss", true), ("nvidiaUpdates", true)];
 
 /// Where the agent in the machine reads the choices it applies at every start (its protected folder).
 pub const GUEST_FILE: &str = r"ProgramData\GpuVM\Agent\games.json";
 pub const GUEST_PATH: &str = r"C:\ProgramData\GpuVM\Agent\games.json";
 
-/// powercfg's processor subgroup and its "disable idle states" setting (IDLEDISABLE), as the agent applies them.
-const SUB_PROCESSOR: &str = "54533251-82be-4824-96c1-47b60b740d00";
-const IDLE_DISABLE: &str = "5d76a2ca-e8c0-402f-a133-2158492d58ad";
+/// The agent in the machine, which applies games mode now with `games`, as it does at every start.
+pub const AGENT_EXE: &str = r"C:\Program Files\GpuVM Agent\gpuvm-agent.exe";
 
 /// The machine's games mode as saved: `on` and every option, defaults filled in.
 pub fn of(saved: &Value) -> Value {
@@ -45,21 +44,47 @@ pub fn paired(games: &Value) -> bool {
     !(games["on"].as_bool() == Some(true) && games["directGpu"].as_bool() == Some(true))
 }
 
-/// What the agent in the machine applies: processors kept awake only while games mode is on.
-pub fn guest_file(games: &Value) -> Vec<u8> {
-    let on = games["on"].as_bool() == Some(true);
-    serde_json::to_vec(&json!({ "cpuAwake": on && games["cpuAwake"].as_bool() == Some(true) })).unwrap_or_default()
+fn on_with(games: &Value, option: &str) -> bool {
+    games["on"].as_bool() == Some(true) && games[option].as_bool() == Some(true)
 }
 
-/// powercfg's calls that keep the machine's processors awake (or let them sleep) now, on mains and battery.
-pub fn awake_args(awake: bool) -> Vec<Vec<String>> {
-    let v = if awake { "1" } else { "0" };
-    let mut out: Vec<Vec<String>> = ["/setacvalueindex", "/setdcvalueindex"]
-        .iter()
-        .map(|f| [f, "SCHEME_CURRENT", SUB_PROCESSOR, IDLE_DISABLE, v].iter().map(|s| s.to_string()).collect())
-        .collect();
-    out.push(vec!["/setactive".into(), "SCHEME_CURRENT".into()]);
-    out
+/// Whether GpuVM's nvapi proxy is in the machine's Windows, which DLSS needs there.
+pub fn dlss(games: &Value) -> bool {
+    on_with(games, "dlss")
+}
+
+/// Whether a change from `before` to `after` is made on the machine's disk, with it off.
+pub fn on_disk(before: &Value, after: &Value) -> bool {
+    paired(before) != paired(after) || dlss(before) != dlss(after)
+}
+
+/// What the agent in the machine applies: everything off, as Windows has it, unless games mode is on. NVIDIA's
+/// updater only runs where NGX finds its core, so it is only ever kept out with DLSS on.
+pub fn guest_file(games: &Value) -> Vec<u8> {
+    let updates = !dlss(games) || games["nvidiaUpdates"].as_bool() != Some(false);
+    serde_json::to_vec(&json!({ "cpuAwake": on_with(games, "cpuAwake"), "dlss": dlss(games), "nvidiaUpdates": updates })).unwrap_or_default()
+}
+
+/// What the machine's file records of the proxy in its Windows (`nvapiProxy`), to know when this GpuVM ships another.
+pub fn proxy_hash(bytes: &[u8]) -> String {
+    crate::wire::sha256(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The machine's file after the proxy went in (`proxy`) or out.
+pub fn record_proxy(saved: &mut Value, proxy: Option<&[u8]>) {
+    match (proxy, saved.as_object_mut()) {
+        (Some(p), _) => saved["nvapiProxy"] = json!(proxy_hash(p)),
+        (None, Some(o)) => {
+            o.remove("nvapiProxy");
+        }
+        _ => {}
+    }
+}
+
+/// The nvapi proxy this GpuVM ships (guest\nvapi\dist, built by guest\nvapi\build.cmd).
+pub fn nvapi_proxy() -> Result<Vec<u8>, String> {
+    let path = crate::core::paths::repo_root().join("guest").join("nvapi").join("dist").join("nvapi64.dll");
+    std::fs::read(&path).map_err(|e| format!("DLSS's file isn't in this GpuVM build ({}: {e}).", path.display()))
 }
 
 #[cfg(test)]
@@ -69,20 +94,35 @@ mod tests {
     #[test]
     fn a_machine_from_before_games_mode_has_it_off_and_paired() {
         let g = of(&json!({}));
-        assert_eq!(g, json!({ "on": false, "directGpu": true, "cpuAwake": true }));
-        assert_eq!(guest_file(&g), br#"{"cpuAwake":false}"#.to_vec(), "off lets them sleep, as Windows does by default");
-        assert!(paired(&g));
+        assert_eq!(g, json!({ "on": false, "directGpu": true, "cpuAwake": true, "dlss": true, "nvidiaUpdates": true }));
+        let file: Value = serde_json::from_slice(&guest_file(&g)).unwrap();
+        assert_eq!(file, json!({ "cpuAwake": false, "dlss": false, "nvidiaUpdates": true }), "off is Windows as it is");
+        assert!(paired(&g) && !dlss(&g));
     }
 
     #[test]
     fn turning_it_on_takes_the_defaults_and_an_option_can_be_left_out() {
         let on = changed(&of(&json!({})), &json!({ "on": true })).unwrap();
         assert!(!paired(&on));
-        assert_eq!(guest_file(&on), br#"{"cpuAwake":true}"#.to_vec());
-        assert_eq!(awake_args(true)[0], ["/setacvalueindex", "SCHEME_CURRENT", SUB_PROCESSOR, IDLE_DISABLE, "1"]);
+        let file: Value = serde_json::from_slice(&guest_file(&on)).unwrap();
+        assert_eq!(file, json!({ "cpuAwake": true, "dlss": true, "nvidiaUpdates": true }));
+        assert!(on_disk(&of(&json!({})), &on));
         let shared = changed(&on, &json!({ "directGpu": false })).unwrap();
         assert!(paired(&shared));
         assert_eq!(shared["on"], json!(true));
+    }
+
+    #[test]
+    fn nvidia_updates_are_only_kept_out_with_dlss_and_change_nothing_on_disk() {
+        let on = changed(&of(&json!({})), &json!({ "on": true })).unwrap();
+        let blocked = changed(&on, &json!({ "nvidiaUpdates": false })).unwrap();
+        assert!(!on_disk(&on, &blocked));
+        let file: Value = serde_json::from_slice(&guest_file(&blocked)).unwrap();
+        assert_eq!(file["nvidiaUpdates"], json!(false));
+        let no_dlss = changed(&blocked, &json!({ "dlss": false })).unwrap();
+        assert!(on_disk(&blocked, &no_dlss));
+        let file: Value = serde_json::from_slice(&guest_file(&no_dlss)).unwrap();
+        assert_eq!(file["nvidiaUpdates"], json!(true));
     }
 
     #[test]
