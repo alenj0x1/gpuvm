@@ -362,9 +362,15 @@ fn viewers() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
 static COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-// The VMs share this PC's GPU: animations behind the stream slow the stream.
+static MAIN_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MAIN_WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+
+// The VMs share this PC's GPU: animations behind the stream, or in a window nobody can see, slow the stream.
 fn announce_cover() {
-    let covered = viewers().as_ref().is_some_and(|v| v.values().any(|x| x.visible.load(Ordering::Relaxed)));
+    // One at a time: two callers reading and announcing out of order would leave the last word stale.
+    static ANNOUNCING: Mutex<()> = Mutex::new(());
+    let _turn = ANNOUNCING.lock().unwrap_or_else(|e| e.into_inner());
+    let covered =MAIN_HIDDEN.load(Ordering::Relaxed) || viewers().as_ref().is_some_and(|v| v.values().any(|x| x.visible.load(Ordering::Relaxed)));
     if COVERED.swap(covered, Ordering::AcqRel) != covered {
         if let Some(app) = APP.get() {
             let _ = app.emit("viewer-cover", json!({ "covered": covered }));
@@ -375,6 +381,136 @@ fn announce_cover() {
 #[tauri::command]
 pub fn viewer_covered() -> bool {
     COVERED.load(Ordering::Relaxed)
+}
+
+/// The main window minimized, hidden, on another virtual desktop or almost wholly under other programs' windows also
+/// counts as covered. Rechecked when a window comes forward, moves or is minimized or restored, and every second.
+pub fn watch_main(app: &AppHandle) {
+    use tauri::Manager;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT};
+    // Declared here: windows-sys's Accessibility feature would rebuild every crate that shares windows-sys.
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWinEventHook(min: u32, max: u32, module: *mut std::ffi::c_void, callback: Option<WinEventProc>, pid: u32, tid: u32, flags: u32) -> *mut std::ffi::c_void;
+    }
+    let _ = APP.set(app.clone());
+    let Some(main) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
+    // SAFETY: an out-of-context hook owned by this thread, the main thread, which pumps messages for the app's
+    // lifetime; the callback only wakes the watcher. Narrow ranges: every click elsewhere starts a capture event.
+    for (min, max) in [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND)] {
+        unsafe { SetWinEventHook(min, max, std::ptr::null_mut(), Some(on_window_change), 0, 0, WINEVENT_OUTOFCONTEXT) };
+    }
+    std::thread::spawn(move || {
+        let mut soon = false;
+        loop {
+            let hidden = main_hidden(main);
+            if MAIN_HIDDEN.swap(hidden, Ordering::AcqRel) != hidden {
+                announce_cover();
+            }
+            // Once more shortly after a change: a window that is still animating hasn't settled yet.
+            let wait = if soon { Duration::from_millis(250) } else { Duration::from_secs(1) };
+            let (lock, wake) = &MAIN_WAKE;
+            let woke = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut woke, timeout) = wake.wait_timeout_while(woke, wait, |w| !*w).unwrap_or_else(|e| e.into_inner());
+            soon = !timeout.timed_out();
+            *woke = false;
+        }
+    });
+}
+
+pub fn main_changed() {
+    let (lock, wake) = &MAIN_WAKE;
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    wake.notify_one();
+}
+
+type WinEventProc = unsafe extern "system" fn(*mut std::ffi::c_void, u32, windows_sys::Win32::Foundation::HWND, i32, i32, u32, u32);
+
+unsafe extern "system" fn on_window_change(_: *mut std::ffi::c_void, _: u32, _: windows_sys::Win32::Foundation::HWND, _: i32, _: i32, _: u32, _: u32) {
+    main_changed();
+}
+
+fn main_hidden(main: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
+    // SAFETY: read-only Win32 calls on this app's own main window.
+    unsafe {
+        if IsWindow(main as _) == 0 || IsWindowVisible(main as _) == 0 || IsIconic(main as _) != 0 || cloaked(main) {
+            return true;
+        }
+        if GetForegroundWindow() as isize == main {
+            return false;
+        }
+    }
+    let Some(area) = window_rect(main) else { return false };
+    // Only opaque, ordinary windows: a see-through overlay (layered, click-through or composited) hides nothing.
+    let mut over = Vec::new();
+    walk_above(main, |ex, pid, r| {
+        if ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP) == 0 && pid != std::process::id() {
+            over.push(*r);
+        }
+        false
+    });
+    covered_fraction(&area, &over) >= 0.95
+}
+
+// How much of `area` the rectangles hide, from a 32 by 32 grid of points.
+fn covered_fraction(area: &windows_sys::Win32::Foundation::RECT, over: &[windows_sys::Win32::Foundation::RECT]) -> f64 {
+    const N: i32 = 32;
+    let (w, h) = (area.right - area.left, area.bottom - area.top);
+    if w <= 0 || h <= 0 {
+        return 1.0;
+    }
+    let mut hidden = 0;
+    for i in 0..N {
+        for j in 0..N {
+            let x = area.left + (2 * i + 1) * w / (2 * N);
+            let y = area.top + (2 * j + 1) * h / (2 * N);
+            if over.iter().any(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom) {
+                hidden += 1;
+            }
+        }
+    }
+    hidden as f64 / (N * N) as f64
+}
+
+fn window_rect(hwnd: isize) -> Option<windows_sys::Win32::Foundation::RECT> {
+    let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: read-only Win32 call; the rectangle is local.
+    (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd as _, &mut r) } != 0).then_some(r)
+}
+
+// Suspended Store apps and windows on other virtual desktops are "visible" but cloaked: nothing of them is on screen.
+fn cloaked(hwnd: isize) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: read-only DWM query into a local.
+    unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(hwnd as _, windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4) };
+    cloaked != 0
+}
+
+// The visible, uncloaked windows above `main` in the z-order, nearest first, with their extended style, process and
+// rectangle, until `found` says so.
+fn walk_above(main: isize, mut found: impl FnMut(u32, u32, &windows_sys::Win32::Foundation::RECT) -> bool) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV};
+    // SAFETY: read-only Win32 calls on window handles.
+    unsafe {
+        let mut h = GetWindow(main as _, GW_HWNDPREV);
+        let mut steps = 0;
+        while !h.is_null() && steps < 500 {
+            steps += 1;
+            if IsWindowVisible(h) != 0 && !cloaked(h as isize) {
+                if let Some(r) = window_rect(h as isize) {
+                    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(h, &mut pid);
+                    if found(ex, pid, &r) {
+                        return true;
+                    }
+                }
+            }
+            h = GetWindow(h, GW_HWNDPREV);
+        }
+    }
+    false
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1249,33 +1385,34 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
 // A visible, ordinary window of another program (not this app, not the viewer, not a topmost or tool window such as the
 // taskbar) above GpuVM's main window and overlapping it.
 fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
+    let Some(m) = window_rect(main) else { return false };
+    walk_above(main, |ex, pid, r| {
+        ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) == 0 && pid != std::process::id() && pid != viewer_pid
+            && r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top
+    })
+}
+
+#[cfg(test)]
+mod cover_tests {
     use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
-    // SAFETY: read-only Win32 calls on window handles; the rectangles are local.
-    unsafe {
-        let mut m = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        if GetWindowRect(main as _, &mut m) == 0 {
-            return false;
-        }
-        let mut h = GetWindow(main as _, GW_HWNDPREV);
-        let mut steps = 0;
-        while !h.is_null() && steps < 500 {
-            steps += 1;
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(h, &mut pid);
-            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            // Suspended Store apps are "visible" but cloaked: nothing of them is on screen.
-            let mut cloaked = 0u32;
-            windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
-            if IsWindowVisible(h) != 0 && cloaked == 0 && ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) == 0 && pid != std::process::id() && pid != viewer_pid
-                && GetWindowRect(h, &mut r) != 0 && r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top {
-                return true;
-            }
-            h = GetWindow(h, GW_HWNDPREV);
-        }
+
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
     }
-    false
+
+    #[test]
+    fn a_window_counts_as_hidden_only_when_almost_wholly_covered() {
+        let main = r(100, 100, 1100, 700);
+        assert_eq!(super::covered_fraction(&main, &[]), 0.0);
+        assert_eq!(super::covered_fraction(&main, &[r(0, 0, 1920, 1080)]), 1.0);
+        let half = super::covered_fraction(&main, &[r(0, 0, 600, 1080)]);
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        // Two windows side by side hide it together, but a strip left uncovered keeps it visible.
+        assert!(super::covered_fraction(&main, &[r(0, 0, 600, 1080), r(600, 0, 1920, 1080)]) >= 0.95);
+        assert!(super::covered_fraction(&main, &[r(0, 0, 1920, 600)]) < 0.95);
+        assert_eq!(super::covered_fraction(&r(0, 0, 0, 0), &[]), 1.0);
+    }
 }
 
 #[tauri::command]

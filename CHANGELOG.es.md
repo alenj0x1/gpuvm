@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- La ventana de GpuVM gastaba hasta un tercio de un hilo del procesador y la GPU aunque no la estuvieras mirando, y los juegos de tus máquinas lo notaban. Sus animaciones ahora se detienen mientras la ventana está minimizada, en la bandeja, en otro escritorio o casi del todo tapada por otras ventanas, y las que no se ven (más abajo en la página o detrás de la imagen) ya no se dibujan. Nada se ve distinto.
+
 ## [1.5.0] - 2026-12-02
 
 ### Cambiado

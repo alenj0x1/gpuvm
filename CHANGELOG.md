@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- GpuVM's own window took up to a third of a CPU thread and the GPU while you weren't looking at it, which games in your machines felt. Its animations now stop while the window is minimized, in the tray, on another desktop or almost wholly under other windows, and the ones you can't see (further down the page, behind the picture) no longer draw. Nothing looks different.
+
 ## [1.5.0] - 2026-12-02
 
 ### Changed

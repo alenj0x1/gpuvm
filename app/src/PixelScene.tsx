@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { animFps, onAnimBudget, paceFrame } from "./animBudget";
+import { animFps, frameClock, onAnimBudget, paceFrame } from "./animBudget";
 
 export type PixelSceneKind = "sakura" | "forest" | "alpine";
 
@@ -298,24 +298,25 @@ export function PixelScene({ scene }: { scene: PixelSceneKind }) {
     const buf = new Uint32Array(img.data.buffer);
     const s = SCENES[scene], layer = s.build();
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let raf = 0, drawnAt = 0, visible = true;
+    const clock = frameClock();
+    let drawnAt = 0, visible = true;
     const start = performance.now();
     const draw = (now: number) => { s.frame(buf, layer, (now - start) / 1000); g.putImageData(img, 0, 0); };
     const loop = (now: number) => {
-      raf = 0;
       const cap = animFps();
       if (cap === 0 || !visible) return;
-      const due = paceFrame(now, drawnAt, Math.min(cap ?? 12, 12));
+      const fps = Math.min(cap ?? 12, 12);
+      const due = paceFrame(now, drawnAt, fps);
       if (due !== null) { drawnAt = due; draw(now); }
-      raf = requestAnimationFrame(loop);
+      clock.next(loop, drawnAt, fps);
     };
-    const restart = () => { if (!raf && !still) raf = requestAnimationFrame(loop); };
+    const restart = () => { if (!clock.running() && !still) clock.next(loop, drawnAt, Math.min(animFps() ?? 12, 12)); };
     draw(start);
     const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible) restart(); });
     io.observe(cv);
     const off = onAnimBudget(restart);
     restart();
-    return () => { cancelAnimationFrame(raf); io.disconnect(); off(); };
+    return () => { clock.stop(); io.disconnect(); off(); };
   }, [scene]);
   return <canvas ref={ref} width={W} height={H} className="pixel-scene" aria-hidden="true" />;
 }

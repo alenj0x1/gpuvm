@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { animFps, onAnimBudget, animDpr, paceFrame } from "./animBudget";
+import { animFps, onAnimBudget, animDpr, paceFrame, frameClock, themeEpoch } from "./animBudget";
 import type { VmOverview } from "./types";
 import { useDecor, decorColor, colorOfDecor, saveDecor, ledTop, LED_STEP, newId, LED_COLORS, type Decor, type Face } from "./decor/store";
 import { ledColumns } from "./decor/ledFont";
@@ -999,9 +999,19 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
     let arcs: { a: V3; b: V3; life: number; j: number; w: number; i: number; local?: boolean; p?: V2[] }[] = [];
     let outside: { x: number; y: number; vx: number; vy: number; life: number; hit: boolean }[] = [];
     let motes: { x: number; y: number; z: number; s: number }[] = [];
-    let frame = 0, last = performance.now(), visible = true;
+    let last = performance.now(), visible = true;
+    const clock = frameClock();
     let scanPattern: CanvasPattern | null = null;
     const css = getComputedStyle(cv);
+    // Read again on resize, scroll and every quarter second (a layout shift above moves it without either).
+    let measured: { W: number; H: number; rect: DOMRect } | null = null, boxAt = 0;
+    const boxOf = (now: number, fresh: boolean) => {
+      if (fresh || !measured || now - boxAt > 250) { measured = { W: cv.clientWidth, H: cv.clientHeight, rect: cv.getBoundingClientRect() }; boxAt = now; }
+      return measured;
+    };
+    const moved = () => { measured = null; };
+    let epoch = -1;
+    const vars = { cpu: "", mem: "", gpu: "", disk: "", pickBg: "" };
 
     const SHOTS: Record<string, Omit<Shot, "hold">> = {
       cpu: { p: [-0.38, 0.1, -0.32], zoom: 2.6, yaw: 0.55, pitch: 0.95 },
@@ -1130,18 +1140,24 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
       last = now;
       T += reduced ? 0 : dt;
       const dpr = animDpr();
-      W = cv.clientWidth; H = cv.clientHeight;
+      const flying = !!arrive && arrive.k < 1;
+      const sized = boxOf(now, flying);
+      W = sized.W; H = sized.H;
       if (!W || !H) return;
       // Each layer checked on its own: a remount keeps the canvas's size but starts a new hologram layer.
       const pw = Math.round(W * dpr), ph = Math.round(H * dpr);
       if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
       if (holo.width !== pw || holo.height !== ph) { holo.width = pw; holo.height = ph; }
-      light = document.documentElement.dataset.theme === "light";
-      uiAccent = css.getPropertyValue("--accent").trim() || "#7d9cf0";
+      if (epoch !== themeEpoch()) {
+        epoch = themeEpoch();
+        light = document.documentElement.dataset.theme === "light";
+        uiAccent = css.getPropertyValue("--accent").trim() || "#7d9cf0";
+        for (const k of ["cpu", "mem", "gpu", "disk"] as const) vars[k] = css.getPropertyValue(PART[k]).trim();
+        vars.pickBg = css.getPropertyValue("--pick-bg").trim();
+      }
       accent = colorOfDecor(decorRef.current.decor, light) ?? uiAccent;
-      const per = (v: string) => css.getPropertyValue(v).trim() || accent;
-      part.cpu = perPart ? per(PART.cpu) : accent; part.mem = perPart ? per(PART.mem) : accent;
-      part.gpu = perPart ? per(PART.gpu) : accent; part.disk = perPart ? per(PART.disk) : accent;
+      part.cpu = perPart ? vars.cpu || accent : accent; part.mem = perPart ? vars.mem || accent : accent;
+      part.gpu = perPart ? vars.gpu || accent : accent; part.disk = perPart ? vars.disk || accent : accent;
       part.board = accent;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.clearRect(0, 0, W, H);
@@ -1161,8 +1177,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
         view.zoom = 1 + Math.sin(swap.t * Math.PI) * 0.18;
         if (swap.t === 1) view.zoom = 1;
       }
-      const flying = !!arrive && arrive.k < 1;
-      const rect = flying ? arrive!.box : cv.getBoundingClientRect();
+      const rect = flying ? arrive!.box : sized.rect;
       const bw = rect.width, bh = rect.height;
       const top = Math.max(0, -rect.top), bottom = Math.min(bh, window.innerHeight - rect.top), seen = Math.max(bh * 0.4, bottom - top);
       const mid = bottom - top > bh * 0.4 ? (top + bottom) / 2 : bh / 2;
@@ -1179,6 +1194,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
           if (arrive.style === null) cv.removeAttribute("style"); else cv.setAttribute("style", arrive.style);
           CX -= rect.left; CY -= rect.top;
           scene.k = 0;
+          measured = null;
         }
       } else if (landed < 1) landed = Math.min(1, landed + dt / 0.45);
       if (travel && decorRef.current.owner && !flying) lastCube.set(decorRef.current.owner, { x: rect.left + CX, y: rect.top + CY, s: Sz, t: performance.now(), canvas: cv });
@@ -1252,7 +1268,7 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
         if (!o.hit && inHull(hp, o.x, o.y)) { o.hit = true; o.vx *= -1.2; o.vy *= -1.2; }
         if (o.hit) o.life -= dt * 0.9;
         g.globalAlpha = Math.max(0, o.life) * 0.6;
-        g.beginPath(); g.roundRect(o.x - 7, o.y - 7, 14, 14, 3); g.fillStyle = per("--pick-bg"); g.fill();
+        g.beginPath(); g.roundRect(o.x - 7, o.y - 7, 14, 14, 3); g.fillStyle = vars.pickBg || accent; g.fill();
         g.beginPath(); g.moveTo(o.x - 3, o.y - 3); g.lineTo(o.x + 3, o.y + 3); g.moveTo(o.x + 3, o.y - 3); g.lineTo(o.x - 3, o.y + 3);
         g.strokeStyle = glass(0.5); g.lineWidth = 1.2; g.stroke();
         g.globalAlpha = 1;
@@ -1522,15 +1538,19 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
     let drawnAt = 0;
     const loop = (now: number) => {
       const cap = animFps();
-      if (cap === 0) { frame = 0; return; }
+      if (cap === 0) return;
       const due = paceFrame(now, drawnAt, cap);
       if (due !== null) { drawnAt = due; draw(now); }
-      if (visible && !document.hidden && !reduced) frame = requestAnimationFrame(loop);
+      if (visible && !document.hidden && !reduced) clock.next(loop, drawnAt, cap);
     };
-    const restart = () => { cancelAnimationFrame(frame); last = performance.now(); if (visible && !document.hidden && animFps() !== 0) frame = requestAnimationFrame(loop); };
+    const restart = () => { clock.stop(); last = performance.now(); if (visible && !document.hidden && animFps() !== 0) clock.next(loop, drawnAt, animFps()); };
     const offBudget = onAnimBudget(restart);
-    const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; restart(); });
+    const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; moved(); restart(); });
     io.observe(cv);
+    const resized = new ResizeObserver(moved);
+    resized.observe(cv);
+    document.addEventListener("scroll", moved, { capture: true, passive: true });
+    window.addEventListener("resize", moved);
     document.addEventListener("visibilitychange", restart);
     const redraw = () => { if (reduced) requestAnimationFrame((t) => draw(t)); };
     cv.addEventListener("pointermove", redraw);
@@ -1539,9 +1559,12 @@ export function MachineCube({ machine, name = "", others = [], className, perPar
     return () => {
       // A mount undone at once (React's dev double mount) leaves the previous space alone.
       if (performance.now() - mountedAt > 300) lastSpace = { name: space.current.name, yaw: view.yaw, pitch: view.pitch, at: performance.now() };
-      cancelAnimationFrame(frame);
+      clock.stop();
       offBudget();
       io.disconnect();
+      resized.disconnect();
+      document.removeEventListener("scroll", moved, { capture: true });
+      window.removeEventListener("resize", moved);
       document.removeEventListener("visibilitychange", restart);
       cv.removeEventListener("pointerdown", down);
       cv.removeEventListener("pointermove", move);

@@ -34,6 +34,47 @@ export function paceFrame(now: number, drawnAt: number, cap: number | undefined)
   return Math.max(drawnAt + every, now - every);
 }
 
+// WebView2 holds back the timers of a window it thinks is covered: a timer that comes back far too late means waiting
+// on every frame again for a while, so the animation never stalls.
+let timersHeldUntil = 0;
+
+/** Waits for the frame where a capped draw is due: a timer sleeps through the refreshes `paceFrame` would skip. */
+export function frameClock() {
+  let raf = 0, timer = 0;
+  const stop = () => {
+    cancelAnimationFrame(raf);
+    clearTimeout(timer);
+    raf = timer = 0;
+  };
+  const next = (draw: FrameRequestCallback, drawnAt: number, cap: number | undefined) => {
+    stop();
+    const cb = (t: number) => { raf = 0; draw(t); };
+    const now = performance.now();
+    const wait = cap && now > timersHeldUntil ? drawnAt + 1000 / cap - now - 2 : 0;
+    if (wait > 4) {
+      const at = now + wait;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (performance.now() - at > 250) timersHeldUntil = performance.now() + 10_000;
+        raf = requestAnimationFrame(cb);
+      }, wait);
+    } else raf = requestAnimationFrame(cb);
+  };
+  return { next, stop, running: () => raf !== 0 || timer !== 0 };
+}
+
+let styleEpoch = 0;
+if (typeof window !== "undefined" && typeof MutationObserver !== "undefined") {
+  const bump = () => { styleEpoch++; };
+  new MutationObserver(bump).observe(document.documentElement, { attributes: true, subtree: true, attributeFilter: ["data-theme", "data-accent"] });
+  window.addEventListener("gpuvm-palette", bump);
+}
+
+/** Changes whenever the theme or the accent may have changed: colours read from CSS stay valid until then. */
+export function themeEpoch(): number {
+  return styleEpoch;
+}
+
 export function animDpr(): number {
   const q = Math.min(100, Math.max(25, user.animQuality || 100)) / 100;
   return (window.devicePixelRatio || 1) * q;
