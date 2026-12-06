@@ -24,6 +24,7 @@ import { closeGoneViewers, leaveViewer, showViewer } from "./viewerStore";
 import { Toasts, humanError, stateText, useToasts, useScrollFade } from "./ui";
 import { t, translateModule } from "./i18n";
 import { AgentsView } from "./Agents";
+import { waitingText } from "./jobWords";
 import { LockFlowHost, LockedPage } from "./Lock";
 import { refreshAgents, useAgents } from "./agentStore";
 
@@ -64,7 +65,8 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   const [sideRef, sideFade] = useScrollFade<HTMLElement>();
   const [vms, setVms] = useState<VmOverview[] | null>(null);
   const [host, setHost] = useState<HostInfo | null>(null);
-  const [blocked, setBlocked] = useState<"stopped" | "missing" | "admin" | null>(null);
+  const [blocked, setBlocked] = useState<"stopping" | "stopped" | "missing" | "admin" | null>(null);
+  const [stopWait, setStopWait] = useState<string[]>([]);
   const [repair, setRepair] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   const [platform, setPlatform] = useState<Platform | null>(null);
   const [platformStep, setPlatformStep] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
@@ -151,6 +153,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       // Recognized in the module's own (English) words, before they are translated.
       const raw = String(e), msg = humanError(e);
       if (/GpuVM service is stopped/.test(raw)) setBlocked("stopped");
+      else if (/GpuVM service is stopping/.test(raw)) setBlocked("stopping");
       else if (/GpuVM service isn't installed/.test(raw)) setBlocked("missing");
       else if (raw.includes("administrator")) setBlocked("admin");
       else setReadError(msg);
@@ -174,6 +177,20 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     document.addEventListener("visibilitychange", wake);
     return () => { alive = false; clearTimeout(timer); document.removeEventListener("visibilitychange", wake); };
   }, [refresh]);
+
+  // A stop waits for the jobs running in the service, minutes at times: named while it waits, read again once it's done.
+  useEffect(() => {
+    if (blocked !== "stopping") return;
+    let alive = true;
+    const read = () => service.status().then((s) => {
+      if (!alive) return;
+      setStopWait(s.waiting ?? []);
+      if (s.state !== "stopping") { clearInterval(id); refresh(); }
+    }).catch(() => {});
+    const id = setInterval(read, 2000);
+    read();
+    return () => { alive = false; clearInterval(id); };
+  }, [blocked, refresh]);
 
   const disposableOff = (vms ?? []).filter((v) => v.disposable && v.state === "Off").map((v) => v.name).join("|");
   useEffect(() => {
@@ -451,8 +468,9 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     setSelected(to);
   };
 
-  if (blocked === "stopped" || blocked === "missing") {
-    const stopped = blocked === "stopped";
+  if (blocked === "stopping" || blocked === "stopped" || blocked === "missing") {
+    const stopping = blocked === "stopping";
+    const stopped = blocked !== "missing";
     const fix = async () => {
       setRepair({ busy: true, error: null });
       try { await (stopped ? service.start() : repairService()); setRepair({ busy: false, error: null }); refresh(); }
@@ -463,9 +481,11 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
         <TitleBar />
         <div className="empty">
           <Logo className="empty-logo" size={96} />
-          <h2>{stopped ? t("The GpuVM service is stopped") : t("The GpuVM service is missing")}</h2>
-          <p>{stopped ? t("It's the part of GpuVM that runs the machines. It's set to manual in Settings.") : t("It's the part of GpuVM that runs the machines. Repairing it asks for administrator permission once.")}</p>
-          <button className="primary" onClick={fix} disabled={repair.busy}>
+          <h2>{stopping ? t("The GpuVM service is stopping") : stopped ? t("The GpuVM service is stopped") : t("The GpuVM service is missing")}</h2>
+          <p>{stopping
+            ? waitingText(stopWait)
+            : stopped ? t("It's the part of GpuVM that runs the machines. It's set to manual in Settings.") : t("It's the part of GpuVM that runs the machines. Repairing it asks for administrator permission once.")}</p>
+          <button className="primary" onClick={fix} disabled={repair.busy || stopping}>
             {stopped ? <><IconPlugConnected size={17} />{repair.busy ? t("Starting…") : t("Start service")}</> : <><IconShieldLock size={17} />{repair.busy ? t("Repairing…") : t("Repair")}</>}
           </button>
           {repair.error && <span className="error-text">{repair.error}</span>}

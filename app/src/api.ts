@@ -227,7 +227,7 @@ export async function repairService() {
   await invoke("repair_service");
 }
 
-export interface ServiceStatus { state: "running" | "starting" | "stopping" | "stopped" | "missing"; withWindows: boolean }
+export interface ServiceStatus { state: "running" | "starting" | "stopping" | "stopped" | "missing"; withWindows: boolean; waiting?: string[] }
 
 export const diagnostics = {
   save: async (): Promise<string> => {
@@ -239,7 +239,7 @@ export const diagnostics = {
 
 export const service = {
   status: async (): Promise<ServiceStatus> => {
-    if (!inTauri) return { state: "running", withWindows: false };
+    if (!inTauri) return mock.scenario === "servicestopping" ? { state: "stopping", withWindows: false, waiting: ["Update-GpuVMTemplate"] } : { state: "running", withWindows: false };
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke<ServiceStatus>("service_status");
   },

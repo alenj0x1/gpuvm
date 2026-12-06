@@ -49,7 +49,7 @@ pub fn status() -> Status {
         SERVICE_STOP_PENDING => "stopping",
         _ => "stopped",
     };
-    Status { state, pid: if state == "running" { s.dwProcessId } else { 0 }, with_windows }
+    Status { state, pid: if matches!(state, "running" | "stopping") { s.dwProcessId } else { 0 }, with_windows }
 }
 
 pub fn start() -> Result<(), String> {

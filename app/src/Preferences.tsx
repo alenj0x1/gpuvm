@@ -9,6 +9,7 @@ import { ACCENTS, savePrefs, usePrefs, type ClosePref, type ServicePref, type Ta
 import { Segmented, Slider, humanError } from "./ui";
 import { t, translateModule, type LangPref } from "./i18n";
 import { MonitorPicker, useMonitors } from "./pickers";
+import { waitingText } from "./jobWords";
 
 // Functions, so texts follow the current language.
 const serviceText = (): Record<ServicePref, string> => ({
@@ -67,6 +68,7 @@ function ServicePrefs() {
   };
 
   const running = status?.state === "running";
+  const stopping = status?.state === "stopping";
   const [report, setReport] = useState<{ busy: boolean; saved?: string; error?: string }>({ busy: false });
   const saveReport = async () => {
     setReport({ busy: true });
@@ -86,12 +88,13 @@ function ServicePrefs() {
       <div className="pref-row">
         <div className="pref-text">
           <strong>{t("Status")}</strong>
-          {error ? <span className="error-text">{error}</span> : <span>{t("The service runs the machines for GpuVM.")}</span>}
+          {error ? <span className="error-text">{error}</span>
+            : <span>{stopping ? waitingText(status?.waiting ?? []) : t("The service runs the machines for GpuVM.")}</span>}
         </div>
         <div className="pref-side">
           {status && <span className="pref-state"><span className={`dot ${DOT[status.state]}`} />{stateText()[status.state]}</span>}
-          {prefs.service === "manual" && status && (status.state === "running" || status.state === "stopped") && (
-            <button className="btn" onClick={toggle} disabled={busy}>
+          {prefs.service === "manual" && status && (running || stopping || status.state === "stopped") && (
+            <button className="btn" onClick={toggle} disabled={busy || stopping}>
               {running ? <><IconPlugConnectedX size={16} />{t("Stop")}</> : <><IconPlugConnected size={16} />{t("Start|service")}</>}
             </button>
           )}

@@ -226,9 +226,14 @@ async fn repair_service() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn service_status() -> Value {
-    let s = service::status();
-    json!({ "state": s.state, "withWindows": s.with_windows })
+async fn service_status() -> Value {
+    tauri::async_runtime::spawn_blocking(|| {
+        let s = service::status();
+        let waiting = if s.state == "stopping" { backend::stop_waiting_for() } else { Vec::new() };
+        json!({ "state": s.state, "withWindows": s.with_windows, "waiting": waiting })
+    })
+    .await
+    .unwrap_or_else(|_| json!({ "state": "missing", "withWindows": false, "waiting": [] }))
 }
 
 #[tauri::command]

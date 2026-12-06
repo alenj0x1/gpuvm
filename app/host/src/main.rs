@@ -80,6 +80,7 @@ unsafe extern "system" fn control(code: u32, event: u32, data: *mut c_void, _: *
         });
     } else if code == SERVICE_CONTROL_STOP {
         server::STOPPING.store(true, Ordering::SeqCst);
+        agent_log::release_waiters();
         lock::stop_wipe_now();
         let long = 600;
         std::thread::spawn(move || {
