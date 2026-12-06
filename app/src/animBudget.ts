@@ -1,32 +1,42 @@
 import { inTauri } from "./api";
 import { readPrefs } from "./prefs";
 
-let covered = false;
+type Cover = { picture: boolean; hidden: boolean };
+// A viewer's picture over the page, and the main window out of sight (minimized, in the tray or under other windows).
+let cover: Cover = { picture: false, hidden: false };
 let focused = typeof document !== "undefined" ? document.hasFocus() : true;
 let user = readPrefs();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 
 if (typeof window !== "undefined") {
-  window.addEventListener("focus", () => { focused = true; changed(); });
+  let ask = () => {};
+  window.addEventListener("focus", () => { focused = true; changed(); ask(); });
   window.addEventListener("blur", () => { focused = false; changed(); });
   const reread = () => { user = readPrefs(); changed(); };
   window.addEventListener("gpuvm-prefs", reread);
   window.addEventListener("storage", (e) => { if (e.key === "gpuvm.prefs") reread(); });
   if (inTauri) {
-    // Listening first, then asking: a change announced before the answer arrives is newer than the answer.
-    let heard = false;
+    // Listening first, then asking: a change announced before an answer arrives is newer than that answer.
+    let heard = 0;
+    const take = (c: Cover) => { cover = { picture: !!c.picture, hidden: !!c.hidden }; changed(); };
     import("@tauri-apps/api/event")
-      .then(({ listen }) => listen<{ covered: boolean }>("viewer-cover", (e) => { heard = true; covered = e.payload.covered; changed(); }))
+      .then(({ listen }) => listen<Cover>("viewer-cover", (e) => { heard++; take(e.payload); }))
       .then(() => import("@tauri-apps/api/core"))
-      .then(({ invoke }) => invoke<boolean>("viewer_covered"))
-      .then((c) => { if (!heard) { covered = c; changed(); } })
+      .then(({ invoke }) => {
+        ask = () => {
+          const before = heard;
+          invoke<Cover>("viewer_covered").then((c) => { if (heard === before) take(c); }).catch(() => {});
+        };
+        ask();
+      })
       .catch(() => {});
   }
 }
 
 export function animFps(): number | undefined {
-  if (covered) return 0;
+  // A window in front can always be seen, whatever the last word about it was.
+  if (cover.picture || (cover.hidden && !focused)) return 0;
   const caps = [(window as { __gpuvmFps?: number }).__gpuvmFps, user.animFps || undefined, focused ? undefined : 30]
     .filter((c): c is number => !!c);
   return caps.length ? Math.min(...caps) : undefined;
@@ -54,17 +64,21 @@ export function frameClock() {
   };
   const next = (draw: FrameRequestCallback, drawnAt: number, cap: number | undefined) => {
     stop();
-    const cb = (t: number) => { raf = 0; draw(t); };
+    const cb = (t: number) => { stop(); draw(t); };
+    // A page that gets no frames for a while (the compositor held back) still draws, on a timer.
+    const frame = () => {
+      raf = requestAnimationFrame(cb);
+      timer = window.setTimeout(() => cb(performance.now()), 250);
+    };
     const now = performance.now();
     const wait = cap && now > timersHeldUntil ? drawnAt + 1000 / cap - now - 2 : 0;
     if (wait > 4) {
       const at = now + wait;
       timer = window.setTimeout(() => {
-        timer = 0;
         if (performance.now() - at > 250) timersHeldUntil = performance.now() + 10_000;
-        raf = requestAnimationFrame(cb);
+        frame();
       }, wait);
-    } else raf = requestAnimationFrame(cb);
+    } else frame();
   };
   return { next, stop, running: () => raf !== 0 || timer !== 0 };
 }

@@ -360,8 +360,7 @@ fn viewers() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 }
 
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-static COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
+static PICTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static MAIN_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static MAIN_WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
@@ -369,18 +368,31 @@ static MAIN_WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::s
 fn announce_cover() {
     // One at a time: two callers reading and announcing out of order would leave the last word stale.
     static ANNOUNCING: Mutex<()> = Mutex::new(());
+    static LAST: Mutex<(bool, bool)> = Mutex::new((false, false));
     let _turn = ANNOUNCING.lock().unwrap_or_else(|e| e.into_inner());
-    let covered =MAIN_HIDDEN.load(Ordering::Relaxed) || viewers().as_ref().is_some_and(|v| v.values().any(|x| x.visible.load(Ordering::Relaxed)));
-    if COVERED.swap(covered, Ordering::AcqRel) != covered {
+    // A background viewer counts as visible from its start until its first frame hides it: it never shows a picture.
+    let shown: Vec<String> = viewers().as_ref().map(|v| v.iter().filter(|(_, x)| x.visible.load(Ordering::Relaxed)).map(|(name, _)| name.clone()).collect()).unwrap_or_default();
+    let picture = shown.iter().any(|name| !background(name));
+    let hidden = MAIN_HIDDEN.load(Ordering::Relaxed);
+    PICTURE.store(picture, Ordering::Relaxed);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != (picture, hidden) {
+        *last = (picture, hidden);
+        eprintln!("cover: picture on screen {picture} (viewers marked visible {shown:?}), main window hidden {hidden}");
         if let Some(app) = APP.get() {
-            let _ = app.emit("viewer-cover", json!({ "covered": covered }));
+            let _ = app.emit("viewer-cover", cover_state());
         }
     }
 }
 
+// Apart, because the page knows when the main window has the focus, and a window in front is never hidden.
+fn cover_state() -> Value {
+    json!({ "picture": PICTURE.load(Ordering::Relaxed), "hidden": MAIN_HIDDEN.load(Ordering::Relaxed) })
+}
+
 #[tauri::command]
-pub fn viewer_covered() -> bool {
-    COVERED.load(Ordering::Relaxed)
+pub fn viewer_covered() -> Value {
+    cover_state()
 }
 
 /// The main window minimized, hidden, on another virtual desktop or almost wholly under other programs' windows also
@@ -403,8 +415,9 @@ pub fn watch_main(app: &AppHandle) {
     std::thread::spawn(move || {
         let mut soon = false;
         loop {
-            let hidden = main_hidden(main);
-            if MAIN_HIDDEN.swap(hidden, Ordering::AcqRel) != hidden {
+            let why = main_hidden(main);
+            if MAIN_HIDDEN.swap(why.is_some(), Ordering::AcqRel) != why.is_some() {
+                eprintln!("cover: main window {}", why.as_deref().unwrap_or("visible"));
                 announce_cover();
             }
             // Once more shortly after a change: a window that is still animating hasn't settled yet.
@@ -416,6 +429,17 @@ pub fn watch_main(app: &AppHandle) {
             *woke = false;
         }
     });
+}
+
+/// Called when the main window gets the focus: a window in front is visible, whatever the watcher last saw.
+pub fn main_focused() {
+    if MAIN_HIDDEN.swap(false, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            eprintln!("cover: main window focused");
+            announce_cover();
+        });
+    }
+    main_changed();
 }
 
 pub fn main_changed() {
@@ -430,27 +454,39 @@ unsafe extern "system" fn on_window_change(_: *mut std::ffi::c_void, _: u32, _: 
     main_changed();
 }
 
-fn main_hidden(main: isize) -> bool {
+// Why nobody can see the main window, or None when it can be seen.
+fn main_hidden(main: isize) -> Option<String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
     // SAFETY: read-only Win32 calls on this app's own main window.
     unsafe {
-        if IsWindow(main as _) == 0 || IsWindowVisible(main as _) == 0 || IsIconic(main as _) != 0 || cloaked(main) {
-            return true;
+        if IsWindow(main as _) == 0 || IsWindowVisible(main as _) == 0 {
+            return Some("hidden".into());
+        }
+        if IsIconic(main as _) != 0 {
+            return Some("minimized".into());
+        }
+        if cloaked(main) {
+            return Some("cloaked".into());
         }
         if GetForegroundWindow() as isize == main {
-            return false;
+            return None;
         }
     }
-    let Some(area) = window_rect(main) else { return false };
+    let area = window_rect(main)?;
     // Only opaque, ordinary windows: a see-through overlay (layered, click-through or composited) hides nothing.
     let mut over = Vec::new();
+    let mut owners = Vec::new();
     walk_above(main, |ex, pid, r| {
         if ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP) == 0 && pid != std::process::id() {
             over.push(*r);
+            if !owners.contains(&pid) {
+                owners.push(pid);
+            }
         }
         false
     });
-    covered_fraction(&area, &over) >= 0.95
+    let hidden = covered_fraction(&area, &over);
+    (hidden >= 0.95).then(|| format!("under other windows ({:.0} %, processes {owners:?})", hidden * 100.0))
 }
 
 // How much of `area` the rectangles hide, from a 32 by 32 grid of points.
@@ -878,6 +914,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
             if kind == "first-frame" && background(&vm) && !viewer.first_frame.swap(true, Ordering::AcqRel) {
                 viewer.visible.store(false, Ordering::Relaxed);
                 send_raw(&viewer, &json!({ "type": "hide" }));
+                announce_cover();
             }
             if kind == "first-frame" && !viewer.replaced.load(Ordering::Relaxed) {
                 let second = PENDING_SECOND.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|p| p.remove(&vm));

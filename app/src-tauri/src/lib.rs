@@ -579,8 +579,12 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
                 viewer::follow_main(window.app_handle());
             }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
-                viewer::main_changed();
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Focused(true) => viewer::main_focused(),
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(false) => viewer::main_changed(),
+                    _ => {}
+                }
             }
 
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
