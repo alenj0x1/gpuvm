@@ -6,7 +6,7 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
-## [Unreleased]
+## [1.5.1] - 2026-12-06
 
 ### Fixed
 - GpuVM's own window took up to a third of a CPU thread and the GPU while you weren't looking at it, which games in your machines felt. Its animations now stop while the window is minimized, in the tray, on another desktop or almost wholly under other windows, and the ones you can't see (further down the page, behind the picture) no longer draw. Nothing looks different.
@@ -478,6 +478,7 @@ First version.
 - Third-party installers are pinned by SHA-256 and verified again right before copying them into the VM.
 - Streaming and guest credentials are encrypted with DPAPI.
 
+[1.5.1]: https://github.com/alenj0x1/gpuvm/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/alenj0x1/gpuvm/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/alenj0x1/gpuvm/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/alenj0x1/gpuvm/compare/v1.3.0...v1.3.1
