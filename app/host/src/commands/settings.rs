@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::lifecycle;
 use super::power::{self, power_state};
-use crate::core::{gb, gpu_share, json as js, paths, profile, round, state, sys, time};
+use crate::core::{games, gb, gpu_share, json as js, paths, profile, round, state, sys, time};
 use crate::hcs::{cli, disk, machine, ops};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
@@ -231,6 +231,57 @@ pub fn set_gpu(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         applied
     })?;
     Ok(vec![json!({ "name": name, "gpuShared": shared })])
+}
+
+// Set-GpuVMGames: the machine's games mode. What changes how Windows sets up the GPU is written on the machine's disk
+// with it off, so a running machine restarts once (with ShutdownIfRunning).
+pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    only(args, &["Name", "Games", "ShutdownIfRunning"])?;
+    let name = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or("Cannot bind argument to parameter 'Name' because it is an empty string.")?;
+    let asked = args.get("Games").ok_or("Cannot bind argument to parameter 'Games' because it is null.")?;
+    let root = paths::default_root()?;
+    let (m, saved) = load(&root, name)?;
+    let before = games::of(&saved);
+    let after = games::changed(&before, asked)?;
+    let disk_changes = games::paired(&before) != games::paired(&after);
+    let running = power_state(&m) != "Off";
+    if !disk_changes {
+        let mut changed = saved.clone();
+        changed["games"] = after.clone();
+        state::save(&root, name, &changed)?;
+        return Ok(vec![json!({ "name": name, "games": after })]);
+    }
+    let restart = running && args.get("ShutdownIfRunning").is_some_and(js::truthy);
+    if running && !restart {
+        return Err(format!("{name} is running; games mode changes with it off."));
+    }
+    if restart {
+        ctx.progress("Shutting down");
+        power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
+    }
+    let write = |games: &Value| -> Result<(), String> {
+        let m = machine::load(&root, name)?;
+        if power_state(&m) != "Off" {
+            return Err(format!("{name} didn't turn off; games mode changes with it off."));
+        }
+        machine::set_gpu_paired(&m, games::paired(games))?;
+        let mut changed = state::load(&root, name)?;
+        changed["games"] = games.clone();
+        state::save(&root, name, &changed)
+    };
+    ctx.progress("Setting up Windows for games");
+    let applied = write(&after);
+    if restart {
+        ctx.progress("Starting");
+        let mut start = |ctx: &mut Ctx| {
+            let m = machine::load(&root, name)?;
+            power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))
+        };
+        let mut restore = |_: &mut Ctx| write(&before);
+        start_or_restore(ctx, &mut start, &mut restore)?;
+    }
+    applied?;
+    Ok(vec![json!({ "name": name, "games": after })])
 }
 
 // The state a failed start goes back to: the GPU setting and settings from before the change, keeping what the change

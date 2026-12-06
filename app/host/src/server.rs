@@ -439,6 +439,8 @@ const PERSON_ONLY: &[&str] = &["Resolve-GpuVMAdminPrompt", "Set-GpuVMUse", "Set-
     "Stop-GpuVMAgentClient", "Wait-GpuVMAgentActivity", "Get-GpuVMAgentHistory", "Get-GpuVMViewerIdentity", "Get-GpuVMViewerSandbox",
     // Sharing this PC's GPU with a machine exposes the host's graphics kernel to it.
     "Set-GpuVMGpu",
+    // Games mode changes the machine's Windows (and its options carry warnings only the person reads).
+    "Set-GpuVMGames",
     // A machine's Windows password: shown and changed only in the app.
     "Get-GpuVMGuestPassword", "Reset-GpuVMGuestPassword",
     // The lock: whatever carries a password or a recovery key, its preferences, and the captures kept in a vault.

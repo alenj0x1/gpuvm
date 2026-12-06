@@ -43,6 +43,7 @@ export default {
   "the automatic cleanup change": "el cambio de la limpieza automática",
   "the disposable machine change": "el cambio de máquina desechable",
   "the graphics card change": "el cambio de tarjeta gráfica",
+  "the games mode change": "el cambio del modo juegos",
   "the Windows sign-in change of a machine": "el cambio del inicio de sesión de Windows de una máquina",
   "the network isolation change": "el cambio del aislamiento de red",
   "the picture settings change": "el cambio de ajustes de la imagen",

@@ -38,6 +38,7 @@ const MACHINE_ARGS: &[(&str, &[&str])] = &[
     ("Set-GpuVMAgentUser", &["Name"]),
     ("Set-GpuVMCleanup", &["Name"]),
     ("Set-GpuVMDisposable", &["Name"]),
+    ("Set-GpuVMGames", &["Name"]),
     ("Set-GpuVMGpu", &["Name"]),
     ("Set-GpuVMGuestCredential", &["Name"]),
     ("Set-GpuVMNetworkIsolation", &["Name"]),

@@ -663,6 +663,10 @@ fn copy_state(name: &str, template: &str, config: &Value, dir: &Path, meta: &Val
         "guest": super::guest_password::for_copy(&meta["guest"]),
         "pendingRename": true,
     });
+    // The template's disk carries what games mode changed in its Windows.
+    if meta["games"].is_object() {
+        saved["games"] = meta["games"].clone();
+    }
     // reset_cloned_identity removed the template's certificate: the copy's own is pinned on its first open.
     if let Some(s) = saved["streaming"].as_object_mut() {
         s.shift_remove("certSha256");

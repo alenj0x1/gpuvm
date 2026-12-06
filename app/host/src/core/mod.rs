@@ -4,6 +4,7 @@ pub mod acl;
 pub mod broker;
 pub mod dism;
 pub mod download;
+pub mod games;
 pub mod gpu_share;
 pub mod guest;
 pub mod json;

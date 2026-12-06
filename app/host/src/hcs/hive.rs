@@ -531,6 +531,68 @@ impl Hive {
         Ok(())
     }
 
+    /// Sets one value of the existing key at `path` (`Some`) or removes it (`None`); the key's other values stay.
+    /// Returns whether anything changed.
+    pub fn set_value(&mut self, path: &str, name: &str, data: Option<Data>) -> Result<bool, String> {
+        if !name.is_ascii() || name.is_empty() {
+            return Err("only plain ASCII names are written".into());
+        }
+        let nk = self.path(path)?;
+        let want: Vec<u16> = name.encode_utf16().collect();
+        let mut offsets = self.value_offsets(nk)?;
+        let mut found = None;
+        for (i, v) in offsets.iter().enumerate() {
+            let vk = self.cell(*v)?;
+            if vk.len() < 0x14 || &vk[0..2] != b"vk" {
+                return Err("hive: bad value".into());
+            }
+            if compare(&self.value_name(vk)?, &want) == Ordering::Equal {
+                found = Some(i);
+                break;
+            }
+        }
+        if let (Some(i), Some(d)) = (found, data.as_ref()) {
+            let vk = self.cell(offsets[i])?;
+            let size = rd32(vk, 4)?;
+            if rd32(vk, 0x0C)? == d.kind() && size & 0x8000_0000 != 0 && d.bytes().len() <= 4 {
+                let mut inline = [0u8; 4];
+                inline[..d.bytes().len()].copy_from_slice(&d.bytes());
+                if size & 0x7FFF_FFFF == d.bytes().len() as u32 && rd32(vk, 8)? == u32::from_le_bytes(inline) {
+                    return Ok(false);
+                }
+            }
+        }
+        if found.is_none() && data.is_none() {
+            return Ok(false);
+        }
+        let old_list = (!offsets.is_empty()).then(|| rd32(self.nk(nk).ok()?, 0x28).ok()).flatten();
+        if let Some(i) = found {
+            let old = offsets.remove(i);
+            let vk = self.cell(old)?;
+            let size = rd32(vk, 4)?;
+            if size & 0x8000_0000 == 0 && size > 0 {
+                let d = rd32(vk, 8)?;
+                self.free(d);
+            }
+            self.free(old);
+        }
+        if let Some(d) = &data {
+            let cell = self.new_value(name, d);
+            let c = self.nk(nk)?;
+            let (max_name, max_data) = (rd32(c, 0x3C)?, rd32(c, 0x40)?);
+            self.set32(nk, 0x3C, max_name.max(name.len() as u32 * 2));
+            self.set32(nk, 0x40, max_data.max(d.bytes().len() as u32));
+            offsets.push(cell);
+        }
+        let list = if offsets.is_empty() { u32::MAX } else { self.alloc(&offsets.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()) };
+        if let Some(l) = old_list {
+            self.free(l);
+        }
+        self.set32(nk, 0x24, offsets.len() as u32);
+        self.set32(nk, 0x28, list);
+        Ok(true)
+    }
+
     /// Puts `new_nk` into `parent`'s subkey list at its sorted place (Windows finds keys by binary search).
     fn insert_subkey(&mut self, parent: u32, new_nk: u32, name: &str) -> Result<(), String> {
         let want: Vec<u16> = name.encode_utf16().collect();
@@ -753,6 +815,38 @@ mod tests {
         assert_eq!(names, vec![w("Alpha"), w("Elements")], "subkeys stay sorted");
     }
 
+    #[test]
+    fn one_value_changes_and_goes_while_the_others_stay() {
+        let mut h = Hive::open(synthetic_hive(), &[]).unwrap();
+        h.set_key("", "GraphicsDrivers", &[("TdrDelay", Data::Dword(8)), ("Name", Data::String("keep me"))]).unwrap();
+        assert!(h.set_value("GraphicsDrivers", "GpuVirtualizationFlags", Some(Data::Dword(0))).unwrap());
+        assert!(!h.set_value("GraphicsDrivers", "GpuVirtualizationFlags", Some(Data::Dword(0))).unwrap(), "the same value is no change");
+        let bytes = h.into_bytes();
+        assert_bins_whole(&bytes);
+        let mut again = Hive::open(bytes, &[]).unwrap();
+        assert_eq!(again.dword("GraphicsDrivers", "GpuVirtualizationFlags").unwrap(), Some(0));
+        assert_eq!(again.dword("GraphicsDrivers", "TdrDelay").unwrap(), Some(8));
+        assert_eq!(again.string("GraphicsDrivers", "Name").unwrap().as_deref(), Some("keep me"));
+
+        assert!(again.set_value("GraphicsDrivers", "GpuVirtualizationFlags", Some(Data::Dword(3))).unwrap());
+        assert!(again.set_value("GraphicsDrivers", "TdrDelay", None).unwrap());
+        assert!(!again.set_value("GraphicsDrivers", "Missing", None).unwrap());
+        let bytes = again.into_bytes();
+        assert_bins_whole(&bytes);
+        let mut last = Hive::open(bytes, &[]).unwrap();
+        assert_eq!(last.dword("GraphicsDrivers", "GpuVirtualizationFlags").unwrap(), Some(3));
+        assert_eq!(last.dword("GraphicsDrivers", "TdrDelay").unwrap(), None);
+        assert_eq!(last.string("GraphicsDrivers", "Name").unwrap().as_deref(), Some("keep me"));
+
+        assert!(last.set_value("GraphicsDrivers", "GpuVirtualizationFlags", None).unwrap());
+        assert!(last.set_value("GraphicsDrivers", "Name", None).unwrap());
+        let bytes = last.into_bytes();
+        assert_bins_whole(&bytes);
+        let empty = Hive::open(bytes, &[]).unwrap();
+        assert_eq!(empty.value_offsets(empty.path("GraphicsDrivers").unwrap()).unwrap().len(), 0);
+        assert!(Hive::open(synthetic_hive(), &[]).unwrap().set_value("Nowhere", "X", Some(Data::Dword(1))).is_err());
+    }
+
     // The root key gets a subkey list made of `leaves` leaf lists of `per_leaf` keys each (all naming the root itself),
     // under one index list; `same` makes every index entry the same leaf.
     fn hive_with_index(leaves: usize, per_leaf: usize, same: bool) -> Hive {
@@ -846,6 +940,7 @@ mod live {
         // Written a second time: the values are replaced, the key isn't added twice.
         let mut twice = Hive::open(bytes, &[]).unwrap();
         twice.set_key("Services", "GpuVMAgent", &[("Start", Data::Dword(3)), ("ImagePath", Data::ExpandString("x.exe"))]).unwrap();
+        twice.set_value(r"Services\GpuVMAgent", "Extra", Some(Data::Dword(5))).unwrap();
         std::fs::write(&file, twice.into_bytes()).unwrap();
         let mount = format!(r"HKLM\{tag}");
         assert!(reg(&["load", &mount, &file.to_string_lossy()]));
@@ -854,7 +949,7 @@ mod live {
         let neighbors = std::process::Command::new("reg.exe").args(["query", &format!(r"{mount}\Services\svc150")]).output().unwrap().status.success();
         reg(&["unload", &mount]);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(text.contains("0x3") && text.contains("x.exe") && !text.contains("FailureActions"), "{text}");
+        assert!(text.contains("0x3") && text.contains("x.exe") && text.contains("Extra") && !text.contains("FailureActions"), "{text}");
         assert!(neighbors, "the other keys are still found");
     }
 

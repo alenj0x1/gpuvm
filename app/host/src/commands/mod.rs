@@ -90,6 +90,7 @@ const COMMANDS: &[(&str, Native)] = &[
     ("Set-GpuVMAgentUser", inside::set_agent_user),
     ("Set-GpuVMCleanup", maintenance::set_cleanup),
     ("Set-GpuVMDisposable", housekeeping::keep_disposable),
+    ("Set-GpuVMGames", settings::set_games),
     ("Set-GpuVMGpu", settings::set_gpu),
     ("Set-GpuVMGuestCredential", inside::set_guest_credential),
     ("Set-GpuVMNetworkIsolation", housekeeping::network_isolation),

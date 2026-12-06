@@ -42,6 +42,7 @@ const PHRASES: Record<string, () => string> = {
   "Set-GpuVMCleanup": () => t("the automatic cleanup change"),
   "Set-GpuVMDisposable": () => t("the disposable machine change"),
   "Set-GpuVMGpu": () => t("the graphics card change"),
+  "Set-GpuVMGames": () => t("the games mode change"),
   "Set-GpuVMGuestCredential": () => t("the Windows sign-in change of a machine"),
   "Set-GpuVMNetworkIsolation": () => t("the network isolation change"),
   "Set-GpuVMStreamingClient": () => t("the picture settings change"),

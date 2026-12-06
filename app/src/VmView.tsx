@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  IconAdjustments, IconBrandWindows, IconAlertTriangle, IconAppWindow, IconApps, IconArrowsMaximize, IconBolt, IconBoltOff, IconCheck, IconChevronRight, IconClipboardText, IconClock, IconCopy, IconCpu, IconDeviceDesktop, IconDeviceFloppy, IconDeviceGamepad2, IconDots, IconDownload, IconExternalLink, IconEye, IconEyeOff, IconFileExport, IconFolders, IconGauge, IconKey, IconLayoutBoard, IconLayoutGrid, IconLink, IconList, IconLoader2, IconNetwork, IconPalette, IconPencil, IconPlayerPause, IconPlayerPlay, IconPlayerTrackNext, IconPlugConnected, IconPlugOff, IconPlus, IconPointer, IconPower, IconRectangle, IconRefresh, IconRotate360, IconRefreshAlert, IconScreenShare, IconSearch, IconShieldCheck, IconSparkles, IconTemplate, IconTopologyStar3, IconTrash, IconWaveSine, IconWorld, IconUser, IconUserShield,
+  IconAdjustments, IconBrandWindows, IconAlertTriangle, IconAppWindow, IconApps, IconArrowsMaximize, IconBolt, IconBoltOff, IconCheck, IconChevronRight, IconClipboardText, IconClock, IconCopy, IconCpu, IconDeviceDesktop, IconDeviceFloppy, IconDeviceGamepad2, IconDots, IconDownload, IconExternalLink, IconEye, IconEyeOff, IconFileExport, IconFolders, IconGauge, IconKey, IconLayoutBoard, IconLayoutGrid, IconLink, IconList, IconLoader2, IconNetwork, IconPalette, IconPencil, IconPlayerPause, IconPlayerPlay, IconPlayerTrackNext, IconPlugConnected, IconPlugOff, IconPlus, IconPointer, IconPower, IconRectangle, IconRefresh, IconRocket, IconRotate360, IconRefreshAlert, IconRoute2, IconScreenShare, IconSearch, IconShieldCheck, IconSparkles, IconTemplate, IconTopologyStar3, IconTrash, IconWaveSine, IconWorld, IconUser, IconUserShield,
 } from "@tabler/icons-react";
-import type { AppInfo, CleanupLevelId, DiskBudget, SharedDiskInfo, DisplayMode, HostInfo, MouseMode, Sample, StreamSettings, VmOverview } from "./types";
+import type { AppInfo, CleanupLevelId, DiskBudget, SharedDiskInfo, DisplayMode, GamesMode, HostInfo, MouseMode, Sample, StreamSettings, VmOverview } from "./types";
 import { usePrefs } from "./prefs";
 import { AGENT_USE, AppLogo, gpuBlockedText, FpsPicker, ScreensPicker, resolveMonitor, useMonitors, CODECS, RESOLUTIONS, USES, streamUseOf, useCleanupLevels, profileLabel } from "./pickers";
 import { MachineIcon, patternClick, patternVariant, setPatternVariant } from "./machineIcon";
@@ -1036,6 +1036,8 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     bitrateKbps: vm.client?.bitrateKbps ?? 0,
     networkIsolation: vm.options!.networkIsolation ?? true,
     gpuShared: vm.options!.gpuShared ?? true,
+    gamesOn: vm.options!.games?.on ?? false,
+    directGpu: vm.options!.games?.directGpu ?? true,
     monitor: vm.client?.monitor ?? "default",
     secondMonitor: (vm.client?.secondMonitor ?? null) as string | null,
     forAgents: vm.use === "agent" || (vm.forAgents ?? false),
@@ -1071,6 +1073,11 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const gpuBlocked = vm.options!.gpuBlocked ?? null;
   const gpuBlockedKind = vm.options!.gpuBlockedKind ?? null;
   const gpuDirty = draft.gpuShared !== initial.gpuShared;
+  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"]] as const)
+    .filter(([, k]) => draft[k] !== initial[k]).map(([name, k]) => [name, draft[k]]));
+  const gamesDirty = Object.keys(gamesChanges).length > 0;
+  // Whether Windows pairs the GPU with its display changes: that is written with the machine off.
+  const gamesPairing = (draft.gamesOn && draft.directGpu) !== (initial.gamesOn && initial.directGpu);
   const monitorDirty = draft.monitor !== initial.monitor;
   const screensDirty = draft.secondMonitor !== initial.secondMonitor;
   const agentDirty = draft.forAgents !== initial.forAgents || draft.agentUser !== initial.agentUser;
@@ -1087,6 +1094,8 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
       return;
     }
     if (gpuDirty && !(await run(vm.name, t("Applying"), () => api.setGpu(vm.name, draft.gpuShared)))) return;
+    if (gamesPairing && !off) { startJob(vm.name, "Set-GpuVMGames", { Name: vm.name, Games: gamesChanges, ShutdownIfRunning: true }); return; }
+    if (gamesDirty && !(await run(vm.name, t("Setting up Windows for games"), () => api.setGames(vm.name, gamesChanges)))) return;
     if (monitorDirty && !(await run(vm.name, t("Saving"), () => api.setMonitor(vm.name, draft.monitor)))) return;
     if (screensDirty && !(await run(vm.name, t("Saving"), () => api.setSecondMonitor(vm.name, draft.secondMonitor)))) return;
     if (draft.forAgents !== initial.forAgents) {
@@ -1141,6 +1150,28 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
             ]} />
           </div>
         </OptionRow>
+        {gpuShown && (
+          <>
+            <OptionRow section icon={<IconRocket size={17} />} title={t("Games")} desc={draft.gamesOn
+              ? t("Windows in the machine set up for games with your PC's GPU. Changing it restarts the machine.")
+              : t("Windows as it comes. Turn it on to set it up for games.")}>
+              <Segmented value={draft.gamesOn} onChange={(gamesOn) => setDraft({ ...draft, gamesOn })} options={[
+                { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
+                { value: false, label: t("Off|option") },
+              ]} />
+            </OptionRow>
+            {draft.gamesOn && (
+              <OptionRow sub icon={<IconRoute2 size={17} />} title={t("Straight to the GPU")} desc={draft.directGpu
+                ? t("Games draw and show each frame on the GPU, with no copy to Windows' display. More frames and less delay.")
+                : t("Each frame is copied to Windows' display before it's shown, as Windows does by default.")}>
+                <Segmented value={draft.directGpu} onChange={(directGpu) => setDraft({ ...draft, directGpu })} options={[
+                  { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
+                  { value: false, label: t("Off|option") },
+                ]} />
+              </OptionRow>
+            )}
+          </>
+        )}
           </>
         )}
         {part === "display" && (
@@ -1250,15 +1281,15 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
           </>
         )}
       </div>
-      {(vmDirty || clientDirty || networkDirty || gpuDirty || monitorDirty || screensDirty || agentDirty || saved) && (
+      {(vmDirty || clientDirty || networkDirty || gpuDirty || gamesDirty || monitorDirty || screensDirty || agentDirty || saved) && (
         <div className="options-foot">
-          {saved && !vmDirty && !clientDirty && !networkDirty && !gpuDirty && !monitorDirty && !screensDirty && !agentDirty ? (
+          {saved && !vmDirty && !clientDirty && !networkDirty && !gpuDirty && !gamesDirty && !monitorDirty && !screensDirty && !agentDirty ? (
             <span className="saved"><IconCheck size={16} />{t("Saved|settings")}</span>
           ) : (
             <>
               <button className="btn ghost" onClick={() => setDraft(initial)}>{t("Discard")}</button>
               <button className="primary compact" disabled={!!busy} onClick={save}>
-                <IconDeviceFloppy size={16} />{(vmDirty || gpuDirty) && !off ? t("Shut down and apply") : t("Save")}
+                <IconDeviceFloppy size={16} />{(vmDirty || gpuDirty || gamesPairing) && !off ? t("Shut down and apply") : t("Save")}
               </button>
             </>
           )}

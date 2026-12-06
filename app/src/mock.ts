@@ -55,6 +55,7 @@ for (const name of agentMachines) {
 for (const vm of vms) {
   if (!vm.options) continue;
   vm.options.gpuShared ??= true;
+  vm.options.games ??= { on: false, directGpu: true };
   vm.options.gpuBlocked = gpuBlocked;
   vm.options.gpuBlockedKind = gpuBlockedKind;
   if (gpuBlocked) { vm.hasGpu = false; vm.gpuPercent = 0; }
@@ -333,6 +334,11 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
     case "Set-GpuVMNetworkIsolation":
       vms.find((v) => v.name === args.Name)!.options!.networkIsolation = args.Enabled as boolean;
       return [];
+    case "Set-GpuVMGames": {
+      const vm = vms.find((v) => v.name === args.Name)!;
+      vm.options!.games = { ...vm.options!.games!, ...(args.Games as object) };
+      return [{ name: vm.name, games: vm.options!.games }];
+    }
     case "Set-GpuVMGpu":
       setGpu(String(args.Name), args.Shared === true);
       return [{ name: args.Name, gpuShared: args.Shared === true }];
@@ -467,6 +473,7 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
     : cmd === "Connect-GpuVMSharedDisk" ? [`Connecting the disk '${args.Name}' to '${args.VMName}'`, `Disk '${args.Name}' at G: inside the VM`, "Steam library at G:\\SteamLibrary"]
     : cmd === "Disconnect-GpuVMSharedDisk" ? [`Closing the disk inside '${args.VMName ?? "win10"}'`, `Removing the disk '${args.Name}' from '${args.VMName ?? "win10"}'`]
     : cmd === "Set-GpuVMCleanup" ? ["Waiting for Windows", "Cleaning up Windows", "Cleanup applied"]
+    : cmd === "Set-GpuVMGames" ? ["Shutting down", "Setting up Windows for games", "Starting"]
     : cmd === "Set-GpuVMGpu" ? ["Shutting down", ...(args.Shared ? ["Copying the GPU driver to the machine"] : []), ...(args.Override ? ["Applying"] : []), "Starting"]
     : cmd === "Sync-GpuVMDriver" ? ["Reading the files of driver 32.0.15.8180 for NVIDIA GeForce RTX 4060", "Driver copied: 4 DriverStore folders and 31 files"]
     : cmd === "Install-GpuVMApp" ? ["Waiting for Windows", ...((args.App as string[]) ?? []).flatMap((id) => [
@@ -497,6 +504,12 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
     if (vm && cmd === "Set-GpuVMUse") { vm.use = args.Use === "agent" ? "agent" : null; vm.forAgents = args.Use === "agent"; }
     if (vm && cmd === "Set-GpuVMAgentUser") vm.agentUser = args.User === "own" ? "own" : "agent";
     emit({ type: "result", ok: true, data: [] });
+    return;
+  }
+  if (cmd === "Set-GpuVMGames") {
+    const vm = vms.find((v) => v.name === args.Name)!;
+    vm.options!.games = { ...vm.options!.games!, ...(args.Games as object) };
+    emit({ type: "result", ok: true, data: [{ name: vm.name, games: vm.options!.games }] });
     return;
   }
   if (cmd === "Set-GpuVMGpu") {

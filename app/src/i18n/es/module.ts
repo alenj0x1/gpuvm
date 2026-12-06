@@ -78,6 +78,7 @@ export default {
   "It's being used to create a machine; wait for it to finish.": "Se está usando para crear una máquina; espera a que termine.",
   "Prepared Windows deleted": "Windows preparado eliminado",
   "Shutting down": "Apagando",
+  "Setting up Windows for games": "Preparando Windows para juegos",
   "Starting": "Encendiendo",
   "Applying": "Aplicando",
   "Installing updates": "Instalando actualizaciones",

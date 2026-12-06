@@ -60,6 +60,53 @@ pub fn add_service(volume: &Path, hive: &Path, name: &str, display: &str, image_
     Ok(())
 }
 
+/// The SYSTEM hive on a machine's Windows volume.
+pub const SYSTEM_HIVE: &str = r"Windows\System32\config\SYSTEM";
+
+/// GPU-PV pairing: a value of 0 stops Windows from pairing the virtual GPU with a display adapter, so games draw and
+/// present on the GPU itself (no copy to the display adapter: +9 % with frame generation and half the latency, lab
+/// notes of 2026-12-05). Without the value Windows pairs them, as it does by default.
+const GRAPHICS_DRIVERS: &str = r"Control\GraphicsDrivers";
+const PAIRING_FLAGS: &str = "GpuVirtualizationFlags";
+
+/// Changes the SYSTEM hive at `hive` (relative to `volume`) in the control set Windows boots with, and writes it back
+/// only when `change` changed something. Returns whether it did.
+fn change_system(volume: &Path, hive: &Path, change: impl FnOnce(&mut Hive, &str) -> Result<bool, String>) -> Result<bool, String> {
+    let read = |path: &Path| super::safe::read_file(volume, path, HIVE_LIMIT).map_err(|e| format!("Couldn't read the machine's SYSTEM hive: {e} (real hives are 10 to 40 MB)"));
+    let primary = read(hive)?.ok_or("the machine has no SYSTEM hive")?;
+    let logs = [read(&with_ext(hive, ".LOG1"))?, read(&with_ext(hive, ".LOG2"))?];
+    let mut h = Hive::open(primary, &logs).map_err(|e| format!("the machine's SYSTEM hive: {e}"))?;
+    let current = h.dword("Select", "Current")?.ok_or("the SYSTEM hive has no Select\\Current")?;
+    if current == 0 || current > 999 {
+        return Err(format!("unexpected control set {current}"));
+    }
+    if !change(&mut h, &format!("ControlSet{current:03}"))? {
+        return Ok(false);
+    }
+    super::safe::replace_file(volume, hive, &h.into_bytes())?;
+    for ext in [".LOG1", ".LOG2"] {
+        super::safe::delete_file(volume, &with_ext(hive, ext))?;
+    }
+    Ok(true)
+}
+
+/// Whether the machine's Windows pairs the virtual GPU with a display adapter (only reads).
+pub fn gpu_paired(volume: &Path, hive: &Path) -> Result<bool, String> {
+    let read = |path: &Path| super::safe::read_file(volume, path, HIVE_LIMIT);
+    let primary = read(hive)?.ok_or("the machine has no SYSTEM hive")?;
+    let logs = [read(&with_ext(hive, ".LOG1"))?, read(&with_ext(hive, ".LOG2"))?];
+    let h = Hive::open(primary, &logs).map_err(|e| format!("the machine's SYSTEM hive: {e}"))?;
+    let current = h.dword("Select", "Current")?.ok_or("the SYSTEM hive has no Select\\Current")?;
+    Ok(h.dword(&format!(r"ControlSet{current:03}\{GRAPHICS_DRIVERS}"), PAIRING_FLAGS)? != Some(0))
+}
+
+/// Pairs the virtual GPU with a display adapter (`paired`, Windows' default) or not. Returns whether it changed.
+pub fn set_gpu_paired(volume: &Path, hive: &Path, paired: bool) -> Result<bool, String> {
+    change_system(volume, hive, |h, set| {
+        h.set_value(&format!(r"{set}\{GRAPHICS_DRIVERS}"), PAIRING_FLAGS, (!paired).then_some(Data::Dword(0)))
+    })
+}
+
 /// The boot configuration store on a machine's EFI partition.
 pub const BCD: &str = r"EFI\Microsoft\Boot\BCD";
 const BOOT_MANAGER: &str = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";

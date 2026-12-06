@@ -305,6 +305,7 @@ pub fn overview(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
                     "networkIsolation": network_isolation(s),
                     "cleanup": cleanup_of(s),
                     "gpuShared": crate::core::gpu_share::shared(s),
+                    "games": crate::core::games::of(s),
                     "gpuBlocked": gpu_block,
                     "gpuBlockedKind": gpu_block_kind,
                 })

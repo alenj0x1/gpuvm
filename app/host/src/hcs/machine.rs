@@ -517,6 +517,26 @@ pub fn boot_without_repair(m: &Machine) -> Result<bool, String> {
     with_boot_store(m, false, super::offline::boot_without_repair)
 }
 
+/// Pairs the machine's virtual GPU with a display adapter or not (`offline::set_gpu_paired`), with the machine off.
+/// Read first with the disk attached read-only; attached for writing only when it must change. Whether it changed.
+pub fn set_gpu_paired(m: &Machine, paired: bool) -> Result<bool, String> {
+    if running(m).is_some() {
+        return Err(format!("{} is running; how its GPU presents changes with it off", m.name));
+    }
+    let hive = Path::new(super::offline::SYSTEM_HIVE);
+    let now = {
+        let attached = disk::attach(&m.disk(), true)?;
+        let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+        super::offline::gpu_paired(Path::new(&volume), hive)?
+    };
+    if now == paired {
+        return Ok(false);
+    }
+    let attached = disk::attach(&m.disk(), false)?;
+    let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+    super::offline::set_gpu_paired(Path::new(&volume), hive, paired)
+}
+
 fn with_boot_store<T>(m: &Machine, read_only: bool, work: impl FnOnce(&Path, &Path) -> Result<T, String>) -> Result<T, String> {
     use crate::core::volume;
     let attached = disk::attach(&m.disk(), read_only)?;

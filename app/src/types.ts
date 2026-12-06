@@ -86,7 +86,13 @@ export interface VmOverview {
   /** A locked machine: only its name and icon can be read. */
   locked?: boolean;
   icon?: string | null;
-  options: { cpu: number; memoryGB: number; diskGB: number; diskType: string; diskFreeGB: number; networkIsolation: boolean; cleanup: CleanupLevelId; diskBudget?: DiskBudget | null; gpuShared?: boolean; gpuBlocked?: string | null; gpuBlockedKind?: "outdated" | "unknown" | null } | null;
+  options: { cpu: number; memoryGB: number; diskGB: number; diskType: string; diskFreeGB: number; networkIsolation: boolean; cleanup: CleanupLevelId; diskBudget?: DiskBudget | null; gpuShared?: boolean; games?: GamesMode; gpuBlocked?: string | null; gpuBlockedKind?: "outdated" | "unknown" | null } | null;
+}
+
+/** A machine's games mode: what GpuVM changes in its Windows so games run faster with this PC's GPU. */
+export interface GamesMode {
+  on: boolean;
+  directGpu: boolean;
 }
 
 export type DisplayMode = "fullscreen" | "windowed" | "borderless";

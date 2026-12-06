@@ -1,4 +1,4 @@
-import type { AppInfo, InstalledApp, BaseInfo, CleanupLevel, HomeInfo, SharedDiskInfo, TemplateInfo, DiskInfo, DisplayMode, HostInfo, IsoFile, JobEvent, Platform, ProfileInfo, ProfileSettings, StreamSettings, VmOverview, AdminPrompt, HostMonitor, RestorePointList, ImportInfo, LockReply, LockStatus, VaultCapture, WipeStatus } from "./types";
+import type { AppInfo, InstalledApp, BaseInfo, CleanupLevel, HomeInfo, SharedDiskInfo, TemplateInfo, DiskInfo, DisplayMode, GamesMode, HostInfo, IsoFile, JobEvent, Platform, ProfileInfo, ProfileSettings, StreamSettings, VmOverview, AdminPrompt, HostMonitor, RestorePointList, ImportInfo, LockReply, LockStatus, VaultCapture, WipeStatus } from "./types";
 import * as mock from "./mock";
 import { t } from "./i18n";
 
@@ -67,6 +67,7 @@ export const api = {
   pasteToVm: (name: string) => ps("Send-GpuVMClipboard", { Name: name }),
   setNetworkIsolation: (name: string, enabled: boolean) => ps("Set-GpuVMNetworkIsolation", { Name: name, Enabled: enabled }),
   setGpu: (name: string, shared: boolean) => ps("Set-GpuVMGpu", { Name: name, Shared: shared }),
+  setGames: (name: string, games: Partial<GamesMode>) => ps("Set-GpuVMGames", { Name: name, Games: games }),
   saveProfile: (name: string, description: string, extendsName: string, settings: Partial<ProfileSettings>, previous?: string) =>
     ps<ProfileInfo>("Save-GpuVMProfile", { Name: name, Description: description, Extends: extendsName, Settings: settings, ...(previous ? { Previous: previous } : {}) }),
   removeProfile: (name: string) => ps("Remove-GpuVMProfile", { Name: name }),
