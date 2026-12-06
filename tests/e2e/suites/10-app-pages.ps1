@@ -91,6 +91,22 @@ function Test-Selected($Element) {
     $false
 }
 
+# UI Automation's Select on a tab that is already selected does nothing (WebView2 sends no click): a person's click does.
+function Open-Tab($Tab) {
+    if (-not (Test-Selected $Tab)) { return Invoke-Element $Tab }
+    $null = Show-Main
+    Click-Element $Tab
+}
+
+function Test-FocusIn($Root) {
+    $f = try { [Windows.Automation.AutomationElement]::FocusedElement } catch { $null }
+    for ($i = 0; $f -and $i -lt 40; $i++) {
+        if ([Windows.Automation.Automation]::Compare($f, $Root)) { return $true }
+        $f = try { [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($f) } catch { $null }
+    }
+    $false
+}
+
 function Select-Option($Element) {
     $null = Invoke-Element $Element
     if (Wait-For { Test-Selected $Element } 2) { return $true }
@@ -193,11 +209,17 @@ function Test-HomePage {
         Check 'Cancel closes the create dialog' ([bool]$gone) ''
     }
     $null = Invoke-Element (Get-Side '^(Create machine|Crear máquina)$')
-    if (Wait-For $getDialog 4) {
+    $dialog = Wait-For $getDialog 4
+    if ($dialog) {
+        # Bringing the window forward focuses its frame: the key goes to the page once the focus is back in the dialog.
         $null = Show-Main
+        $field = Find-Typed $dialog ([Windows.Automation.ControlType]::Edit) '^(Name|Nombre)$' | Select-Object -First 1
+        if ($field) { try { $field.SetFocus() } catch { } }
+        $focused = [bool](Wait-For { Test-FocusIn $dialog } 2)
         [E2EPages]::Key(0x1B)
         $gone = Wait-For { -not (& $getDialog) } 3
-        Check 'Escape closes the create dialog' ([bool]$gone) ''
+        $where = if ($focused) { '' } else { $f = try { [Windows.Automation.AutomationElement]::FocusedElement.Current } catch { $null }; "the focus was not in the dialog but on: $(if ($f) { "$($f.ControlType.ProgrammaticName) '$($f.Name)' [$($f.ClassName)]" } else { 'nothing' })" }
+        Check 'Escape closes the create dialog' ([bool]$gone) $where
         if (-not $gone) {
             $close = Find-Typed (& $getDialog) ([Windows.Automation.ControlType]::Button) '^(Close|Cerrar)$' | Select-Object -First 1
             $null = Invoke-Element $close
@@ -221,7 +243,7 @@ function Test-LibraryPage {
         $label = ($x.Tab -replace '[\^\$\(\)]', '') -replace '\|', ' / '
         if (-not $tab) { Check "Library has the $label tab" $false ''; continue }
         $name = $tab.Current.Name
-        $null = Invoke-Element $tab
+        $null = Open-Tab $tab
         $shown = Wait-For { $d = Find-Text (Get-MainElement) $x.Text; if (Test-OnScreen $d) { $d } } 3
         Check "Library ${name}: its section comes into view" ([bool]$shown) ''
         Start-Sleep -Milliseconds 400
@@ -372,7 +394,8 @@ function Test-MachinePage([string]$Name) {
     }
     foreach ($tab in $tabs) {
         $tn = $tab.Current.Name
-        $null = Invoke-Element $tab
+        $wasSelected = Test-Selected $tab
+        $pressed = Open-Tab $tab
         Start-Sleep -Milliseconds 900
         $mark = switch -Regex ($tn) {
             '^(Machine|Máquina)$' { @('Built on a template, same size as it', 'Can grow, not shrink', 'No free space on this PC to grow it', 'Sobre una plantilla, mide lo mismo que ella', 'Se puede ampliar, no reducir', 'Sin espacio libre en el equipo para ampliarlo') }
@@ -381,7 +404,9 @@ function Test-MachinePage([string]$Name) {
         }
         if ($mark) {
             $shown = Wait-For { $d = Find-Text (Get-MainElement) $mark; if (Test-OnScreen $d) { $d } } 3
-            Check "${Name} ${tn}: its section comes into view" ([bool]$shown) ''
+            # The tab bar sticks to the top of the page once it scrolls: still far below it, the page didn't move.
+            $why = if ($shown) { '' } else { "$(if ($wasSelected) { 'clicked' } else { 'invoked' }): $pressed, tab bar $([int]($tab.Current.BoundingRectangle.Y - (Get-MainRect).Y)) px below the window top" }
+            Check "${Name} ${tn}: its section comes into view" ([bool]$shown) $why
         }
         Check-Page "$Name $tn" "machine-$($tn -replace '\W', '-')"
     }

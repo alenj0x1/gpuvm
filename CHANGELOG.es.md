@@ -9,7 +9,6 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ## [Sin publicar]
 
 ### Corregido
-- La ventana de GpuVM gastaba hasta un tercio de un hilo del procesador y la GPU aunque no la estuvieras mirando, y los juegos de tus máquinas lo notaban. Sus animaciones ahora se detienen mientras la ventana está minimizada, en la bandeja, en otro escritorio o casi del todo tapada por otras ventanas, y las que no se ven (más abajo en la página o detrás de la imagen) ya no se dibujan. Nada se ve distinto.
 
 ## [1.5.0] - 2026-12-02
 

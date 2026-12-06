@@ -362,18 +362,26 @@ export function scrollToSection(main: HTMLElement, el: HTMLElement, smooth = tru
   const gap = parseFloat(getComputedStyle(main).rowGap) || 16;
   const target = Math.max(0, Math.min(main.scrollHeight - main.clientHeight,
     main.scrollTop + el.getBoundingClientRect().top - main.getBoundingClientRect().top - stuck - gap));
-  const glides = main as HTMLElement & { _glide?: number };
-  if (glides._glide) cancelAnimationFrame(glides._glide);
+  const glides = main as HTMLElement & { _stopGlide?: () => void };
+  glides._stopGlide?.();
   if (!smooth || window.matchMedia("(prefers-reduced-motion: reduce)").matches) { main.scrollTop = target; return; }
   const from = main.scrollTop, dist = target - from, start = performance.now();
   const ms = Math.min(650, 300 + Math.abs(dist) * 0.25);
-  const stop = () => { if (glides._glide) cancelAnimationFrame(glides._glide); glides._glide = 0; main.removeEventListener("wheel", stop); main.removeEventListener("pointerdown", stop); };
+  let frame = 0, late = 0;
+  const stop = () => {
+    cancelAnimationFrame(frame); clearTimeout(late);
+    main.removeEventListener("wheel", stop); main.removeEventListener("pointerdown", stop);
+    if (glides._stopGlide === stop) glides._stopGlide = undefined;
+  };
+  // Frames don't always come (a page the browser holds back): the glide still ends where it was going.
+  late = window.setTimeout(() => { main.scrollTop = target; stop(); }, ms + 200);
   main.addEventListener("wheel", stop, { passive: true, once: true });
   main.addEventListener("pointerdown", stop, { passive: true, once: true });
   const step = (now: number) => {
-    const k = Math.min(1, (now - start) / ms), e = 1 - Math.pow(1 - k, 3);
+    const k = Math.min(1, Math.max(0, (now - start) / ms)), e = 1 - Math.pow(1 - k, 3);
     main.scrollTop = from + dist * e;
-    if (k < 1) glides._glide = requestAnimationFrame(step); else stop();
+    if (k < 1) frame = requestAnimationFrame(step); else stop();
   };
-  glides._glide = requestAnimationFrame(step);
+  frame = requestAnimationFrame(step);
+  glides._stopGlide = stop;
 }
