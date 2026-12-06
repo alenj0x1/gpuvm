@@ -27,10 +27,12 @@ param(
     [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) "gpuvm-e2e-$(Get-Date -Format yyyyMMdd-HHmmss)"),
     [switch]$KeepMachine,
     [switch]$Changed,
-    [switch]$Failed
+    [switch]$Failed,
+    [switch]$SkipPreflight
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'E2E.psm1') -Force -DisableNameChecking
+if (-not $SkipPreflight) { & (Join-Path $PSScriptRoot 'preflight.ps1'); if ($LASTEXITCODE) { exit 1 } }
 Start-E2ERun $Out
 if (-not (Get-App)) { throw 'GpuVM is not running.' }
 
