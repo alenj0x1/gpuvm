@@ -14,8 +14,14 @@ if (typeof window !== "undefined") {
   window.addEventListener("gpuvm-prefs", reread);
   window.addEventListener("storage", (e) => { if (e.key === "gpuvm.prefs") reread(); });
   if (inTauri) {
-    import("@tauri-apps/api/event").then(({ listen }) => listen<{ covered: boolean }>("viewer-cover", (e) => { covered = e.payload.covered; changed(); }));
-    import("@tauri-apps/api/core").then(({ invoke }) => invoke<boolean>("viewer_covered")).then((c) => { covered = c; changed(); }).catch(() => {});
+    // Listening first, then asking: a change announced before the answer arrives is newer than the answer.
+    let heard = false;
+    import("@tauri-apps/api/event")
+      .then(({ listen }) => listen<{ covered: boolean }>("viewer-cover", (e) => { heard = true; covered = e.payload.covered; changed(); }))
+      .then(() => import("@tauri-apps/api/core"))
+      .then(({ invoke }) => invoke<boolean>("viewer_covered"))
+      .then((c) => { if (!heard) { covered = c; changed(); } })
+      .catch(() => {});
   }
 }
 
