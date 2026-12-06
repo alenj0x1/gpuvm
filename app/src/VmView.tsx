@@ -1057,6 +1057,8 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const key = JSON.stringify(initial);
   useEffect(() => setDraft(JSON.parse(key)), [key]);
   const gpuShown = draft.gpuShared && !vm.options!.gpuBlocked;
+  // Games mode left on in a machine without the GPU (taken away, or a copy made without it) can still be turned off.
+  const gamesShown = gpuShown || initial.gamesOn;
   useEffect(() => onPreview?.({ cpu: draft.cpu, memoryGB: draft.memoryGB, diskGB: draft.diskGB, gpu: draft.gpuShared === initial.gpuShared ? undefined : gpuShown }),
     [draft.cpu, draft.memoryGB, draft.diskGB, gpuShown]);
   useEffect(() => { if (!saved) return; const t = setTimeout(() => setSaved(false), 2500); return () => clearTimeout(t); }, [saved]);
@@ -1099,16 +1101,19 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const save = async () => {
     if (clientDirty && !(await run(vm.name, t("Saving"), () => api.setClient(vm.name, draft.resolution, draft.fps, draft.displayMode !== initial.displayMode ? draft.displayMode : undefined, streamChanges)))) return;
     if (networkDirty && !(await run(vm.name, t("Changing network"), () => api.setNetworkIsolation(vm.name, draft.networkIsolation)))) return;
+    if (monitorDirty && !(await run(vm.name, t("Saving"), () => api.setMonitor(vm.name, draft.monitor)))) return;
+    if (screensDirty && !(await run(vm.name, t("Saving"), () => api.setSecondMonitor(vm.name, draft.secondMonitor)))) return;
+    // Processors, memory and disk go with the restart a GPU or games mode change needs, so the machine restarts once.
+    const withOverride = vmDirty ? { Override: { vm: { cpu: { count: draft.cpu }, memoryGB: draft.memoryGB, disk: { sizeGB: draft.diskGB } } } } : {};
+    const gamesAfter = gamesDirty && (draft.gpuShared || !draft.gamesOn);
     if (gpuDirty && !off) {
-      const override = vmDirty ? { Override: { vm: { cpu: { count: draft.cpu }, memoryGB: draft.memoryGB, disk: { sizeGB: draft.diskGB } } } } : {};
-      startJob(vm.name, "Set-GpuVMGpu", { Name: vm.name, Shared: draft.gpuShared, ShutdownIfRunning: true, ...override });
+      startJob(vm.name, "Set-GpuVMGpu", { Name: vm.name, Shared: draft.gpuShared, ShutdownIfRunning: true, ...withOverride },
+        gamesAfter ? () => startJob(vm.name, "Set-GpuVMGames", { Name: vm.name, Games: gamesChanges, ShutdownIfRunning: true }) : undefined);
       return;
     }
     if (gpuDirty && !(await run(vm.name, t("Applying"), () => api.setGpu(vm.name, draft.gpuShared)))) return;
-    if (gamesPairing && !off) { startJob(vm.name, "Set-GpuVMGames", { Name: vm.name, Games: gamesChanges, ShutdownIfRunning: true }); return; }
-    if (gamesDirty && !(await run(vm.name, t("Setting up Windows for games"), () => api.setGames(vm.name, gamesChanges)))) return;
-    if (monitorDirty && !(await run(vm.name, t("Saving"), () => api.setMonitor(vm.name, draft.monitor)))) return;
-    if (screensDirty && !(await run(vm.name, t("Saving"), () => api.setSecondMonitor(vm.name, draft.secondMonitor)))) return;
+    if (gamesAfter && gamesPairing && !off) { startJob(vm.name, "Set-GpuVMGames", { Name: vm.name, Games: gamesChanges, ShutdownIfRunning: true, ...withOverride }); return; }
+    if (gamesAfter && !(await run(vm.name, t("Setting up Windows for games"), () => api.setGames(vm.name, gamesChanges)))) return;
     if (draft.forAgents !== initial.forAgents) {
       const user = draft.agentUser;
       startJob(vm.name, "Set-GpuVMUse", { Name: vm.name, Use: draft.forAgents ? "agent" : "none" },
@@ -1161,7 +1166,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
             ]} />
           </div>
         </OptionRow>
-        {gpuShown && (
+        {gamesShown && (
           <>
             <OptionRow section icon={<IconRocket size={17} />} title={t("Games")} desc={draft.gamesOn
               ? t("Windows in the machine set up for games with your PC's GPU. Changing it restarts the machine.")
@@ -1171,7 +1176,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 { value: false, label: t("Off|option") },
               ]} />
             </OptionRow>
-            {draft.gamesOn && (
+            {draft.gamesOn && gpuShown && (
               <OptionRow sub icon={<IconRoute2 size={17} />} title={t("Straight to the GPU")} desc={draft.directGpu
                 ? t("Games draw and show each frame on the GPU, with no copy to Windows' display. More frames and less delay.")
                 : t("Each frame is copied to Windows' display before it's shown, as Windows does by default.")}>
@@ -1181,7 +1186,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 ]} />
               </OptionRow>
             )}
-            {draft.gamesOn && (
+            {draft.gamesOn && gpuShown && (
               <OptionRow sub icon={<IconGauge size={17} />} title={t("Processors always awake")} desc={draft.cpuAwake
                 ? t("The machine's processors don't sleep between frames, so games wait less for them. About 10 % more frames.")
                 : t("The machine's processors sleep when idle, as Windows does by default.")}
@@ -1192,7 +1197,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 ]} />
               </OptionRow>
             )}
-            {draft.gamesOn && (
+            {draft.gamesOn && gpuShown && (
               <OptionRow sub icon={<IconCube size={17} />} title={t("OpenGL and Vulkan")} desc={draft.openGl
                 ? t("Games and apps made for OpenGL or Vulkan draw on your PC's GPU.")
                 : t("OpenGL apps draw with the processor and Vulkan games don't start, as in a machine without games mode.")}
@@ -1203,7 +1208,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 ]} />
               </OptionRow>
             )}
-            {draft.gamesOn && (
+            {draft.gamesOn && gpuShown && (
               <OptionRow sub icon={<IconSparkles size={17} />} title={t("DLSS")} desc={draft.dlss
                 ? t("Games that support it can use NVIDIA DLSS to draw at a lower resolution and sharpen it, for more frames.")
                 : t("Games don't find DLSS in the machine and use their other upscalers.")}
@@ -1214,7 +1219,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 ]} />
               </OptionRow>
             )}
-            {draft.gamesOn && draft.dlss && (
+            {draft.gamesOn && gpuShown && draft.dlss && (
               <OptionRow sub icon={<IconDownload size={17} />} title={t("NVIDIA updates")} desc={draft.nvidiaUpdates
                 ? t("NVIDIA's updater brings newer DLSS versions into the machine when a game starts.")
                 : t("Games use the DLSS versions they came with.")}

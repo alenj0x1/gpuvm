@@ -80,6 +80,7 @@ fn make(name: &str, vm_name: &str, saved: &Value, source: &Path, dir: &Path, ctx
         "streaming": streaming,
         "guest": saved["guest"],
         "games": saved["games"],
+        "gamesFiles": saved["gamesFiles"],
         "pendingApps": saved["pendingApps"].as_array().cloned().unwrap_or_default(),
         "installedApps": saved["installedApps"].as_array().cloned().unwrap_or_default(),
         "use": use_,

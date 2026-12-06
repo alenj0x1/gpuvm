@@ -236,22 +236,30 @@ pub fn set_gpu(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 // Set-GpuVMGames: the machine's games mode. What changes how Windows sets up the GPU is written on the machine's disk
 // with it off, so a running machine restarts once (with ShutdownIfRunning).
 pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
-    only(args, &["Name", "Games", "ShutdownIfRunning"])?;
+    only(args, &["Name", "Games", "ShutdownIfRunning", "Override"])?;
     let name = args.get("Name").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or("Cannot bind argument to parameter 'Name' because it is an empty string.")?;
     let asked = args.get("Games").ok_or("Cannot bind argument to parameter 'Games' because it is null.")?;
     let root = paths::default_root()?;
     let (m, saved) = load(&root, name)?;
+    // Other settings changed in the same shutdown, so the machine restarts once.
+    let over = args.get("Override").filter(|o| o.is_object());
+    if let Some(o) = over {
+        resolve(&saved, None, Some(o))?;
+    }
     let before = games::of(&saved);
     let after = games::changed(&before, asked)?;
     let disk_changes = games::on_disk(&before, &after);
     let running = power_state(&m) != "Off";
     if !disk_changes {
+        if over.is_some() {
+            return Err("Override goes with a games mode change made with the machine off.".into());
+        }
         if running {
-            to_running_guest(name, &after)?;
+            to_running_guest(name, &after, ctx)?;
         } else {
             machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(&after))?;
         }
-        let mut changed = saved.clone();
+        let mut changed = state::load(&root, name)?;
         changed["games"] = after.clone();
         state::save(&root, name, &changed)?;
         return Ok(vec![json!({ "name": name, "games": after })]);
@@ -260,16 +268,17 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if running && !restart {
         return Err(format!("{name} is running; games mode changes with it off."));
     }
-    super::agent_setup::holding(&root, name, restart, || apply_games(&root, name, &m, &before, &after, restart, ctx))
+    super::agent_setup::holding(&root, name, restart, || apply_games(&root, name, &m, &saved, (&before, &after), over, restart, ctx))
 }
 
-fn apply_games(root: &Path, name: &str, m: &machine::Machine, before: &Value, after: &Value, restart: bool, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+#[allow(clippy::too_many_arguments)]
+fn apply_games(root: &Path, name: &str, m: &machine::Machine, saved: &Value, (before, after): (&Value, &Value), over: Option<&Value>, restart: bool, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if restart {
         ctx.progress("Shutting down");
         power::transition(m, false, ctx, |_| power::stop_machine(root, name, false))?;
     }
     let write = |games: &Value| -> Result<(), String> {
-        let m = machine::load(&root, name)?;
+        let m = machine::load(root, name)?;
         if power_state(&m) != "Off" {
             return Err(format!("{name} didn't turn off; games mode changes with it off."));
         }
@@ -277,23 +286,34 @@ fn apply_games(root: &Path, name: &str, m: &machine::Machine, before: &Value, af
         machine::place_games_files(&m, &files)?;
         machine::set_gpu_paired(&m, games::paired(games))?;
         machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(games))?;
-        let mut changed = state::load(&root, name)?;
+        let mut changed = state::load(root, name)?;
         changed["games"] = games.clone();
         files.record(&mut changed);
-        state::save(&root, name, &changed)
+        state::save(root, name, &changed)
     };
     ctx.progress("Setting up Windows for games");
     // A change that stops halfway leaves the machine's Windows as it was.
-    let applied = write(after).inspect_err(|_| {
+    let mut applied = write(after).inspect_err(|_| {
         let _ = write(before);
     });
+    if let (Ok(()), Some(o)) = (&applied, over) {
+        applied = set(&Map::from_iter([("Name".to_string(), json!(name)), ("Override".to_string(), o.clone())]), ctx).map(|_| ());
+    }
     if restart {
         ctx.progress("Starting");
         let mut start = |ctx: &mut Ctx| {
-            let m = machine::load(&root, name)?;
-            power::transition(&m, true, ctx, |ctx| power::start_machine(&root, name, ctx))
+            let m = machine::load(root, name)?;
+            power::transition(&m, true, ctx, |ctx| power::start_machine(root, name, ctx))
         };
-        let mut restore = |_: &mut Ctx| write(&before);
+        let mut restore = |ctx: &mut Ctx| {
+            write(before)?;
+            if over.is_none() {
+                return Ok(());
+            }
+            let back = restored(saved, &state::load(root, name)?);
+            state::save(root, name, &back)?;
+            apply(root, name, &back["config"], ctx)
+        };
         start_or_restore(ctx, &mut start, &mut restore)?;
     }
     applied?;
@@ -301,12 +321,15 @@ fn apply_games(root: &Path, name: &str, m: &machine::Machine, before: &Value, af
 }
 
 // Games mode's choices for the agent of a running machine, applied now as the agent applies them at every start.
-fn to_running_guest(name: &str, games: &Value) -> Result<(), String> {
+// Once the file is in, the choice is the machine's: if the agent can't apply it now, it does at the next start.
+fn to_running_guest(name: &str, games: &Value, ctx: &mut Ctx) -> Result<(), String> {
     let reach = |e: String| format!("Couldn't reach Windows in {name} to change games mode ({e}). Nothing changed.");
     broker::agent_blob(name, "sys.write", json!({ "path": games::GUEST_PATH }), Some(&games::guest_file(games)), 60).map_err(reach)?;
-    let r = broker::agent(name, "sys.exec", json!({ "file": games::AGENT_EXE, "args": ["games"], "timeoutMs": 60000 }), 75).map_err(reach)?;
-    if r["exitCode"] != json!(0) {
-        return Err(format!("Windows in {name} didn't take games mode now (exit {}); it is applied at the next start.", r["exitCode"]));
+    let ran = broker::agent(name, "sys.exec", json!({ "file": games::AGENT_EXE, "args": ["games"], "timeoutMs": 60000 }), 75);
+    match ran {
+        Ok(r) if r["exitCode"] == json!(0) => {}
+        Ok(r) => ctx.warning(&format!("Windows in {name} didn't take games mode now (exit {}); it is applied at its next start.", r["exitCode"])),
+        Err(e) => ctx.warning(&format!("Windows in {name} didn't take games mode now ({e}); it is applied at its next start.")),
     }
     Ok(())
 }

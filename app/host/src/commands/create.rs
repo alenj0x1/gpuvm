@@ -597,6 +597,9 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     saved["gpuShared"] = json!(gpu);
     if let Some(g) = &driver {
         saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
+        if let Ok(files) = crate::core::games::Files::of(&crate::core::games::of(meta)) {
+            files.record(&mut saved);
+        }
     }
     if let Some((user, password)) = &web {
         saved["streaming"]["user"] = json!(user);
@@ -670,6 +673,7 @@ fn copy_state(name: &str, template: &str, config: &Value, dir: &Path, meta: &Val
     // The template's disk carries what games mode changed in its Windows.
     if meta["games"].is_object() {
         saved["games"] = meta["games"].clone();
+        saved["gamesFiles"] = meta["gamesFiles"].clone();
     }
     // reset_cloned_identity removed the template's certificate: the copy's own is pinned on its first open.
     if let Some(s) = saved["streaming"].as_object_mut() {

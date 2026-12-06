@@ -142,12 +142,15 @@ fn swap_in(volume: &Path, dll: &Path, kept: &Path, ours: Option<&[u8]>) -> Resul
             safe::write_file(volume, dll, p)?;
         }
         None => {
-            if !in_place {
-                return Ok(false);
-            }
-            match safe::read_file(volume, kept, DRIVER_FILE_LIMIT)? {
-                Some(nvidia) if !loads(&nvidia, kept) => safe::write_file(volume, dll, &nvidia)?,
-                _ => safe::delete_file(volume, dll)?,
+            let nvidia = safe::read_file(volume, kept, DRIVER_FILE_LIMIT)?.filter(|b| !loads(b, kept));
+            match (now.is_some(), in_place, nvidia) {
+                (_, true, Some(nvidia)) | (false, _, Some(nvidia)) => safe::write_file(volume, dll, &nvidia)?,
+                (_, true, None) => {
+                    let name = dll.file_name().unwrap_or_default().to_string_lossy();
+                    return Err(format!("NVIDIA's {name} isn't kept beside GpuVM's in the machine's Windows. Update the GPU driver from the machine's menu, then turn games mode off."));
+                }
+                (true, false, _) if safe::is_file(volume, kept) => {}
+                _ => return Ok(false),
             }
             safe::delete_file(volume, kept)?;
         }
@@ -278,6 +281,26 @@ mod tests {
         assert_eq!(std::fs::read(&dll).unwrap(), b"MZ nvidia 620");
         assert!(!orig.exists());
         assert!(!place_nvapi(&root, None).unwrap(), "NVIDIA's is left alone");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn turning_it_off_never_leaves_windows_without_nvidias_file() {
+        let root = std::env::temp_dir().join(format!("gpuvm-nvapi-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(r"Windows\System32")).unwrap();
+        let (dll, orig) = (root.join(NVAPI), root.join(NVAPI_ORIG));
+        std::fs::write(&orig, b"MZ nvidia 610").unwrap();
+        assert!(place_nvapi(&root, None).unwrap(), "only the kept copy is left: it goes back");
+        assert_eq!(std::fs::read(&dll).unwrap(), b"MZ nvidia 610");
+        assert!(!orig.exists());
+        std::fs::write(&orig, b"MZ nvidia 600").unwrap();
+        assert!(place_nvapi(&root, None).unwrap(), "a stray kept copy beside NVIDIA's goes");
+        assert_eq!(std::fs::read(&dll).unwrap(), b"MZ nvidia 610");
+        assert!(!orig.exists());
+        std::fs::write(&dll, loader("v1", "nvapi64_orig.dll")).unwrap();
+        assert!(place_nvapi(&root, None).unwrap_err().contains("isn't kept"), "the proxy stays rather than leave no nvapi64.dll");
+        assert!(dll.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

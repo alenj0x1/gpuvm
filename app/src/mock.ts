@@ -473,7 +473,7 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
     : cmd === "Connect-GpuVMSharedDisk" ? [`Connecting the disk '${args.Name}' to '${args.VMName}'`, `Disk '${args.Name}' at G: inside the VM`, "Steam library at G:\\SteamLibrary"]
     : cmd === "Disconnect-GpuVMSharedDisk" ? [`Closing the disk inside '${args.VMName ?? "win10"}'`, `Removing the disk '${args.Name}' from '${args.VMName ?? "win10"}'`]
     : cmd === "Set-GpuVMCleanup" ? ["Waiting for Windows", "Cleaning up Windows", "Cleanup applied"]
-    : cmd === "Set-GpuVMGames" ? ["Shutting down", "Setting up Windows for games", "Starting"]
+    : cmd === "Set-GpuVMGames" ? ["Shutting down", "Setting up Windows for games", ...(args.Override ? ["Applying"] : []), "Starting"]
     : cmd === "Set-GpuVMGpu" ? ["Shutting down", ...(args.Shared ? ["Copying the GPU driver to the machine"] : []), ...(args.Override ? ["Applying"] : []), "Starting"]
     : cmd === "Sync-GpuVMDriver" ? ["Reading the files of driver 32.0.15.8180 for NVIDIA GeForce RTX 4060", "Driver copied: 4 DriverStore folders and 31 files"]
     : cmd === "Install-GpuVMApp" ? ["Waiting for Windows", ...((args.App as string[]) ?? []).flatMap((id) => [
@@ -509,6 +509,9 @@ export async function job(jobId: string, cmd: string, args: Record<string, unkno
   if (cmd === "Set-GpuVMGames") {
     const vm = vms.find((v) => v.name === args.Name)!;
     vm.options!.games = { ...vm.options!.games!, ...(args.Games as object) };
+    const over = (args.Override as { vm?: { cpu?: { count?: number }; memoryGB?: number } } | undefined)?.vm;
+    if (over?.cpu?.count) { vm.options!.cpu = over.cpu.count; vm.processorCount = over.cpu.count; }
+    if (over?.memoryGB) { vm.options!.memoryGB = over.memoryGB; vm.memoryStartupGB = over.memoryGB; }
     emit({ type: "result", ok: true, data: [{ name: vm.name, games: vm.options!.games }] });
     return;
   }
