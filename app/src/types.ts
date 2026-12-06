@@ -93,6 +93,7 @@ export interface VmOverview {
 export interface GamesMode {
   on: boolean;
   directGpu: boolean;
+  cpuAwake: boolean;
 }
 
 export type DisplayMode = "fullscreen" | "windowed" | "borderless";

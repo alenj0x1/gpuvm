@@ -4,7 +4,15 @@
 use serde_json::{json, Map, Value};
 
 /// The options, each with what it is when games mode is turned on and the option isn't named.
-pub const OPTIONS: &[(&str, bool)] = &[("directGpu", true)];
+pub const OPTIONS: &[(&str, bool)] = &[("directGpu", true), ("cpuAwake", true)];
+
+/// Where the agent in the machine reads the choices it applies at every start (its protected folder).
+pub const GUEST_FILE: &str = r"ProgramData\GpuVM\Agent\games.json";
+pub const GUEST_PATH: &str = r"C:\ProgramData\GpuVM\Agent\games.json";
+
+/// powercfg's processor subgroup and its "disable idle states" setting (IDLEDISABLE), as the agent applies them.
+const SUB_PROCESSOR: &str = "54533251-82be-4824-96c1-47b60b740d00";
+const IDLE_DISABLE: &str = "5d76a2ca-e8c0-402f-a133-2158492d58ad";
 
 /// The machine's games mode as saved: `on` and every option, defaults filled in.
 pub fn of(saved: &Value) -> Value {
@@ -37,6 +45,23 @@ pub fn paired(games: &Value) -> bool {
     !(games["on"].as_bool() == Some(true) && games["directGpu"].as_bool() == Some(true))
 }
 
+/// What the agent in the machine applies: processors kept awake only while games mode is on.
+pub fn guest_file(games: &Value) -> Vec<u8> {
+    let on = games["on"].as_bool() == Some(true);
+    serde_json::to_vec(&json!({ "cpuAwake": on && games["cpuAwake"].as_bool() == Some(true) })).unwrap_or_default()
+}
+
+/// powercfg's calls that keep the machine's processors awake (or let them sleep) now, on mains and battery.
+pub fn awake_args(awake: bool) -> Vec<Vec<String>> {
+    let v = if awake { "1" } else { "0" };
+    let mut out: Vec<Vec<String>> = ["/setacvalueindex", "/setdcvalueindex"]
+        .iter()
+        .map(|f| [f, "SCHEME_CURRENT", SUB_PROCESSOR, IDLE_DISABLE, v].iter().map(|s| s.to_string()).collect())
+        .collect();
+    out.push(vec!["/setactive".into(), "SCHEME_CURRENT".into()]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,7 +69,8 @@ mod tests {
     #[test]
     fn a_machine_from_before_games_mode_has_it_off_and_paired() {
         let g = of(&json!({}));
-        assert_eq!(g, json!({ "on": false, "directGpu": true }));
+        assert_eq!(g, json!({ "on": false, "directGpu": true, "cpuAwake": true }));
+        assert_eq!(guest_file(&g), br#"{"cpuAwake":false}"#.to_vec(), "off lets them sleep, as Windows does by default");
         assert!(paired(&g));
     }
 
@@ -52,6 +78,8 @@ mod tests {
     fn turning_it_on_takes_the_defaults_and_an_option_can_be_left_out() {
         let on = changed(&of(&json!({})), &json!({ "on": true })).unwrap();
         assert!(!paired(&on));
+        assert_eq!(guest_file(&on), br#"{"cpuAwake":true}"#.to_vec());
+        assert_eq!(awake_args(true)[0], ["/setacvalueindex", "SCHEME_CURRENT", SUB_PROCESSOR, IDLE_DISABLE, "1"]);
         let shared = changed(&on, &json!({ "directGpu": false })).unwrap();
         assert!(paired(&shared));
         assert_eq!(shared["on"], json!(true));

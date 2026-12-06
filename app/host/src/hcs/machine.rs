@@ -537,6 +537,16 @@ pub fn set_gpu_paired(m: &Machine, paired: bool) -> Result<bool, String> {
     super::offline::set_gpu_paired(Path::new(&volume), hive, paired)
 }
 
+/// A file in the agent's protected folder of a machine that is off (SYSTEM and administrators only).
+pub fn write_agent_file(m: &Machine, relative: &str, bytes: &[u8]) -> Result<(), String> {
+    if running(m).is_some() {
+        return Err(format!("{} is running; its disk is written with it off", m.name));
+    }
+    let attached = disk::attach(&m.disk(), false)?;
+    let volume = attached.windows_volume(std::time::Duration::from_secs(15)).ok_or("no Windows volume on the machine's disk")?;
+    super::safe::write_file_protected(Path::new(&volume), Path::new(relative), bytes, Some(AGENT_DATA_SDDL))
+}
+
 fn with_boot_store<T>(m: &Machine, read_only: bool, work: impl FnOnce(&Path, &Path) -> Result<T, String>) -> Result<T, String> {
     use crate::core::volume;
     let attached = disk::attach(&m.disk(), read_only)?;

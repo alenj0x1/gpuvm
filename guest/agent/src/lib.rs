@@ -16,4 +16,5 @@ pub mod helper;
 pub mod sys;
 pub mod net;
 pub mod boot;
+pub mod games;
 pub mod password;

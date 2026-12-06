@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 
 use super::lifecycle;
 use super::power::{self, power_state};
-use crate::core::{games, gb, gpu_share, json as js, paths, profile, round, state, sys, time};
+use crate::core::{broker, games, gb, gpu_share, json as js, paths, profile, round, state, sys, time};
 use crate::hcs::{cli, disk, machine, ops};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
@@ -246,6 +246,11 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let disk_changes = games::paired(&before) != games::paired(&after);
     let running = power_state(&m) != "Off";
     if !disk_changes {
+        if running {
+            to_running_guest(name, &after)?;
+        } else {
+            machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(&after))?;
+        }
         let mut changed = saved.clone();
         changed["games"] = after.clone();
         state::save(&root, name, &changed)?;
@@ -265,6 +270,7 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
             return Err(format!("{name} didn't turn off; games mode changes with it off."));
         }
         machine::set_gpu_paired(&m, games::paired(games))?;
+        machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(games))?;
         let mut changed = state::load(&root, name)?;
         changed["games"] = games.clone();
         state::save(&root, name, &changed)
@@ -282,6 +288,20 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     applied?;
     Ok(vec![json!({ "name": name, "games": after })])
+}
+
+// Games mode's choices for the agent of a running machine, applied now as the agent applies them at every start.
+fn to_running_guest(name: &str, games: &Value) -> Result<(), String> {
+    let reach = |e: String| format!("Couldn't reach Windows in {name} to change games mode ({e}). Nothing changed.");
+    broker::agent_blob(name, "sys.write", json!({ "path": games::GUEST_PATH }), Some(&games::guest_file(games)), 60).map_err(reach)?;
+    let awake = games["on"].as_bool() == Some(true) && games["cpuAwake"].as_bool() == Some(true);
+    for args in games::awake_args(awake) {
+        let r = broker::agent(name, "sys.exec", json!({ "file": "powercfg.exe", "args": args, "timeoutMs": 15000 }), 30).map_err(reach)?;
+        if r["exitCode"] != json!(0) {
+            return Err(format!("Windows in {name} didn't take the processor setting (powercfg exited {}); it is applied at the next start.", r["exitCode"]));
+        }
+    }
+    Ok(())
 }
 
 // The state a failed start goes back to: the GPU setting and settings from before the change, keeping what the change

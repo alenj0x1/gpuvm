@@ -1020,6 +1020,11 @@ function OptionRow({ icon, title, value, desc, wide, section, sub, below, childr
   );
 }
 
+// What an option costs or risks, under it: the warning's icon in its square, the words beside it.
+function OptionWarn({ children }: { children: React.ReactNode }) {
+  return <div className="opt-warn"><span className="lock-warn-icon"><IconAlertTriangle size={14} /></span><span>{children}</span></div>;
+}
+
 function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props, "vm" | "host" | "busy" | "startJob" | "run"> & {
   part: "machine" | "display";
   onPreview?: (r: { cpu: number; memoryGB: number; diskGB: number; gpu?: boolean }) => void;
@@ -1038,6 +1043,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
     gpuShared: vm.options!.gpuShared ?? true,
     gamesOn: vm.options!.games?.on ?? false,
     directGpu: vm.options!.games?.directGpu ?? true,
+    cpuAwake: vm.options!.games?.cpuAwake ?? true,
     monitor: vm.client?.monitor ?? "default",
     secondMonitor: (vm.client?.secondMonitor ?? null) as string | null,
     forAgents: vm.use === "agent" || (vm.forAgents ?? false),
@@ -1073,7 +1079,7 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
   const gpuBlocked = vm.options!.gpuBlocked ?? null;
   const gpuBlockedKind = vm.options!.gpuBlockedKind ?? null;
   const gpuDirty = draft.gpuShared !== initial.gpuShared;
-  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"]] as const)
+  const gamesChanges: Partial<GamesMode> = Object.fromEntries(([["on", "gamesOn"], ["directGpu", "directGpu"], ["cpuAwake", "cpuAwake"]] as const)
     .filter(([, k]) => draft[k] !== initial[k]).map(([name, k]) => [name, draft[k]]));
   const gamesDirty = Object.keys(gamesChanges).length > 0;
   // Whether Windows pairs the GPU with its display changes: that is written with the machine off.
@@ -1165,6 +1171,17 @@ function Options({ part, vm, host, busy, startJob, run, onPreview }: Pick<Props,
                 ? t("Games draw and show each frame on the GPU, with no copy to Windows' display. More frames and less delay.")
                 : t("Each frame is copied to Windows' display before it's shown, as Windows does by default.")}>
                 <Segmented value={draft.directGpu} onChange={(directGpu) => setDraft({ ...draft, directGpu })} options={[
+                  { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
+                  { value: false, label: t("Off|option") },
+                ]} />
+              </OptionRow>
+            )}
+            {draft.gamesOn && (
+              <OptionRow sub icon={<IconGauge size={17} />} title={t("Processors always awake")} desc={draft.cpuAwake
+                ? t("The machine's processors don't sleep between frames, so games wait less for them. About 10 % more frames.")
+                : t("The machine's processors sleep when idle, as Windows does by default.")}
+                below={draft.cpuAwake ? <OptionWarn>{t("Uses more of your PC's processor while the machine is on, also when nothing is playing.")}</OptionWarn> : undefined}>
+                <Segmented value={draft.cpuAwake} onChange={(cpuAwake) => setDraft({ ...draft, cpuAwake })} options={[
                   { value: true, label: <><IconCheck size={15} />{t("On|option")}</> },
                   { value: false, label: t("Off|option") },
                 ]} />

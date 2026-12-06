@@ -616,6 +616,7 @@ pub fn run() {
     logf!("GpuVM agent {VERSION} starting (pid {})", std::process::id());
     std::thread::spawn(crate::net::resume);
     std::thread::spawn(crate::boot::keep_repair_off);
+    std::thread::spawn(crate::games::apply);
     let a = Agent::new();
     let (h1, h2) = (a.clone(), a.clone());
     let t1 = std::thread::spawn(move || h1.host_loop());
