@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Detener el servicio de GpuVM siempre tardaba 5 segundos más de lo necesario: esperaba la solicitud con la que la app sigue lo que hacen los agentes, que solo termina sola a los 10 segundos. Esa solicitud ahora termina en cuanto el servicio empieza a detenerse; los trabajos igual terminan.
+
 ## [1.5.0] - 2026-12-02
 
 ### Cambiado

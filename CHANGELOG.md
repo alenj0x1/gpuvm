@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- Stopping the GpuVM service always took 5 seconds longer than it needed: it waited for the app's request that follows what agents do, which only ends on its own after 10 seconds. That request now ends as soon as the service starts stopping; jobs still finish.
+
 ## [1.5.0] - 2026-12-02
 
 ### Changed

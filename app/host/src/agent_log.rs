@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -25,11 +26,22 @@ pub fn push(mut event: Value) {
     FEED_CHANGED.notify_all();
 }
 
+static RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// Answers every `wait` now and from here on without waiting: a stopping service holds no one's long poll.
+pub fn release_waiters() {
+    let _feed = FEED.lock().unwrap_or_else(|e| e.into_inner());
+    RELEASED.store(true, Ordering::SeqCst);
+    FEED_CHANGED.notify_all();
+}
+
 pub fn wait(after: u64, timeout: Duration) -> Value {
     let feed = FEED.lock().unwrap_or_else(|e| e.into_inner());
     let after = if after >= feed.next { 0 } else { after };
     let (feed, _) = FEED_CHANGED
-        .wait_timeout_while(feed, timeout, |f| f.list.back().is_none_or(|e| e["seq"].as_u64().unwrap_or(0) <= after))
+        .wait_timeout_while(feed, timeout, |f| {
+            !RELEASED.load(Ordering::SeqCst) && f.list.back().is_none_or(|e| e["seq"].as_u64().unwrap_or(0) <= after)
+        })
         .unwrap_or_else(|e| e.into_inner());
     let events: Vec<Value> = feed.list.iter().filter(|e| e["seq"].as_u64().unwrap_or(0) > after).cloned().collect();
     json!({ "last": feed.next - 1, "events": events })
@@ -209,5 +221,18 @@ mod tests {
             got = mine(&next);
         }
         assert_eq!(got[0]["feedTest"], 2);
+    }
+
+    #[test]
+    fn release_answers_a_waiting_poll() {
+        let last = wait(0, Duration::ZERO)["last"].as_u64().unwrap();
+        let waiter = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            wait(last, Duration::from_secs(10));
+            start.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        release_waiters();
+        assert!(waiter.join().unwrap() < Duration::from_secs(5));
     }
 }
