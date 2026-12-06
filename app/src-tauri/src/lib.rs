@@ -277,6 +277,7 @@ pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
+        viewer::main_changed();
         let _ = window.set_focus();
     }
 }
@@ -578,6 +579,13 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
                 viewer::follow_main(window.app_handle());
             }
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Focused(true) => viewer::main_focused(),
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(false) => viewer::main_changed(),
+                    _ => {}
+                }
+            }
 
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
@@ -593,6 +601,7 @@ pub fn run() {
         .setup(|app| {
             crate::overlay::mark_main_thread();
         crate::viewer::reset_states();
+            crate::viewer::watch_main(app.handle());
             prompt::start(app.handle().clone());
             agent::start(app.handle().clone());
             status::start(app.handle());

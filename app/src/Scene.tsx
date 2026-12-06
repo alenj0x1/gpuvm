@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { animFps, onAnimBudget, animDpr, paceFrame } from "./animBudget";
+import { animFps, onAnimBudget, animDpr, paceFrame, frameClock, themeEpoch } from "./animBudget";
 import { hash, machineColor, patternVariant, random } from "./machineIcon";
 
 export type SceneStyle = "wafer" | "partition" | "mosaic";
@@ -61,7 +61,8 @@ export function Scene({ name, variant, style, state, activity }: Props) {
     const now = { ...target.current };
     let t = 0;
     let last = performance.now(), drawnAt = 0;
-    let frame = 0;
+    const clock = frameClock();
+    let epoch = -1, ink = "", surface = "";
     let layout: ReturnType<typeof build> | null = null;
     let size = "";
 
@@ -99,9 +100,9 @@ export function Scene({ name, variant, style, state, activity }: Props) {
 
     const draw = (stamp: number) => {
       const cap = animFps();
-      if (cap === 0) { frame = 0; stale = true; return; }
+      if (cap === 0) { stale = true; return; }
       const due = paceFrame(stamp, drawnAt, cap);
-      if (due === null) { frame = requestAnimationFrame(draw); return; }
+      if (due === null) { clock.next(draw, drawnAt, cap); return; }
       drawnAt = due;
       const dt = Math.min(0.1, (stamp - last) / 1000);
       last = stamp;
@@ -124,7 +125,12 @@ export function Scene({ name, variant, style, state, activity }: Props) {
         const g = canvas.getContext("2d")!;
         g.setTransform(d, 0, 0, d, 0, 0);
         g.clearRect(0, 0, w, h);
-        const ink = getComputedStyle(canvas).getPropertyValue("--scene-ink").trim() || "#888";
+        if (epoch !== themeEpoch()) {
+          epoch = themeEpoch();
+          const css = getComputedStyle(canvas);
+          ink = css.getPropertyValue("--scene-ink").trim() || "#888";
+          surface = css.getPropertyValue("--surface").trim() || "#1c1c1c";
+        }
         const rest = phase === "off" ? 0.6 : 1;
         const sweepX = phase === "sweep" ? ((t * 0.35) % 1.3 - 0.15) * w : -1e9;
         const swept = (x: number) => Math.max(0, 1 - Math.abs(x - sweepX) / 60);
@@ -151,7 +157,7 @@ export function Scene({ name, variant, style, state, activity }: Props) {
           }
           const mx = L.mine.x, my = oy + L.mine.j * step;
           round(g, mx - 3, my - 3, L.D + 6, L.D + 6, 7);
-          g.fillStyle = getComputedStyle(canvas).getPropertyValue("--surface").trim() || "#1c1c1c"; g.globalAlpha = 1; g.fill();
+          g.fillStyle = surface; g.globalAlpha = 1; g.fill();
           round(g, mx, my, L.D, L.D, 5);
           g.strokeStyle = color; g.globalAlpha = 0.9 * rest; g.lineWidth = 1.2; g.stroke();
           const part = hash(`${name}#${v}#part`) % 4;
@@ -199,27 +205,27 @@ export function Scene({ name, variant, style, state, activity }: Props) {
         }
         g.globalAlpha = 1;
       }
-      if (moving && !reduced && seen) frame = requestAnimationFrame(draw);
+      if (moving && !reduced && seen) clock.next(draw, drawnAt, cap);
     };
     let seen = true, stale = false;
     const restart = () => {
-      cancelAnimationFrame(frame);
+      clock.stop();
       if (!seen) { stale = true; return; }
-      stale = false; last = performance.now(); frame = requestAnimationFrame(draw);
+      stale = false; last = performance.now(); clock.next(draw, drawnAt, animFps());
     };
     const io = new IntersectionObserver(([e]) => { const was = seen; seen = e.isIntersecting; if (seen && (!was || stale)) restart(); });
     io.observe(canvas);
     restart();
     const resize = new ResizeObserver(restart);
     resize.observe(canvas);
-    const visibility = () => { if (document.hidden) cancelAnimationFrame(frame); else restart(); };
+    const visibility = () => { if (document.hidden) clock.stop(); else restart(); };
     document.addEventListener("visibilitychange", visibility);
     const theme = new MutationObserver(restart);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     window.addEventListener("gpuvm-palette", restart);
     const offBudget = onAnimBudget(restart);
     return () => {
-      cancelAnimationFrame(frame);
+      clock.stop();
       offBudget();
       io.disconnect();
       resize.disconnect();
