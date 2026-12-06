@@ -59,11 +59,6 @@ $nv = Get-ChildItem "$s32\HostDriverStore\FileRepository" -Directory -ErrorActio
 "GL32_KEPT=" + ($nv -and (Test-Path (Join-Path $nv.FullName 'nvoglv32_nv.dll')))
 "NGX=" + (Get-ItemProperty 'HKLM:\SOFTWARE\NVIDIA Corporation\Global\NGXCore' -Name FullPath -ErrorAction SilentlyContinue).FullPath
 "PAIRING=" + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name GpuVirtualizationFlags -ErrorAction SilentlyContinue).GpuVirtualizationFlags
-"GAMES=" + ((Get-Content 'C:\ProgramData\GpuVM\Agent\games.json' -Raw -ErrorAction SilentlyContinue) -replace '\s', '')
-$q = (& powercfg /query SCHEME_CURRENT 54533251-82be-4824-96c1-47b60b740d00 5d76a2ca-e8c0-402f-a133-2158492d58ad) -join ' '
-$ix = @([regex]::Matches($q, '0x0000000([0-9a-f])') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 2)
-"AWAKE=" + ($ix.Count -eq 2 -and $ix[0] -eq '1' -and $ix[1] -eq '1')
-"RULE=" + [bool]((& netsh advfirewall firewall show rule name=GpuVM-NVIDIA-updates 2>&1) -match 'nvngx_update')
 if (-not ('GmGl' -as [type])) {
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Windows.Forms;
@@ -96,6 +91,33 @@ public static class GmGl {
 "GM-END"
 '@
 
+# What only an administrator sees (the agent's protected folder, the firewall), read as SYSTEM through GpuVM's host.
+$script:GmSystemProbe = @'
+$ProgressPreference = 'SilentlyContinue'
+"GAMES=" + ((Get-Content 'C:\ProgramData\GpuVM\Agent\games.json' -Raw -ErrorAction SilentlyContinue) -replace '\s', '')
+$schemes = 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes'
+$active = (Get-ItemProperty $schemes).ActivePowerScheme
+$idle = Get-ItemProperty "$schemes\$active\54533251-82be-4824-96c1-47b60b740d00\5d76a2ca-e8c0-402f-a133-2158492d58ad" -ErrorAction SilentlyContinue
+"AWAKE=" + ($idle.ACSettingIndex -eq 1 -and $idle.DCSettingIndex -eq 1)
+"RULE=" + [bool]((& netsh advfirewall firewall show rule name=GpuVM-NVIDIA-updates verbose 2>&1) -match 'nvngx_update')
+'@
+
+function Invoke-GmSystem([string]$Vm, [string]$Command) {
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+    $ask = @{ file = 'WindowsPowerShell/v1.0/powershell.exe'; args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $enc); timeoutMs = 60000 } | ConvertTo-Json -Compress
+    $out = & (Join-Path (Split-Path $script:GmExe) 'gpuvm-host.exe') hcs ask $Vm sys.exec $ask --timeout 75 2>&1 | Out-String
+    try { $j = $out | ConvertFrom-Json; if ($j.ok) { return [string]$j.result.result.stdout } } catch { }
+    $out
+}
+
+# The machine's state for games mode: what the person's session sees and what only SYSTEM sees.
+function Get-GmState($S, [string]$Vm, [double]$Seconds = 300) {
+    $o = Read-GmProbe (Invoke-GmGuest $S $Vm $script:GmProbe $Seconds)
+    $sys = Read-GmProbe (Invoke-GmSystem $Vm $script:GmSystemProbe)
+    foreach ($k in 'GAMES', 'AWAKE', 'RULE') { $o[$k] = $sys[$k] }
+    $o
+}
+
 function Read-GmProbe([string]$Text) {
     $o = @{}
     foreach ($l in ($Text -split "`r?`n")) { if ($l -match '^([A-Z0-9_]+)=(.*)$') { $o[$Matches[1]] = $Matches[2].Trim() } }
@@ -109,6 +131,7 @@ function Wait-GmApplied([string]$Vm, [double]$Seconds = 420) {
 }
 
 function Test-Suite($Ctx) {
+    $script:GmExe = $Ctx.Exe
     $S = $Ctx.Mcp
     if ($S.PSObject.Properties.Name -contains 'Pending' -and $S.Pending) { $null = $S.Pending.Wait(30000); $S.Pending = $null }
     # Two machines don't fit in every PC's memory: the shared one goes, and the next suite that needs it makes a new one.
@@ -151,7 +174,7 @@ function Test-GmMachine($S, [string]$vm) {
         $null = Press (Find-GmButton '^(Discard|Descartar)$')
         Check 'Discard leaves games mode off, its options hidden' ([bool](Wait-For { -not (Test-GmShown 'direct') -and -not (Find-GmButton $script:GmApply) } 4)) ''
 
-        $first = Read-GmProbe (Invoke-GmGuest $S $vm $script:GmProbe)
+        $first = Get-GmState $S $vm
         $null = Set-GmChoice 'games' $script:GmOn
         $go = Wait-For { Find-GmButton $script:GmApply } 4
         $null = Show-MuMain
@@ -162,7 +185,7 @@ function Test-GmMachine($S, [string]$vm) {
             $w = Wait-GmApplied $vm
             $said = Wait-For { Find-Named (Get-MainElement) 'Update the GPU driver|Actualiza el driver' } 10
             Shot 'games-2-no-driver'
-            $p = Read-GmProbe (Invoke-GmGuest $S $vm $script:GmProbe)
+            $p = Get-GmState $S $vm
             Check 'without the GPU driver in Windows: games mode says to update the driver and the machine is back on' ([bool]$said -and $w.Exists -and $w.Pill -match $script:MuOn) "exists $($w.Exists), state $($w.Pill)"
             Check 'without the GPU driver in Windows: nothing of games mode is left (pairing, agent file)' ($p.PAIRING -eq $first.PAIRING -and $p.GAMES -eq $first.GAMES) "pairing '$($first.PAIRING)' -> '$($p.PAIRING)', games.json '$($p.GAMES)'"
             Write-Host '     the template has no GPU driver in its Windows: the rest of games mode is not checked'
@@ -175,7 +198,7 @@ function Test-GmMachine($S, [string]$vm) {
         Shot 'games-2-applied'
         if (-not $w.Exists) { return }
 
-        $p = Read-GmProbe (Invoke-GmGuest $S $vm $script:GmProbe)
+        $p = Get-GmState $S $vm
         Check 'in Windows: NVIDIA''s nvapi is kept as nvapi64_orig.dll (DLSS)' ($p.NVAPI_ORIG -eq 'True') "nvidia store $($p.NVSTORE)"
         Check 'in Windows: NGXCore points to the machine''s NVIDIA driver folder' ($p.NGX -match 'HostDriverStore') "FullPath '$($p.NGX)'"
         Check 'in Windows: NVIDIA''s OpenGL and Vulkan files are kept next to the bridge (64 and 32 bit)' ($p.GL64_KEPT -eq 'True' -and $p.GL32_KEPT -eq 'True') "64 $($p.GL64_KEPT), 32 $($p.GL32_KEPT)"
@@ -189,7 +212,7 @@ function Test-GmMachine($S, [string]$vm) {
         Check 'NVIDIA updates Off saves without a restart' ([bool]$save -and -not (Find-GmButton $script:GmApply)) ''
         $null = Press $save
         $null = Wait-For { -not (Find-GmButton '^(Save|Guardar)$') -and -not (Get-MuBusy) } 60
-        $p = Read-GmProbe (Invoke-GmGuest $S $vm $script:GmProbe 120)
+        $p = Get-GmState $S $vm 120
         Check 'NVIDIA updates Off: the firewall rule blocks NVIDIA''s updater in the running machine' ($p.RULE -eq 'True' -and $p.GAMES -match '"nvidiaUpdates":false') "rule $($p.RULE), games.json $($p.GAMES)"
     }
     finally {
@@ -201,7 +224,7 @@ function Test-GmMachine($S, [string]$vm) {
                 $w = Wait-GmApplied $vm
                 Check 'games mode Off: the disposable restarts without it and is still there' ($w.Idle -and $w.Exists -and $w.Pill -match $script:MuOn) "idle $($w.Idle), exists $($w.Exists), state $($w.Pill)"
                 if ($w.Exists) {
-                    $p = Read-GmProbe (Invoke-GmGuest $S $vm $script:GmProbe)
+                    $p = Get-GmState $S $vm
                     Check 'games mode Off: NVIDIA''s own files are back and nothing of games mode is left' (
                         $p.NVAPI_ORIG -eq 'False' -and $p.GL64_KEPT -eq 'False' -and $p.GL32_KEPT -eq 'False' -and $p.NGX -notmatch 'HostDriverStore' -and
                         $p.PAIRING -eq '' -and $p.AWAKE -eq 'False' -and $p.RULE -eq 'False') (($p.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', ')
