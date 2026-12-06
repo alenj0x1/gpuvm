@@ -6,6 +6,12 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Una copia de una plantilla hecha sin la GPU (máquinas para agentes, máquinas desechables) a la que le dabas la GPU no tenía el driver de NVIDIA en su Windows, así que no tenía GPU. Una copia que comparte la GPU ahora recibe el driver de este equipo al crearse, salvo que su plantilla ya tenga el mismo. Una máquina que comparte la GPU y cuyo Windows todavía no tiene el driver ahora lo avisa, con **Actualizar driver**.
+- Una máquina desechable se borraba cuando **Apagar y aplicar** le cambiaba la GPU o **Apagar y actualizar** su driver: GpuVM la tomaba por una que un agente ya había terminado de usar, porque estaba apagada. Ahora se queda mientras se reinicia.
+
 ## [1.5.1] - 2026-12-06
 
 ### Corregido

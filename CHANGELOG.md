@@ -6,6 +6,12 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- A copy of a template made without the GPU (machines for agents, disposable machines) that you gave the GPU had no NVIDIA driver in its Windows, so it had no GPU. A copy that shares the GPU now gets this PC's driver when it's created, unless its template already has the same one. A machine sharing the GPU whose Windows has no driver yet now says so, with **Update driver**.
+- A disposable machine was deleted when **Shut down and apply** changed its GPU, or **Shut down and update** its driver: GpuVM took it for one an agent had finished with while it was off. It now stays while it restarts.
+
 ## [1.5.1] - 2026-12-06
 
 ### Fixed
