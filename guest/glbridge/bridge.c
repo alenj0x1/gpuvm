@@ -7,12 +7,14 @@
 // running the program gets %TEMP%\gpuvm-gl-bridge.log. No shared folder is ever written.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <dwmapi.h>
 #include <winternl.h>
 #include <stdio.h>
 #include <string.h>
 #include "vk_min.h"
 
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "dwmapi.lib")
 
 #ifdef _WIN64
 #define REAL_NAME L"nvoglv64_nv.dll"
@@ -43,6 +45,7 @@ typedef struct { HDC hDc; D3DKMT_HANDLE hAdapter; LUID AdapterLuid; UINT VidPnSo
 typedef struct { LUID AdapterLuid; D3DKMT_HANDLE hAdapter; } KMT_OPENADAPTERFROMLUID;
 typedef struct { WCHAR DeviceName[32]; D3DKMT_HANDLE hAdapter; LUID AdapterLuid; UINT VidPnSourceId; } KMT_OPENADAPTERFROMGDIDISPLAYNAME;
 typedef struct { D3DKMT_HANDLE hAdapter; } KMT_CLOSEADAPTER;
+typedef struct { D3DKMT_HANDLE hAdapter; D3DKMT_HANDLE hDevice; UINT VidPnSourceId; } KMT_WAITFORVBLANK;
 #define KMTQAITYPE_ADAPTERTYPE 15
 #define KMTQAITYPE_PHYSICALADAPTERDEVICEIDS 31
 #define ADAPTERTYPE_PARAVIRTUALIZED 0x80
@@ -53,12 +56,14 @@ typedef LONG (APIENTRY *PFN_FROMHDC)(KMT_OPENADAPTERFROMHDC *);
 typedef LONG (APIENTRY *PFN_FROMGDINAME)(KMT_OPENADAPTERFROMGDIDISPLAYNAME *);
 typedef LONG (APIENTRY *PFN_FROMLUID)(KMT_OPENADAPTERFROMLUID *);
 typedef LONG (APIENTRY *PFN_CLOSE)(KMT_CLOSEADAPTER *);
+typedef LONG (APIENTRY *PFN_WAITVBLANK)(KMT_WAITFORVBLANK *);
 static PFN_ENUM2 pEnum2;
 static PFN_QUERY pQuery;
 static PFN_FROMHDC pFromHdc;
 static PFN_FROMLUID pFromLuid;
 static PFN_FROMGDINAME pFromGdiName;
 static PFN_CLOSE pClose;
+static PFN_WAITVBLANK pWaitVblank;
 
 typedef struct { ULONG Flags; const UNICODE_STRING *FullDllName; const UNICODE_STRING *BaseDllName; void *DllBase; ULONG SizeOfImage; } LDR_NOTIFY_DATA;
 typedef VOID (CALLBACK *PFN_LDR_NOTIFY)(ULONG, const LDR_NOTIFY_DATA *, void *);
@@ -149,6 +154,59 @@ static BOOL WINAPI hook_EnumDisplayDevicesA(LPCSTR dev, DWORD i, PDISPLAY_DEVICE
     return r;
 }
 
+// The paravirtual adapter has no display of its own, so the vertical blank is waited on the display the program
+// opened: each swapped handle keeps that display's adapter and source until the driver closes it.
+#define SWAP_SLOTS 32
+typedef struct { D3DKMT_HANDLE pv, display; UINT source; } SWAPPED;
+static SWAPPED g_swapped[SWAP_SLOTS];
+static SRWLOCK g_swapLock = SRWLOCK_INIT;
+
+static void remember_swap(D3DKMT_HANDLE pv, D3DKMT_HANDLE display, UINT source)
+{
+    AcquireSRWLockExclusive(&g_swapLock);
+    for (int i = 0; i < SWAP_SLOTS; i++)
+        if (!g_swapped[i].pv) {
+            g_swapped[i].pv = pv;
+            g_swapped[i].display = display;
+            g_swapped[i].source = source;
+            display = 0;
+            break;
+        }
+    ReleaseSRWLockExclusive(&g_swapLock);
+    if (display) {
+        KMT_CLOSEADAPTER c = {display};
+        pClose(&c);
+    }
+}
+
+static BOOL display_of(D3DKMT_HANDLE pv, D3DKMT_HANDLE *display, UINT *source)
+{
+    BOOL found = FALSE;
+    AcquireSRWLockShared(&g_swapLock);
+    for (int i = 0; i < SWAP_SLOTS && !found; i++)
+        if (g_swapped[i].pv == pv) {
+            *display = g_swapped[i].display;
+            *source = g_swapped[i].source;
+            found = TRUE;
+        }
+    ReleaseSRWLockShared(&g_swapLock);
+    return found;
+}
+
+static D3DKMT_HANDLE forget_swap(D3DKMT_HANDLE pv)
+{
+    D3DKMT_HANDLE display = 0;
+    AcquireSRWLockExclusive(&g_swapLock);
+    for (int i = 0; i < SWAP_SLOTS; i++)
+        if (g_swapped[i].pv == pv) {
+            display = g_swapped[i].display;
+            g_swapped[i].pv = 0;
+            break;
+        }
+    ReleaseSRWLockExclusive(&g_swapLock);
+    return display;
+}
+
 static BOOL swap_to_pv(D3DKMT_HANDLE *h, LUID *luid, UINT *source, const char *what)
 {
     if (!g_havePv || (luid->LowPart == g_pvLuid.LowPart && luid->HighPart == g_pvLuid.HighPart))
@@ -156,8 +214,7 @@ static BOOL swap_to_pv(D3DKMT_HANDLE *h, LUID *luid, UINT *source, const char *w
     KMT_OPENADAPTERFROMLUID o = {g_pvLuid, 0};
     LONG s = pFromLuid(&o);
     if (s == 0) {
-        KMT_CLOSEADAPTER c = {*h};
-        pClose(&c);
+        remember_swap(o.hAdapter, *h, *source);
         *h = o.hAdapter;
         *luid = g_pvLuid;
         *source = 0;
@@ -180,6 +237,31 @@ static LONG APIENTRY hook_OpenAdapterFromGdiDisplayName(KMT_OPENADAPTERFROMGDIDI
     LONG s = pFromGdiName(p);
     if (s == 0)
         swap_to_pv(&p->hAdapter, &p->AdapterLuid, &p->VidPnSourceId, "OpenAdapterFromGdiDisplayName");
+    return s;
+}
+
+static LONG APIENTRY hook_WaitForVerticalBlankEvent(KMT_WAITFORVBLANK *p)
+{
+    KMT_WAITFORVBLANK w = {0};
+    if (p && display_of(p->hAdapter, &w.hAdapter, &w.VidPnSourceId)) {
+        LONG s = pWaitVblank(&w);
+        if (s == 0)
+            return 0;
+        trace("vertical blank on the display -> 0x%lx, waiting for the compositor", s);
+        if (SUCCEEDED(DwmFlush()))
+            return 0;
+    }
+    return pWaitVblank(p);
+}
+
+static LONG APIENTRY hook_CloseAdapter(KMT_CLOSEADAPTER *p)
+{
+    LONG s = pClose(p);
+    if (s == 0) {
+        KMT_CLOSEADAPTER c = {forget_swap(p->hAdapter)};
+        if (c.hAdapter)
+            pClose(&c);
+    }
     return s;
 }
 
@@ -368,6 +450,10 @@ static FARPROC WINAPI hook_GetProcAddress(HMODULE m, LPCSTR name)
             return (FARPROC)hook_OpenAdapterFromHdc;
         if (strcmp(name, "D3DKMTOpenAdapterFromGdiDisplayName") == 0)
             return (FARPROC)hook_OpenAdapterFromGdiDisplayName;
+        if (pWaitVblank && strcmp(name, "D3DKMTWaitForVerticalBlankEvent") == 0)
+            return (FARPROC)hook_WaitForVerticalBlankEvent;
+        if (strcmp(name, "D3DKMTCloseAdapter") == 0)
+            return (FARPROC)hook_CloseAdapter;
         if (g_trace && strncmp(name, "D3DKMT", 6) == 0)
             return wrap_kmt(GetProcAddress(m, name), name);
     }
@@ -502,6 +588,7 @@ static BOOL CALLBACK init(INIT_ONCE *once, void *param, void **ctx)
     pFromLuid = (PFN_FROMLUID)GetProcAddress(gdi, "D3DKMTOpenAdapterFromLuid");
     pClose = (PFN_CLOSE)GetProcAddress(gdi, "D3DKMTCloseAdapter");
     pFromGdiName = (PFN_FROMGDINAME)GetProcAddress(gdi, "D3DKMTOpenAdapterFromGdiDisplayName");
+    pWaitVblank = (PFN_WAITVBLANK)GetProcAddress(gdi, "D3DKMTWaitForVerticalBlankEvent");
     find_pv_adapter();
 
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -521,6 +608,11 @@ static BOOL CALLBACK init(INIT_ONCE *once, void *param, void **ctx)
     }
     if (cookie)
         unreg(cookie);
+    // The real driver keeps calling into this module (its entry point and patched imports), and Vulkan's loader
+    // frees its driver when the instance ends, so this module stays loaded as long as the real one.
+    HMODULE pinned;
+    if (g_real)
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)(void *)init, &pinned);
     if (g_real)
         for (int i = 0; i < EXPORT_COUNT; i++)
         {
