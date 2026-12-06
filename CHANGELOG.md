@@ -10,7 +10,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ### Fixed
 - Stopping the GpuVM service always took 5 seconds longer than it needed: it waited for the app's request that follows what agents do, which only ends on its own after 10 seconds. That request now ends as soon as the service starts stopping; jobs still finish.
-- While the service was stopping (with a job running that can take minutes), GpuVM said it was **stopped** and offered **Start service**, which did nothing. It now says the service is stopping and which job it waits for, and **Start** turns on once it has really stopped, also in **Settings → Service**.
+- While the service was stopping (with a job running that can take minutes), GpuVM said it was **stopped** and offered **Start service**, which did nothing. It now says at once that the service is stopping, in plain words what it waits for ("the template update"), and **Start** turns on once it has really stopped, also in **Settings → Service**. When the service starts with GpuVM or with Windows, GpuVM no longer waits 30 seconds before saying so, and starts it again once it has stopped.
 
 ## [1.5.0] - 2026-12-02
 
