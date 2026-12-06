@@ -273,9 +273,9 @@ fn apply_games(root: &Path, name: &str, m: &machine::Machine, before: &Value, af
         if power_state(&m) != "Off" {
             return Err(format!("{name} didn't turn off; games mode changes with it off."));
         }
-        machine::set_gpu_paired(&m, games::paired(games))?;
         let files = games::Files::of(games)?;
         machine::place_games_files(&m, &files)?;
+        machine::set_gpu_paired(&m, games::paired(games))?;
         machine::write_agent_file(&m, games::GUEST_FILE, &games::guest_file(games))?;
         let mut changed = state::load(&root, name)?;
         changed["games"] = games.clone();
@@ -283,7 +283,10 @@ fn apply_games(root: &Path, name: &str, m: &machine::Machine, before: &Value, af
         state::save(&root, name, &changed)
     };
     ctx.progress("Setting up Windows for games");
-    let applied = write(&after);
+    // A change that stops halfway leaves the machine's Windows as it was.
+    let applied = write(after).inspect_err(|_| {
+        let _ = write(before);
+    });
     if restart {
         ctx.progress("Starting");
         let mut start = |ctx: &mut Ctx| {

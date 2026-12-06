@@ -136,7 +136,7 @@ fn swap_in(volume: &Path, dll: &Path, kept: &Path, ours: Option<&[u8]>) -> Resul
             }
             if !in_place {
                 let name = dll.file_name().unwrap_or_default().to_string_lossy();
-                let nvidia = now.ok_or_else(|| format!("NVIDIA's {name} isn't in the machine's Windows (its GPU driver isn't copied)"))?;
+                let nvidia = now.ok_or_else(|| format!("NVIDIA's {name} isn't in the machine's Windows: its GPU driver isn't copied. Update the GPU driver from the machine's menu, then turn games mode on."))?;
                 safe::write_file(volume, kept, &nvidia)?;
             }
             safe::write_file(volume, dll, p)?;
