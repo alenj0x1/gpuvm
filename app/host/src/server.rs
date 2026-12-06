@@ -367,7 +367,18 @@ pub fn run_as(session: u32, sid: &str, cmd: &str, args: Value) -> Result<Value, 
 static JOBS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn running_jobs() -> String {
-    JOBS.lock().map(|j| j.join(", ")).unwrap_or_default()
+    job_names().join(", ")
+}
+
+// Each name once, in the order they started.
+fn job_names() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in JOBS.lock().map(|j| j.clone()).unwrap_or_default() {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 pub struct Busy(bool, Option<String>);
@@ -540,6 +551,10 @@ fn handle(pipe: HANDLE) {
         if request["control"] == "stop-when-idle" {
             STOP_WHEN_IDLE.store(true, Ordering::SeqCst);
             send(&mut out, &json!({ "type": "control", "ok": true }));
+            continue;
+        }
+        if request["control"] == "status" {
+            send(&mut out, &json!({ "type": "control", "ok": true, "stopping": STOPPING.load(Ordering::SeqCst), "waiting": job_names() }));
             continue;
         }
         if STOPPING.load(Ordering::SeqCst) {
@@ -780,6 +795,20 @@ mod tests {
             assert!(allowed_for(Role::Console, cmd), "{cmd}");
         }
         assert!(allowed_for(Role::App, "Set-GpuVMGpu") && !allowed_for(Role::Console, "Set-GpuVMGpu"), "only the app window gives a machine the GPU");
+    }
+
+    #[test]
+    fn a_stop_names_each_running_job_once_and_never_quick_reads() {
+        let first = Busy::for_command("Update-UnitTestJob");
+        let second = Busy::for_command("Update-UnitTestJob");
+        let read = Busy::for_command("Get-UnitTestRead");
+        let named = |n: &str| job_names().iter().filter(|j| j.as_str() == n).count();
+        assert_eq!(named("Update-UnitTestJob"), 1);
+        assert_eq!(named("Get-UnitTestRead"), 0);
+        drop(first);
+        assert_eq!(named("Update-UnitTestJob"), 1, "one of the two still runs");
+        drop((second, read));
+        assert_eq!(named("Update-UnitTestJob"), 0);
     }
 
     #[test]

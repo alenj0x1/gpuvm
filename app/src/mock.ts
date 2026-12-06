@@ -4,7 +4,7 @@ import { agentCommand, agentMachines } from "./mockAgents";
 export { agentHistory, agentRecordings } from "./mockAgents";
 
 const params = new URLSearchParams(location.search);
-const scenario = params.get("vms") === "0" ? "empty" : params.get("mock") ?? "default";
+export const scenario = params.get("vms") === "0" ? "empty" : params.get("mock") ?? "default";
 // ?gpu=blocked: this PC's Windows lacks the GPU-PV security fix; ?gpu=unknown: a build whose fix GpuVM doesn't know.
 const gpuBlockedKind = params.get("gpu") === "blocked" ? "outdated" as const : params.get("gpu") === "unknown" ? "unknown" as const : null;
 const gpuBlocked = gpuBlockedKind === "unknown"
@@ -211,6 +211,7 @@ export async function ps(cmd: string, args: Record<string, unknown>): Promise<un
   if (scenario === "noadmin") throw new Error("Creating and changing VMs needs administrator rights.");
   if (scenario === "noservice") throw new Error("The GpuVM service isn't installed.");
   if (scenario === "servicestopped") throw new Error("The GpuVM service is stopped.");
+  if (scenario === "servicestopping") throw new Error("The GpuVM service is stopping.");
   if (scenario === "loading") return new Promise(() => {});
   switch (cmd) {
     case "Get-GpuVMPlatform":

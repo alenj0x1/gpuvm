@@ -10,6 +10,8 @@ use windows_sys::Win32::Foundation::*;
 pub const SERVICE_MISSING: &str = "The GpuVM service isn't installed.";
 #[cfg_attr(debug_assertions, allow(dead_code))]
 pub const SERVICE_STOPPED: &str = "The GpuVM service is stopped.";
+#[cfg_attr(debug_assertions, allow(dead_code))]
+pub const SERVICE_STOPPING: &str = "The GpuVM service is stopping.";
 
 pub static AUTO_START: AtomicBool = AtomicBool::new(true);
 
@@ -94,30 +96,47 @@ pub fn connect() -> Result<Conn, String> {
 
 #[cfg(not(debug_assertions))]
 pub fn connect() -> Result<Conn, String> {
-    if let Some(conn) = open_pipe() {
+    if let Some(conn) = open_pipe(false) {
         return Ok(conn);
     }
     match crate::service::status().state {
         "missing" => return Err(SERVICE_MISSING.into()),
-        "stopped" | "stopping" if !AUTO_START.load(Ordering::Relaxed) => return Err(SERVICE_STOPPED.into()),
+        "stopping" if !AUTO_START.load(Ordering::Relaxed) => return Err(SERVICE_STOPPING.into()),
+        "stopped" if !AUTO_START.load(Ordering::Relaxed) => return Err(SERVICE_STOPPED.into()),
         "stopped" => crate::service::start()?,
         _ => {}
     }
     for _ in 0..150 {
         std::thread::sleep(std::time::Duration::from_millis(200));
-        if let Some(conn) = open_pipe() {
+        if let Some(conn) = open_pipe(false) {
             return Ok(conn);
         }
         if crate::service::status().state == "stopped" {
             crate::service::start()?;
         }
     }
-    Err(SERVICE_STOPPED.into())
+    Err(if crate::service::status().state == "stopping" { SERVICE_STOPPING } else { SERVICE_STOPPED }.into())
+}
+
+/// What a stopping service still waits for before it stops: the jobs it named, each once.
+#[cfg(not(debug_assertions))]
+pub fn stop_waiting_for() -> Vec<String> {
+    let Some(mut conn) = open_pipe(true) else { return Vec::new() };
+    if conn.send(&json!({ "control": "status" })).is_err() {
+        return Vec::new();
+    }
+    let reply = conn.next_event().unwrap_or(Value::Null);
+    reply["waiting"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()
+}
+
+#[cfg(debug_assertions)]
+pub fn stop_waiting_for() -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(not(debug_assertions))]
 pub fn connect_existing() -> Option<Conn> {
-    open_pipe()
+    open_pipe(false)
 }
 
 #[cfg(debug_assertions)]
@@ -126,7 +145,7 @@ pub fn connect_existing() -> Option<Conn> {
 }
 
 #[cfg(not(debug_assertions))]
-fn open_pipe() -> Option<Conn> {
+fn open_pipe(while_stopping: bool) -> Option<Conn> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     use windows_sys::Win32::System::Pipes::*;
@@ -151,7 +170,8 @@ fn open_pipe() -> Option<Conn> {
     // The other end must be the service itself (PID from the service manager), not a program that took the pipe's name.
     let mut server = 0;
     unsafe { GetNamedPipeServerProcessId(handle, &mut server) };
-    if server == 0 || server != crate::service::status().pid {
+    let service = crate::service::status();
+    if server == 0 || server != service.pid || !(service.state == "running" || while_stopping && service.state == "stopping") {
         return None;
     }
     let writer = file.try_clone().ok()?;

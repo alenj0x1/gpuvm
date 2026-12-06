@@ -10,6 +10,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ### Corregido
 - Detener el servicio de GpuVM siempre tardaba 5 segundos más de lo necesario: esperaba la solicitud con la que la app sigue lo que hacen los agentes, que solo termina sola a los 10 segundos. Esa solicitud ahora termina en cuanto el servicio empieza a detenerse; los trabajos igual terminan.
+- Mientras el servicio se detenía (con un trabajo en curso que puede tardar minutos), GpuVM decía que estaba **detenido** y ofrecía **Iniciar servicio**, que no hacía nada. Ahora dice que se está deteniendo y qué trabajo espera, y **Iniciar** se activa cuando de verdad se detuvo, también en **Ajustes → Servicio**.
 
 ## [1.5.0] - 2026-12-02
 
