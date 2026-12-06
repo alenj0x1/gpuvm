@@ -924,7 +924,7 @@ fn start_wipe(args: &Value) -> Reply {
     WIPING.store(true, Ordering::SeqCst);
     drop(slot);
     let stdout = child.stdout.take();
-    let busy = crate::server::Busy::start();
+    let busy = crate::server::Busy::for_command("Start-GpuVMWipeFreeSpace");
     std::thread::spawn(move || {
         let _busy = busy;
         let path = PathBuf::from(format!("{drive}\\"));

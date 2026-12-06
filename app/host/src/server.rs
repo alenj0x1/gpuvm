@@ -381,6 +381,11 @@ fn job_names() -> Vec<String> {
     names
 }
 
+// Reads and checks end quickly; anything else is a job a stop waits for.
+fn is_job(cmd: &str) -> bool {
+    !(cmd.starts_with("Get-") || cmd.starts_with("Test-"))
+}
+
 pub struct Busy(bool, Option<String>);
 impl Busy {
     pub fn start() -> Self {
@@ -392,7 +397,7 @@ impl Busy {
         Busy(false, None)
     }
     pub fn for_command(cmd: &str) -> Self {
-        if cmd.starts_with("Get-") || cmd.starts_with("Test-") { return Busy::quick(); }
+        if !is_job(cmd) { return Busy::quick(); }
         let mut b = Busy::start();
         if let Ok(mut j) = JOBS.lock() { j.push(cmd.to_string()); }
         b.1 = Some(cmd.to_string());
@@ -809,6 +814,15 @@ mod tests {
         assert_eq!(named("Update-UnitTestJob"), 1, "one of the two still runs");
         drop((second, read));
         assert_eq!(named("Update-UnitTestJob"), 0);
+    }
+
+    #[test]
+    fn every_job_a_stop_waits_for_has_plain_words_in_the_app() {
+        let words = include_str!("../../src/jobWords.ts");
+        let jobs: Vec<&str> = crate::commands::names().chain(crate::lock::COMMANDS.iter().copied()).filter(|c| is_job(c)).collect();
+        assert!(jobs.contains(&"Update-GpuVMTemplate") && jobs.contains(&"Start-GpuVMWipeFreeSpace"));
+        let missing: Vec<&str> = jobs.into_iter().filter(|c| !words.contains(&format!("\"{c}\": () => t(\""))).collect();
+        assert!(missing.is_empty(), "add these to app/src/jobWords.ts: {missing:?}");
     }
 
     #[test]

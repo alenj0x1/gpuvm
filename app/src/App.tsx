@@ -24,6 +24,7 @@ import { closeGoneViewers, leaveViewer, showViewer } from "./viewerStore";
 import { Toasts, humanError, stateText, useToasts, useScrollFade } from "./ui";
 import { t, translateModule } from "./i18n";
 import { AgentsView } from "./Agents";
+import { waitingText } from "./jobWords";
 import { LockFlowHost, LockedPage } from "./Lock";
 import { refreshAgents, useAgents } from "./agentStore";
 
@@ -481,7 +482,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
           <Logo className="empty-logo" size={96} />
           <h2>{stopping ? t("The GpuVM service is stopping") : stopped ? t("The GpuVM service is stopped") : t("The GpuVM service is missing")}</h2>
           <p>{stopping
-            ? stopWait.length ? t("Waiting for {jobs} to finish.", { jobs: stopWait.join(", ") }) : t("It stops once it finishes what it was doing.")
+            ? waitingText(stopWait)
             : stopped ? t("It's the part of GpuVM that runs the machines. It's set to manual in Settings.") : t("It's the part of GpuVM that runs the machines. Repairing it asks for administrator permission once.")}</p>
           <button className="primary" onClick={fix} disabled={repair.busy || stopping}>
             {stopped ? <><IconPlugConnected size={17} />{repair.busy ? t("Starting…") : t("Start service")}</> : <><IconShieldLock size={17} />{repair.busy ? t("Repairing…") : t("Repair")}</>}

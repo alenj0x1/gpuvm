@@ -22,8 +22,6 @@ export default {
   "Working": "Trabajando",
   "The GpuVM service is stopped": "El servicio de GpuVM está detenido",
   "The GpuVM service is stopping": "El servicio de GpuVM se está deteniendo",
-  "Waiting for {jobs} to finish.": "Esperando a que termine {jobs}.",
-  "It stops once it finishes what it was doing.": "Se detiene cuando termine lo que estaba haciendo.",
   "The GpuVM service is missing": "Falta el servicio de GpuVM",
   "It's the part of GpuVM that runs the machines. It's set to manual in Settings.": "Es la parte de GpuVM que maneja las máquinas. En Ajustes está en modo manual.",
   "It's the part of GpuVM that runs the machines. Repairing it asks for administrator permission once.": "Es la parte de GpuVM que maneja las máquinas. Repararlo pide permiso de administrador una vez.",
