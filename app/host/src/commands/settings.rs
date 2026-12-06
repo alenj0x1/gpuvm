@@ -260,9 +260,13 @@ pub fn set_games(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if running && !restart {
         return Err(format!("{name} is running; games mode changes with it off."));
     }
+    super::agent_setup::holding(&root, name, restart, || apply_games(&root, name, &m, &before, &after, restart, ctx))
+}
+
+fn apply_games(root: &Path, name: &str, m: &machine::Machine, before: &Value, after: &Value, restart: bool, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if restart {
         ctx.progress("Shutting down");
-        power::transition(&m, false, ctx, |_| power::stop_machine(&root, name, false))?;
+        power::transition(m, false, ctx, |_| power::stop_machine(root, name, false))?;
     }
     let write = |games: &Value| -> Result<(), String> {
         let m = machine::load(&root, name)?;
