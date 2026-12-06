@@ -54,11 +54,12 @@ function Get-CoveringSuites([string]$Path) {
         '^app/src-tauri/src/(capture|recording|replay)'   = '35-person-input', '40-person-viewer', '55-settings-library'
         '^app/src-tauri/src/(lib|tray|notices|diag)\.rs$' = '10-app-pages', '50-system', '95-tray-notices'
         '^app/src-tauri/src/prompt\.rs$'                  = '35-person-input', '95-tray-notices'
-        '^app/host/'                                      = '15-machine-ui', '20-agent-tools', '25-agent-more', '50-system', '60-isolation', '90-shutdown'
+        '^app/host/'                                      = '15-machine-ui', '20-agent-tools', '25-agent-more', '45-games-mode', '50-system', '60-isolation', '90-shutdown'
         '^app/src/(Preferences|prefs|PlacementEditor)'    = '10-app-pages', '55-settings-library'
         '^app/src/(StatusNotch|AgentDock|AgentLive|ViewerWidgets)' = '30-agent-overlays', '35-person-input'
-        '^app/src/'                                       = '10-app-pages', '15-machine-ui', '55-settings-library'
-        '^guest/'                                         = '20-agent-tools', '25-agent-more', '35-person-input'
+        '^app/src/'                                       = '10-app-pages', '15-machine-ui', '45-games-mode', '55-settings-library'
+        '^guest/(nvapi|glbridge)/'                        = '45-games-mode'
+        '^guest/'                                         = '20-agent-tools', '25-agent-more', '35-person-input', '45-games-mode'
         '^viewer/'                                        = '30-agent-overlays', '35-person-input', '40-person-viewer'
     }
     foreach ($r in $rules.Keys) { if ($p -match $r) { return , @($rules[$r]) } }
