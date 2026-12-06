@@ -8,6 +8,16 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ## [Unreleased]
 
+### Added
+- **Games mode.** A machine that shares the GPU has **Games** in its **Machine** section: it sets up the machine's Windows for games with your PC's NVIDIA GPU, and leaves it as it comes when it's off. Its options, all on to start with:
+  - **Straight to the GPU:** games draw and show each frame on the GPU, with no copy to Windows' display first, for more frames and less delay.
+  - **Processors always awake:** the machine's processors don't sleep between frames, for about 10 % more frames (it uses more of your PC's processor while the machine is on).
+  - **OpenGL and Vulkan:** OpenGL apps draw on the GPU instead of the processor, and Vulkan games start, at your monitor's refresh rate with vertical sync.
+  - **DLSS:** games that support NVIDIA DLSS find it.
+  - **NVIDIA updates:** NVIDIA's updater can bring newer DLSS versions; off, a firewall rule in the machine blocks it.
+
+  The options that change files in Windows say so, with what they risk (some anti-cheat systems may refuse GpuVM's files). Updating the machine's driver keeps them, and turning games mode off puts NVIDIA's own files back. A change that can't finish leaves the machine as it was. Its command, `Set-GpuVMGames`, only runs from the app.
+
 ### Fixed
 - A copy of a template made without the GPU (machines for agents, disposable machines) that you gave the GPU had no NVIDIA driver in its Windows, so it had no GPU. A copy that shares the GPU now gets this PC's driver when it's created, unless its template already has the same one. A machine sharing the GPU whose Windows has no driver yet now says so, with **Update driver**.
 - A disposable machine was deleted when **Shut down and apply** changed its GPU, or **Shut down and update** its driver: GpuVM took it for one an agent had finished with while it was off. It now stays while it restarts.

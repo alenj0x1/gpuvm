@@ -197,6 +197,14 @@ The **Machine** section, for machines created with GpuVM:
   - **None**: basic graphics drawn by the processor, and the picture still streams (encoded in software). The machine can't reach your PC's graphics driver. The default for disposable machines and machines for agents.
 
   No machine gets the GPU while this PC's Windows lacks the July 2026 security update for the shared GPU (CVE-2026-50382), or when GpuVM can't confirm it has it; the option says why and stays on **None**. See [The GPU, per machine](/docs/architecture/#the-gpu-per-machine).
+- **Games** (with the GPU shared): sets up the machine's Windows for games with your PC's NVIDIA GPU. Off, Windows stays as it comes. On, it shows five options, all on to start with:
+  - **Straight to the GPU:** games draw and show each frame on the GPU, without copying it to Windows' display first: more frames and less delay.
+  - **Processors always awake:** the machine's processors don't sleep between frames, for about 10 % more frames. It uses more of your PC's processor while the machine is on, also when nothing is playing.
+  - **OpenGL and Vulkan:** games and apps made for OpenGL or Vulkan draw on your GPU (without it, OpenGL draws with the processor and Vulkan games don't start). GpuVM puts its own file in place of NVIDIA's OpenGL and Vulkan file, and it loads NVIDIA's; some anti-cheat systems may refuse it.
+  - **DLSS:** games that support NVIDIA DLSS find it, to draw at a lower resolution and sharpen it. GpuVM adds its own file so games find it; some anti-cheat systems may refuse it.
+  - **NVIDIA updates** (with DLSS): NVIDIA's updater brings newer DLSS versions into the machine when a game starts, without asking you first. Off, a firewall rule in the machine blocks it and games use the DLSS they came with.
+
+  Turning games mode on or off, **Straight to the GPU**, **OpenGL and Vulkan** and **DLSS** change the machine's Windows with it off: **Shut down and apply** restarts it. **Processors always awake** and **NVIDIA updates** apply at once. Updating the machine's driver keeps games mode's files. Off, NVIDIA's own files are back and nothing of games mode is left.
 - **Shared disks** (when you have one): each disk with what it is for, how full it is and where it is connected. See [Shared disks](#shared-disks).
 - **Lock with a password** (Windows Pro, Enterprise or Education): encrypts the machine's disk, restore points, captures and settings on this PC, so it only opens with your password or its recovery key. Once it has a lock, this is where **Lock now**, **Change password**, **Remove the lock** and its **Captures** are. See [Password lock](/docs/lock/).
 

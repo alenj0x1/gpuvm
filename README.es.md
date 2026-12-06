@@ -40,6 +40,7 @@
 - **Sin Hyper-V, sin PowerShell, rápida.** El instalador pesa 47,8 MB (antes 125,6 MB), las consultas de la app responden en 0 a 15 ms, una máquina enciende en 0,8 s (mediana), una copia de una plantilla tarda 0,7 s y un disco compartido nuevo de 20 GB, 0,75 s.
 - **Baja latencia, al ritmo de tu monitor.** De una tecla, un clic, un movimiento del mouse o un botón del mando hasta el cambio en pantalla pasan unos 16,6 ms a 120 FPS o más, unos 11 ms más que jugando en el equipo. La VM transmite a la frecuencia de tu monitor, donde la sincronización vertical no agrega latencia y los tirones bajan a la mitad.
 - **Un tipo de uso por máquina.** Juegos, Películas y video o Trabajo ajustan los FPS, la sincronización vertical, el ritmo de cuadros y el mouse; el códec, la calidad de imagen y lo demás se ajustan por máquina.
+- **Modo juegos.** Un interruptor prepara el Windows de una máquina para juegos: cuadros directo en la GPU, procesadores que no se duermen, OpenGL y Vulkan en la GPU, y NVIDIA DLSS.
 - **Mandos.** Los controles conectados a tu equipo llegan a la VM como un control de Xbox 360 (ViGEmBus, que instala GpuVM).
 - **Se corrige sola.** Vuelve a copiar el driver de la GPU si cambió el del equipo, devuelve la sesión de Windows a la pantalla de la GPU y ajusta la resolución a la de la imagen.
 - **Crea máquinas sin pasar por el instalador.** Eliges un ISO oficial de Windows y un perfil: la imagen se aplica directo al disco y se configura sola.

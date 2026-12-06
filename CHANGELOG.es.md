@@ -8,6 +8,16 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ## [Sin publicar]
 
+### Agregado
+- **Modo juegos.** Una máquina que comparte la GPU tiene **Juegos** en su sección **Máquina**: prepara el Windows de la máquina para juegos con la GPU NVIDIA de tu PC, y lo deja tal como viene cuando está desactivado. Sus opciones, todas activadas al principio:
+  - **Directo a la GPU:** los juegos dibujan y muestran cada cuadro en la GPU, sin copiarlo antes a la pantalla de Windows, con más cuadros y menos retraso.
+  - **Procesadores siempre activos:** los procesadores de la máquina no se duermen entre cuadros, con cerca de 10 % más cuadros (usa más procesador de tu PC mientras la máquina está encendida).
+  - **OpenGL y Vulkan:** las apps de OpenGL dibujan en la GPU en lugar del procesador, y los juegos de Vulkan arrancan, a la frecuencia de tu monitor con sincronización vertical.
+  - **DLSS:** los juegos compatibles con NVIDIA DLSS lo encuentran.
+  - **Actualizaciones de NVIDIA:** el actualizador de NVIDIA puede traer versiones nuevas de DLSS; desactivado, una regla del firewall de la máquina lo bloquea.
+
+  Las opciones que cambian archivos de Windows lo dicen, con lo que arriesgan (algunos antitrampas pueden rechazar los archivos de GpuVM). Actualizar el driver de la máquina los conserva, y desactivar el modo juegos devuelve los archivos propios de NVIDIA. Un cambio que no puede terminar deja la máquina como estaba. Su comando, `Set-GpuVMGames`, solo se ejecuta desde la app.
+
 ### Corregido
 - Una copia de una plantilla hecha sin la GPU (máquinas para agentes, máquinas desechables) a la que le dabas la GPU no tenía el driver de NVIDIA en su Windows, así que no tenía GPU. Una copia que comparte la GPU ahora recibe el driver de este equipo al crearse, salvo que su plantilla ya tenga el mismo. Una máquina que comparte la GPU y cuyo Windows todavía no tiene el driver ahora lo avisa, con **Actualizar driver**.
 - Una máquina desechable se borraba cuando **Apagar y aplicar** le cambiaba la GPU o **Apagar y actualizar** su driver: GpuVM la tomaba por una que un agente ya había terminado de usar, porque estaba apagada. Ahora se queda mientras se reinicia.
