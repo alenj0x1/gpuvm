@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- A tab of a machine's page or of the Library (**Machine**, **Picture and control**…) sometimes left the page where it was instead of taking you to its section: the glide waited for frames the window wasn't drawing. It now always ends at the section.
+
 ## [1.5.0] - 2026-12-02
 
 ### Changed

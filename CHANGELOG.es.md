@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Una pestaña de la página de una máquina o de la Biblioteca (**Máquina**, **Imagen y control**…) a veces dejaba la página donde estaba en vez de llevarte a su sección: el desplazamiento esperaba cuadros que la ventana no estaba dibujando. Ahora siempre termina en la sección.
+
 ## [1.5.0] - 2026-12-02
 
 ### Cambiado

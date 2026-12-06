@@ -394,7 +394,8 @@ function Test-MachinePage([string]$Name) {
     }
     foreach ($tab in $tabs) {
         $tn = $tab.Current.Name
-        $null = Open-Tab $tab
+        $wasSelected = Test-Selected $tab
+        $pressed = Open-Tab $tab
         Start-Sleep -Milliseconds 900
         $mark = switch -Regex ($tn) {
             '^(Machine|Máquina)$' { @('Built on a template, same size as it', 'Can grow, not shrink', 'No free space on this PC to grow it', 'Sobre una plantilla, mide lo mismo que ella', 'Se puede ampliar, no reducir', 'Sin espacio libre en el equipo para ampliarlo') }
@@ -403,7 +404,9 @@ function Test-MachinePage([string]$Name) {
         }
         if ($mark) {
             $shown = Wait-For { $d = Find-Text (Get-MainElement) $mark; if (Test-OnScreen $d) { $d } } 3
-            Check "${Name} ${tn}: its section comes into view" ([bool]$shown) ''
+            # The tab bar sticks to the top of the page once it scrolls: still far below it, the page didn't move.
+            $why = if ($shown) { '' } else { "$(if ($wasSelected) { 'clicked' } else { 'invoked' }): $pressed, tab bar $([int]($tab.Current.BoundingRectangle.Y - (Get-MainRect).Y)) px below the window top" }
+            Check "${Name} ${tn}: its section comes into view" ([bool]$shown) $why
         }
         Check-Page "$Name $tn" "machine-$($tn -replace '\W', '-')"
     }
