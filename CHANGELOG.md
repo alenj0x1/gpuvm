@@ -9,6 +9,13 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ## [Unreleased]
 
 ### Fixed
+- GpuVM's own window took up to a third of a CPU thread and the GPU while you weren't looking at it, which games in your machines felt. Its animations now stop while the window is minimized, in the tray, on another desktop or almost wholly under other windows, and the ones you can't see (further down the page, behind the picture) no longer draw. Nothing looks different.
+- A tab of a machine's page or of the Library (**Machine**, **Picture and control**…) sometimes left the page where it was instead of taking you to its section: the glide waited for frames the window wasn't drawing. It now always ends at the section.
+- The automatic template update started its temporary copy without checking the free memory, so with a machine on it failed to start ("0x800705AA") once a day, and it could take the memory an agent session was about to use. It now waits, and tries again later, while the copy wouldn't fit in the free memory, while an agent session is at work (it acted in the last 10 minutes or holds a machine) or while a disposable machine is on; the wait is written once to the service's log. It also waits 10 minutes after GpuVM opens instead of 1. `Update-GpuVMTemplate -Name` says how much memory the copy needs instead of failing to start it.
+- When Sunshine's setup failed in a template update's temporary copy, the error now says why.
+- A mistyped `gpuvm-host` command line is printed to the console and no longer written to the service's log.
+- Stopping the GpuVM service always took 5 seconds longer than it needed: it waited for the app's request that follows what agents do, which only ends on its own after 10 seconds. That request now ends as soon as the service starts stopping; jobs still finish.
+- While the service was stopping (with a job running that can take minutes), GpuVM said it was **stopped** and offered **Start service**, which did nothing. It now says at once that the service is stopping, in plain words what it waits for ("the template update"), and **Start** turns on once it has really stopped, also in **Settings → Service**. When the service starts with GpuVM or with Windows, GpuVM no longer waits 30 seconds before saying so, and starts it again once it has stopped.
 
 ## [1.5.0] - 2026-12-02
 

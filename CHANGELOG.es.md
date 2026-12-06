@@ -9,6 +9,13 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ## [Sin publicar]
 
 ### Corregido
+- La ventana de GpuVM gastaba hasta un tercio de un hilo del procesador y la GPU aunque no la estuvieras mirando, y los juegos de tus máquinas lo notaban. Sus animaciones ahora se detienen mientras la ventana está minimizada, en la bandeja, en otro escritorio o casi del todo tapada por otras ventanas, y las que no se ven (más abajo en la página o detrás de la imagen) ya no se dibujan. Nada se ve distinto.
+- Una pestaña de la página de una máquina o de la Biblioteca (**Máquina**, **Imagen y control**…) a veces dejaba la página donde estaba en vez de llevarte a su sección: el desplazamiento esperaba cuadros que la ventana no estaba dibujando. Ahora siempre termina en la sección.
+- La actualización automática de plantillas encendía su copia temporal sin revisar la memoria libre, así que con una máquina encendida fallaba al arrancar («0x800705AA») una vez al día, y podía quitarle la memoria a una sesión de agente que estaba por usarla. Ahora espera, y lo intenta más tarde, mientras la copia no cabe en la memoria libre, mientras una sesión de agente está trabajando (actuó en los últimos 10 minutos o tiene una máquina) o mientras hay una máquina desechable encendida; la espera se anota una sola vez en el registro del servicio. Además espera 10 minutos después de abrir GpuVM en vez de 1. `Update-GpuVMTemplate -Name` dice cuánta memoria necesita la copia en vez de fallar al encenderla.
+- Cuando la configuración de Sunshine fallaba en la copia temporal de una actualización de plantilla, el error ahora dice por qué.
+- Una línea de comandos de `gpuvm-host` mal escrita se muestra en la consola y ya no se anota en el registro del servicio.
+- Detener el servicio de GpuVM siempre tardaba 5 segundos más de lo necesario: esperaba la solicitud con la que la app sigue lo que hacen los agentes, que solo termina sola a los 10 segundos. Esa solicitud ahora termina en cuanto el servicio empieza a detenerse; los trabajos igual terminan.
+- Mientras el servicio se detenía (con un trabajo en curso que puede tardar minutos), GpuVM decía que estaba **detenido** y ofrecía **Iniciar servicio**, que no hacía nada. Ahora dice al instante que se está deteniendo, con palabras simples qué espera («la actualización de la plantilla»), y **Iniciar** se activa cuando de verdad se detuvo, también en **Ajustes → Servicio**. Cuando el servicio inicia con GpuVM o con Windows, GpuVM ya no espera 30 segundos para decirlo, y lo vuelve a iniciar cuando se detuvo.
 
 ## [1.5.0] - 2026-12-02
 
