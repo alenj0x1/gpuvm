@@ -1967,6 +1967,11 @@ pub fn gate(request: &mut Value, pid: u32, agent_pipe: bool) -> Result<Gated, Cm
         None => (None, None),
     };
     let cmd = request["cmd"].as_str().unwrap_or("").to_string();
+    if cmd == "Update-GpuVMTemplate" {
+        if let Some(a) = request["args"].as_object_mut() {
+            a.insert("AgentsAtWork".into(), json!(sessions_at_work()));
+        }
+    }
     let mut gated = Gated::none();
     if matches!(cmd.as_str(), "Remove-GpuVM" | "Remove-GpuVMDisposable" | "Rename-GpuVM") {
         gated.forget = request["args"]["Name"].as_str().filter(|n| !n.is_empty()).map(str::to_string);
@@ -2281,6 +2286,19 @@ fn connect_client(client: &Value, ctx: &mut Ctx) -> Result<Value, CmdError> {
     ctx.owned.push(id.clone());
     log(&format!("agent: client {name} connected (pid {})", ctx.pid));
     Ok(json!({ "connection": id, "settings": { "elicitation": elicitation, "maxSteps": max_steps, "maxMinutes": max_minutes, "approvalTimeoutSec": approval } }))
+}
+
+const AT_WORK_FOR: Duration = Duration::from_secs(10 * 60);
+
+fn at_work(killed: bool, idle: Duration, holds: bool) -> bool {
+    !killed && (holds || idle < AT_WORK_FOR)
+}
+
+/// Whether an agent session is at work: it holds or made a machine, or acted (or connected) in the last minutes.
+pub fn sessions_at_work() -> bool {
+    let mut holders: HashSet<String> = lock(&broker().made).values().cloned().collect();
+    holders.extend(lock(&broker().machines).values().filter_map(|m| m.taken_by.clone()));
+    lock(&broker().clients).iter().any(|(id, c)| at_work(c.killed, c.last_activity.elapsed(), holders.contains(id)))
 }
 
 fn get_clients(only: Option<&str>) -> Value {
@@ -2778,6 +2796,24 @@ pub(crate) mod tests {
     pub static TEST_AGENTS: OnceLock<PathBuf> = OnceLock::new();
     pub static TEST_CYCLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub static TEST_IDS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+
+    #[test]
+    fn a_session_is_at_work_while_it_holds_a_machine_or_acted_lately() {
+        assert!(at_work(false, Duration::from_secs(30), false), "it just acted");
+        assert!(at_work(false, Duration::from_secs(3600), true), "idle, but it holds or made a machine");
+        assert!(!at_work(false, AT_WORK_FOR, false), "idle and empty-handed");
+        assert!(!at_work(true, Duration::ZERO, true), "the person stopped it");
+    }
+
+    #[test]
+    fn a_template_update_learns_from_the_service_whether_agents_are_at_work() {
+        let mut r = json!({ "cmd": "Update-GpuVMTemplate", "args": { "Stale": true, "AgentsAtWork": false } });
+        drop(gate(&mut r, 4_000_001, false).unwrap());
+        assert!(r["args"]["AgentsAtWork"].is_boolean(), "the service's answer, never the caller's");
+        let mut other = json!({ "cmd": "Get-GpuVM", "args": {} });
+        drop(gate(&mut other, 4_000_001, false).unwrap());
+        assert!(other["args"].get("AgentsAtWork").is_none());
+    }
 
     fn code(r: Result<Value, CmdError>) -> String {
         match r {

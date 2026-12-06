@@ -465,6 +465,12 @@ fn template_machine_override(meta: &Value, over: Option<&Value>) -> Value {
     copy
 }
 
+// The memory (GB) a plain copy of the template turns on with, as from_template gives it without a profile.
+pub(super) fn template_copy_memory_gb(meta: &Value) -> Result<f64, String> {
+    let config = profile::resolve("balanced", Some(&template_machine_override(meta, None)))?;
+    Ok(config["vm"]["memoryGB"].as_f64().unwrap_or(0.0).trunc())
+}
+
 // New-TemplateCloneConfig: Windows, its apps and password from the template; a differencing disk of its exact size.
 fn clone_config(mut config: Value, meta: &Value) -> Value {
     config["guest"] = meta["config"]["guest"].clone();

@@ -328,6 +328,11 @@ fn main() {
         _ => Err("usage: gpuvm-host install | stop | uninstall".into()),
     };
     if let Err(e) = result {
+        // A mistyped command line belongs to whoever typed it, not to the service's log.
+        if e.starts_with("usage:") {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
         server::log(&e);
         std::process::exit(1);
     }

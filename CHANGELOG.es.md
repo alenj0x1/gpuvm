@@ -6,6 +6,13 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- La actualización automática de plantillas encendía su copia temporal sin revisar la memoria libre, así que con una máquina encendida fallaba al arrancar («0x800705AA») una vez al día, y podía quitarle la memoria a una sesión de agente que estaba por usarla. Ahora espera, y lo intenta más tarde, mientras la copia no cabe en la memoria libre, mientras una sesión de agente está trabajando (actuó en los últimos 10 minutos o tiene una máquina) o mientras hay una máquina desechable encendida; la espera se anota una sola vez en el registro del servicio. Además espera 10 minutos después de abrir GpuVM en vez de 1. `Update-GpuVMTemplate -Name` dice cuánta memoria necesita la copia en vez de fallar al encenderla.
+- Cuando la configuración de Sunshine fallaba en la copia temporal de una actualización de plantilla, el error ahora dice por qué.
+- Una línea de comandos de `gpuvm-host` mal escrita se muestra en la consola y ya no se anota en el registro del servicio.
+
 ## [1.5.0] - 2026-12-02
 
 ### Cambiado

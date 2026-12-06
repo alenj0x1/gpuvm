@@ -396,6 +396,7 @@ pub fn install(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<Val
     state::save(root, name, &saved)?;
     power::sync_isolation(root, name, Some(&saved), ctx)?;
     let mut streaming = "none";
+    let mut streaming_error = Value::Null;
     if js::truthy(&saved["streaming"]) && js::truthy(&saved["config"]["streaming"]["virtualDisplay"]) {
         streaming = "failed";
         let set = (|| -> Result<(), String> {
@@ -413,7 +414,10 @@ pub fn install(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<Val
         })();
         match set {
             Ok(()) => streaming = "ready",
-            Err(e) => ctx.warning(&format!("Couldn't tell the agent the viewer's display mode: {e}")),
+            Err(e) => {
+                ctx.warning(&format!("Couldn't tell the agent the viewer's display mode: {e}"));
+                streaming_error = json!(e);
+            }
         }
     }
     let installed_at = saved["agent"]["installedAt"].clone();
@@ -427,7 +431,7 @@ pub fn install(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<Val
     timing.insert("total".into(), ms(&watch));
     Ok(json!({
         "name": name, "vmId": vm_id, "version": version, "fastPath": js::truthy(&result["fastPath"]), "exeSent": !same,
-        "restarted": restart, "streaming": streaming, "winget": winget, "ms": timing,
+        "restarted": restart, "streaming": streaming, "streamingError": streaming_error, "winget": winget, "ms": timing,
     }))
 }
 
