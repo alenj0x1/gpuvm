@@ -346,6 +346,7 @@ function Test-PowerMenu([string]$Vm) {
     $null = Invoke-MuMenu '^(Pause|Pausar)$'
     $pill = Wait-MuPill '^(Paused|En pausa)$' 30
     Check 'Pause: the state shows Paused' ($pill -match '^(Paused|En pausa)$') "state: $pill"
+    if ($pill -notmatch '^(Paused|En pausa)$') { Shot 'machine-ui-pause-failed'; Write-Host "     page: $((Get-Texts (Get-MainElement)) -replace '\s+', ' ' | ForEach-Object { $_.Substring(0, [Math]::Min(600, $_.Length)) })" }
     if (Show-MuPicture $Vm) {
         $a = Get-MuPictureBytes; Start-Sleep -Seconds 2; $b = Get-MuPictureBytes
         $d = [MU15]::Diff($a, $b)
