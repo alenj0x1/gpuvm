@@ -47,6 +47,8 @@ public static class MU15 {
 $script:MuDesc = [Windows.Automation.TreeScope]::Descendants
 $script:MuOn = '^(On|Encendida)$'
 $script:MuOff = '^(Off|Apagada)$'
+# Every word ui.tsx stateText shows, in English and Spanish.
+$script:MuStates = '^(On|Off|Paused|Saved|Starting|Shutting down|Saving state|Pausing|Resuming|Locked|Encendida|Apagada|En pausa|Guardada|Encendiendo|Apagando|Guardando estado|Pausando|Reanudando|Bloqueada)$'
 
 function Show-MuMain { $app = Get-App; if ($app) { [MU15]::Front($app.MainWindowHandle) } else { $false } }
 
@@ -142,14 +144,16 @@ function Get-MuPill {
     $root = Get-MainElement
     $p = Find-MuClass $root 'state-pill'
     if ($p) { $n = $p.Current.Name; if (-not $n) { $n = Get-Texts $p }; return $n.Trim() }
+    # WebView2 often leaves the pill's span out of UI Automation and keeps only its text: the state word in the header,
+    # between the machine's icon and its More options button (the sidebar's labels sit left of the icon).
     $more = Find-MuTyped $root ([Windows.Automation.ControlType]::Button) '^(More options|Más opciones)$' | Select-Object -First 1
-    if (-not $more) { return '' }
-    $m = $more.Current.BoundingRectangle
-    $walker = [Windows.Automation.TreeWalker]::RawViewWalker
-    $t = Find-MuTyped $root ([Windows.Automation.ControlType]::Text) | Where-Object {
-        $r = $_.Current.BoundingRectangle; $cy = $r.Y + $r.Height / 2
-        $r.Height -le 20 -and $r.X -lt $m.X -and $cy -ge $m.Y -and $cy -le $m.Y + $m.Height + 15 -and $walker.GetParent($_).Current.ClassName -notmatch 'spec-chip'
-    } | Sort-Object { $_.Current.BoundingRectangle.X } | Select-Object -First 1
+    $icon = Find-MuTyped $root ([Windows.Automation.ControlType]::Button) '^(Another icon|Otro ícono)$' | Select-Object -First 1
+    if (-not $more -or -not $icon) { return '' }
+    $m = $more.Current.BoundingRectangle; $left = $icon.Current.BoundingRectangle.X
+    $t = Find-MuTyped $root ([Windows.Automation.ControlType]::Text) $script:MuStates | Where-Object {
+        $r = $_.Current.BoundingRectangle
+        $r.X -gt $left -and $r.X -lt $m.X -and $r.Y -ge $m.Y - 40 -and $r.Y -le $m.Y + $m.Height + 15
+    } | Select-Object -First 1
     if ($t) { $t.Current.Name.Trim() } else { '' }
 }
 
