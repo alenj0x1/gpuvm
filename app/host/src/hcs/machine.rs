@@ -736,8 +736,14 @@ pub fn detach_disk(m: &mut Machine, path: &Path) -> Result<(), String> {
 pub fn rename(root: &Path, old: &str, new: &str) -> Result<Machine, String> {
     valid_name(new)?;
     let mut m = load(root, old)?;
-    if ops::System::open(&m.system_id()).is_ok() {
+    if running(&m).is_some() {
         return Err(format!("{old} is running; it is renamed with it off"));
+    }
+    // A system that stopped by itself, or a start that failed, still holds the id and may hold the folder's files.
+    if let Ok(stale) = ops::System::open(&m.system_id()) {
+        let _ = stale.terminate();
+        drop(stale);
+        wait_gone(&m.system_id());
     }
     let to = root.join(new);
     // Only the letters' case changes: the folder is the same one on NTFS and moves through a temporary name.
