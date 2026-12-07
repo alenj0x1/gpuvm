@@ -63,6 +63,10 @@ windows-sys = { version = "0.59", features = [
 ] }
 zeroize = "1"
 
+[features]
+# Tests only: the machines' platform (HCS, HCN, disks, firewall, clock) is an in-memory fake (src/hcs/fake_platform.rs).
+fake-platform = []
+
 [profile.release]
 codegen-units = 1
 lto = true

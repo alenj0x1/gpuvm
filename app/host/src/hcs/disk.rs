@@ -10,6 +10,7 @@ use windows_sys::Win32::Storage::Vhd::*;
 use windows_sys::Win32::System::Ioctl::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
+use super::platform::{CloseHandle, GetVirtualDiskInformation, OpenVirtualDisk};
 use crate::win::{wide, wide_path};
 
 const VENDOR_MICROSOFT: GUID = GUID::from_u128(0xec984aec_a0f9_47e9_901f_71415a66345b);

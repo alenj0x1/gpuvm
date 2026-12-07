@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::spec::{gpu_request_for, HvService, MachineSpec, Nic};
-use super::{disk, net, ops};
+use super::{disk, net, ops, platform};
 
 const RECORD: &str = "hcs-machine.json";
 
@@ -398,7 +398,7 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         revoke_all(m);
         return Err(e);
     }
-    let blocked = if m.gpu.as_deref() != Some(super::cli::NO_GPU) { crate::core::gpu_share::host_block() } else { None };
+    let blocked = if m.gpu.as_deref() != Some(super::cli::NO_GPU) { platform::host_block() } else { None };
     let request = gpu_request_for(m.gpu.as_deref(), blocked.as_deref());
     let mut attempt = 0;
     loop {
@@ -493,14 +493,14 @@ fn stuck_waiting_for_gpu(system: &ops::System) -> bool {
     if std::env::var_os("GPUVM_LAB_NO_UNSTICK").is_some() {
         return false;
     }
-    let started = std::time::Instant::now();
+    let started = platform::Instant::now();
     while started.elapsed() < STUCK_AFTER {
         match runtime(system) {
             Some(r) if r > 1_000_000 => return false,
             None => return false,
             _ => {}
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        platform::sleep(std::time::Duration::from_millis(250));
     }
     runtime(system).is_some_and(|r| r <= 1_000_000)
 }
@@ -577,9 +577,9 @@ fn with_boot_store<T>(m: &Machine, read_only: bool, work: impl FnOnce(&Path, &Pa
 /// HCS releases a terminated compute system a moment later; until then its id can't be used again (a start right
 /// after a power-off failed with "already exists", lab 076).
 fn wait_gone(id: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while ops::System::open(id).is_ok() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(200));
+    let deadline = platform::Instant::now() + std::time::Duration::from_secs(30);
+    while ops::System::open(id).is_ok() && platform::Instant::now() < deadline {
+        platform::sleep(std::time::Duration::from_millis(200));
     }
 }
 
@@ -626,7 +626,7 @@ fn power_off_then(m: &mut Machine) -> Result<(), String> {
         // Its address goes to whichever isolated machine takes the slot next: its viewer loses the way to it now
         // (only when it held the port: an address of a machine already off may be another machine's by now).
         if let Some(ip) = m.ip.as_deref().filter(|_| m.isolated).and_then(|i| i.parse().ok()) {
-            if let Err(e) = super::viewer_net::revoke_address(ip) {
+            if let Err(e) = platform::revoke_address(ip) {
                 crate::server::log(&format!("viewer: {}'s permit to {ip} stays until the slot's next start: {e}", m.name));
             }
         }
@@ -663,7 +663,7 @@ pub fn delete(m: &Machine) -> Result<(), String> {
         if removed.is_ok() || !m.dir.exists() {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        platform::sleep(std::time::Duration::from_millis(250));
         removed = fs::remove_dir_all(&m.dir);
     }
     removed.map_err(|e| format!("delete {}: {e}", m.dir.display()))

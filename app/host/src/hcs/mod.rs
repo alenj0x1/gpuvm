@@ -9,12 +9,16 @@ pub mod machine;
 pub mod net;
 pub mod offline;
 pub mod ops;
+mod platform;
 pub mod relay;
 pub mod safe;
 pub mod spec;
 pub mod viewer_net;
 pub mod wan;
 pub mod wfp;
+
+#[cfg(feature = "fake-platform")]
+pub mod fake_platform;
 
 #[cfg(test)]
 mod live {
