@@ -6,7 +6,7 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
-## [Unreleased]
+## [1.6.0] - 2026-12-07
 
 ### Added
 - **Games mode.** A machine that shares the GPU has **Games** in its **Machine** section: it sets up the machine's Windows for games with your PC's NVIDIA GPU, and leaves it as it comes when it's off. Its options, all on to start with:
@@ -496,6 +496,7 @@ First version.
 - Third-party installers are pinned by SHA-256 and verified again right before copying them into the VM.
 - Streaming and guest credentials are encrypted with DPAPI.
 
+[1.6.0]: https://github.com/alenj0x1/gpuvm/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/alenj0x1/gpuvm/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/alenj0x1/gpuvm/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/alenj0x1/gpuvm/compare/v1.3.1...v1.4.0

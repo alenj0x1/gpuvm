@@ -18,7 +18,7 @@ const FORMAT: i64 = 1;
 const EXTENSION: &str = ".gpuvm";
 const MARGIN_GB: f64 = 20.0;
 const NOT_A_MACHINE: &str = "The file isn't a GpuVM machine.";
-pub const TOOL_VERSION: &str = "1.5.1";
+pub const TOOL_VERSION: &str = "1.6.0";
 
 fn str_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str, String> {
     args.get(key).and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or_else(|| format!("Cannot bind argument to parameter '{key}' because it is an empty string."))
