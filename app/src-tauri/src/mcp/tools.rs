@@ -1504,6 +1504,7 @@ impl Tool<'_> {
         let machine = self.machine()?;
         // Only a machine this connection took: the viewer can start or resume a machine.
         self.mine(machine)?;
+        let wait = opt_int(self.args, "waitSeconds", 0, 300)?.unwrap_or(120) as u64;
         let key = machine.to_lowercase();
         let state_of = || -> (String, u64) {
             let all = crate::viewer::read_viewer_states();
@@ -1516,7 +1517,6 @@ impl Tool<'_> {
         if before.0 == "picture" {
             return Ok(text(format!("GpuVM's viewer already shows {machine} to the person.")));
         }
-        let wait = opt_int(self.args, "waitSeconds", 0, 300)?.unwrap_or(120) as u64;
         let mut last = String::new();
         let done = self.wait(wait, || {
             let (state, at) = state_of();
