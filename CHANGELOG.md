@@ -22,6 +22,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - A copy of a template made without the GPU (machines for agents, disposable machines) that you gave the GPU had no NVIDIA driver in its Windows, so it had no GPU. A copy that shares the GPU now gets this PC's driver when it's created, unless its template already has the same one. A machine sharing the GPU whose Windows has no driver yet now says so, with **Update driver**.
 - A disposable machine was deleted when **Shut down and apply** changed its GPU, or **Shut down and update** its driver: GpuVM took it for one an agent had finished with while it was off. It now stays while it restarts.
 - **Deny** or **Allow** on GpuVM's card for an administrator prompt sometimes failed with "Couldn't answer the prompt", and the prompt stayed open: the machine's Windows can take several seconds to show the prompt while its picture is being sent, and the answer came before. The answer now waits until the prompt is there.
+- An agent that deleted a machine and then took or made another could ask GpuVM to show it and get no picture: GpuVM still counted the deleted one as the machine it held. It now opens the one the agent holds.
 
 ## [1.5.1] - 2026-12-06
 

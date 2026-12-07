@@ -2312,7 +2312,11 @@ fn get_clients(only: Option<&str>) -> Value {
         .filter(|r| r.state == "pending" && r.expires > now).map(|r| r.connection.clone()).collect();
     let clients = lock(&broker().clients);
     let list = clients.iter().filter(|(id, _)| only.is_none_or(|o| o == id.as_str())).map(|(id, c)| {
-        let taken = taken.iter().find(|(_, by, _, _)| by == id);
+        // A machine it destroyed stays taken until the next sweep: only machines that still exist count.
+        let held: Vec<&(String, String, Option<Value>, Option<u64>)> = taken.iter()
+            .filter(|(vm, by, _, _)| by == id && regs.iter().any(|r| &r.vm_id == vm)).collect();
+        let machines: Vec<String> = held.iter().filter_map(|(vm, _, _, _)| regs.iter().find(|r| &r.vm_id == vm)).map(|r| r.name.clone()).collect();
+        let taken = held.first().copied();
         let machine = taken.and_then(|(vm, _, _, _)| regs.iter().find(|r| &r.vm_id == vm)).map(|r| r.name.clone());
         let paused = taken.and_then(|(_, _, p, _)| p.clone());
         let waiting = waiting_for.contains(id);
@@ -2328,7 +2332,7 @@ fn get_clients(only: Option<&str>) -> Value {
             ("working", Value::Null)
         };
         json!({
-            "id": id, "name": c.name, "version": c.version, "connectedAt": c.started_ms, "machine": machine, "task": c.task,
+            "id": id, "name": c.name, "version": c.version, "connectedAt": c.started_ms, "machine": machine, "machines": machines, "task": c.task,
             "state": state, "reason": reason, "steps": c.steps, "maxSteps": c.max_steps,
             "minutes": c.started.elapsed().as_secs() / 60, "maxMinutes": c.max_minutes,
             "resumedAt": taken.and_then(|(_, _, _, at)| *at),
@@ -3080,6 +3084,16 @@ pub(crate) mod tests {
         assert_eq!(invoke(&mut mcp, Some(&id)), "off");
         assert_eq!(invoke(&mut mcp, Some(&id)), "off");
         assert_eq!(invoke(&mut mcp, Some(&id)), "budget");
+        let held = get_clients(Some(&id))[0]["machine"].clone();
+        assert!(held.is_string());
+        // A machine the session destroyed stays taken until the sweep; the one it still holds is the one reported.
+        lock(&broker().machines).entry("0f0e0d0c-0b0a-4908-8706-050403020100".into()).or_default().taken_by = Some(id.to_string());
+        for _ in 0..8 {
+            let c = &get_clients(Some(&id))[0];
+            assert_eq!(c["machine"], held);
+            assert_eq!(c["machines"], json!([held]));
+        }
+        lock(&broker().machines).remove("0f0e0d0c-0b0a-4908-8706-050403020100");
         let c = &get_clients(Some(&id))[0];
         assert_eq!(c["steps"], 6);
         assert_eq!(c["maxSteps"], 6);

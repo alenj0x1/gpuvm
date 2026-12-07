@@ -55,7 +55,9 @@ pub fn request_view(app: &AppHandle, name: &str) {
 }
 
 fn held_by_agent(clients: &[Value], name: &str) -> bool {
-    clients.iter().any(|c| c["machine"].as_str().is_some_and(|m| m.eq_ignore_ascii_case(name)) && c["state"].as_str().is_some_and(|s| s != "stopped"))
+    let named = |m: &Value| m.as_str().is_some_and(|m| m.eq_ignore_ascii_case(name));
+    clients.iter().any(|c| (named(&c["machine"]) || c["machines"].as_array().is_some_and(|all| all.iter().any(named)))
+        && c["state"].as_str().is_some_and(|s| s != "stopped"))
 }
 
 fn release_view(app: &AppHandle, clients: &[Value]) {
