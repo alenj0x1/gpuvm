@@ -114,12 +114,15 @@ switch ($Mode) {
             $T = [System.Windows.Automation.TreeScope]
             $button = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
             $text = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
-            # consent.exe starts a moment before its window appears.
-            $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Action -eq 'serve') { 5 } else { 0 }))
+            # consent.exe starts before its window appears, many seconds before while the picture is being sent.
+            $deadline = [DateTime]::UtcNow.AddSeconds($(if ($Action -eq 'serve') { 60 } else { 0 }))
             do {
                 $prompt = $A::RootElement.FindAll($T::Children, [System.Windows.Automation.Condition]::TrueCondition) |
                     Where-Object { $_.Current.ClassName -like 'Credential Dialog Xaml Host*' } | Select-Object -First 1
-                if (-not $prompt) { Start-Sleep -Milliseconds 50 }
+                if (-not $prompt) {
+                    if (-not (Get-Process -Id $PromptId -ErrorAction SilentlyContinue)) { break }
+                    Start-Sleep -Milliseconds 50
+                }
             } while (-not $prompt -and [DateTime]::UtcNow -lt $deadline)
             if (-not $prompt) { throw 'No prompt on the secure desktop.' }
             # Texts in order: title, question, program, publisher line, details.
@@ -178,10 +181,11 @@ switch ($Mode) {
                 Remove-Item -LiteralPath (Join-Path $here "read-$shown.json"), (Join-Path $here "order-$shown.json"), (Join-Path $here "result-$shown.json") -ErrorAction SilentlyContinue
                 $shown = $id
                 $info = $null
+                $serving = 0
                 if ($id) {
                     $nonce = New-Nonce
                     Publish GpuVMAdminPrompt @{ open = $true; id = $id; nonce = $nonce; reading = $true }
-                    try { Start-OnSecureDesktop "-Action serve -PromptId $id -Out `"$(Join-Path $here "read-$id.json")`"" 0 | Out-Null } catch { }
+                    try { $serving = Start-OnSecureDesktop "-Action serve -PromptId $id -Out `"$(Join-Path $here "read-$id.json")`"" 0 } catch { }
                 }
                 else { $nonce = $null; Publish GpuVMAdminPrompt @{ open = $false } }
             }
@@ -200,13 +204,20 @@ switch ($Mode) {
                     $resultFile = Join-Path $here "result-$id.json"
                     Remove-Item -LiteralPath $resultFile -ErrorAction SilentlyContinue
                     Write-Json (Join-Path $here "order-$id.json") @{ id = $id; action = $answer.answer }
+                    # The answer can come while the prompt is still being read: the process that reads it presses it next.
                     $r = $null
-                    for ($i = 0; $i -lt 150 -and -not $r; $i++) { Start-Sleep -Milliseconds 20; $r = Read-Json $resultFile }
-                    if (-not $r) {
-                        Remove-Item -LiteralPath (Join-Path $here "order-$id.json") -ErrorAction SilentlyContinue
-                        $r = Invoke-Secure $answer.answer
+                    $until = [DateTime]::UtcNow.AddSeconds(75)
+                    for ($i = 0; -not $r -and [DateTime]::UtcNow -lt $until; $i++) {
+                        Start-Sleep -Milliseconds 20
+                        $r = Read-Json $resultFile
+                        if (-not $r -and ($i % 25) -eq 24 -and -not ($serving -and (Get-Process -Id $serving -ErrorAction SilentlyContinue))) { $r = Read-Json $resultFile; break }
                     }
-                    $result = if ($r -and $r.pressed) { 'done' } else { "error: $(if ($r) { $r.error } else { 'no answer' })" }
+                    if (-not $r) { Remove-Item -LiteralPath (Join-Path $here "order-$id.json") -ErrorAction SilentlyContinue }
+                    if (-not $r -and -not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { $result = 'changed' }
+                    else {
+                        if (-not $r) { $r = Invoke-Secure $answer.answer }
+                        $result = if ($r -and $r.pressed) { 'done' } else { "error: $(if ($r) { $r.error } else { 'no answer' })" }
+                    }
                     $nonce = $null
                 }
                 Publish GpuVMAdminPromptAnswered @{ nonce = $answer.nonce; result = $result }

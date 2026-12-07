@@ -448,7 +448,8 @@ function Test-PiAdminPrompt($Ctx, [string]$Vm) {
         }
         Shot 'person-input-admin-card'
         $pressed = Click-InWindow $card.Deny $card.Window
-        $closed = Wait-For { -not (Get-PiPromptCount $Vm) -and -not (Find-PiAdminCard) } 15
+        # A click while the card is still reading the prompt is pressed once the machine has read it.
+        $closed = Wait-For { -not (Get-PiPromptCount $Vm) -and -not (Find-PiAdminCard) } 90
         Check 'admin prompt: a real click on Deny on the card answers it and closes the card' ($pressed -and $closed) ''
     }
     finally {

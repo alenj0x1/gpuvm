@@ -343,7 +343,8 @@ fn parse_prompt(field: &Value) -> Option<Prompt> {
 fn send_prompt_answer(name: &str, answer: &str, id: i64, nonce: &str) -> Result<Option<String>, String> {
     let value = json!({ "id": id, "nonce": nonce, "answer": answer }).to_string();
     broker::agent(name, "sys.kvp", json!({ "op": "set", "key": "GpuVMAdminPromptAnswer", "value": value }), 10)?;
-    let deadline = Instant::now() + Duration::from_millis(6000);
+    // The machine answers once it has read the prompt, which can take a minute while the picture is being sent.
+    let deadline = Instant::now() + Duration::from_secs(95);
     let mut result = None;
     while Instant::now() < deadline {
         let ack = kvp_json(name, "GpuVMAdminPromptAnswered");

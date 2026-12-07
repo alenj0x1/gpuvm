@@ -21,6 +21,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Corregido
 - Una copia de una plantilla hecha sin la GPU (máquinas para agentes, máquinas desechables) a la que le dabas la GPU no tenía el driver de NVIDIA en su Windows, así que no tenía GPU. Una copia que comparte la GPU ahora recibe el driver de este equipo al crearse, salvo que su plantilla ya tenga el mismo. Una máquina que comparte la GPU y cuyo Windows todavía no tiene el driver ahora lo avisa, con **Actualizar driver**.
 - Una máquina desechable se borraba cuando **Apagar y aplicar** le cambiaba la GPU o **Apagar y actualizar** su driver: GpuVM la tomaba por una que un agente ya había terminado de usar, porque estaba apagada. Ahora se queda mientras se reinicia.
+- **Rechazar** o **Permitir** en la tarjeta de GpuVM de un aviso de administrador a veces fallaba con «No se pudo responder el aviso», y el aviso seguía abierto: el Windows de la máquina puede tardar varios segundos en mostrar el aviso mientras se envía su imagen, y la respuesta llegaba antes. Ahora la respuesta espera a que el aviso esté.
 
 ## [1.5.1] - 2026-12-06
 
