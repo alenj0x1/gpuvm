@@ -130,12 +130,12 @@ test.describe("the agent's request dock", () => {
   });
 
   test("an answer the app refuses shows why and leaves the buttons usable", async ({ app, page }) => {
-    app.allowError(/The request just appeared/);
+    app.allowError(/The request just appeared|La solicitud acaba de aparecer/);
     await app.open({ label: "agent-dock", answers: { agent_dock_request: request() } });
     await app.fail("agent_dock_answer", "The request just appeared.");
     const dock = page.getByRole("alertdialog", { name: "Conectarse a github.com" });
     await dock.getByRole("button", { name: "Permitir" }).click();
-    await expect(dock.locator(".dock-error")).toHaveText("The request just appeared.");
+    await expect(dock.locator(".dock-error")).toHaveText("La solicitud acaba de aparecer.");
     await expect(dock.getByRole("button", { name: "Permitir" })).toBeEnabled();
     await dock.getByRole("button", { name: "Permitir" }).click();
     await expect.poll(() => app.count("agent_dock_answer")).toBe(2);

@@ -62,8 +62,6 @@ test.describe("Library: shared disks", () => {
   });
 
   test("the copy's progress shows on the disk in Spanish", async ({ app, page }) => {
-    // App bug: Library.tsx shows the job's progress message as the service sent it, without translateModule.
-    test.fail(true, "app bug: Import folder's progress is shown in English");
     await app.open({ jobs: "hold" });
     await openTab(page, "Discos compartidos");
     await app.answer("plugin:dialog|open", "D:\\SteamLibrary");

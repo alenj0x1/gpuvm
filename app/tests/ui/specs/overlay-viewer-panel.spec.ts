@@ -113,9 +113,6 @@ test.describe("the viewer's side panel", () => {
   });
 
   test("Save 30 s turned on in Settings while the panel exists is usable when the panel opens again", async ({ app, page }) => {
-    // App bug: refreshPrefs (prefs.ts) tells the page only when the theme or the accent changed, so the panel, a window
-    // that is hidden and shown again, keeps the setting it read when it was built.
-    test.fail(true, "app bug: the side panel keeps a stale 'Save the last 30 s' setting until it is rebuilt");
     await app.open(open);
     await expect(widget(page, "Captura").getByRole("button", { name: "Actívalo en Ajustes, en Capturas" })).toBeDisabled();
     // What the main window's Settings does: it saves the prefs, and the other windows get a storage event.
@@ -243,9 +240,6 @@ test.describe("the viewer's side panel", () => {
   });
 
   test("a double click on the edge puts the panel back to its width and forgets the kept one", async ({ app, page }) => {
-    // App bug: each click of the double click also ends a drag (startResize's pointerup), which saves the window's
-    // width again after the dblclick handler removed it (ViewerPanel.tsx startResize / onDoubleClick).
-    test.fail(true, "app bug: the double click's own pointerup saves the old width again after the reset forgets it");
     await page.addInitScript(() => { if (!sessionStorage.getItem("seeded")) { sessionStorage.setItem("seeded", "1"); localStorage.setItem("gpuvm.viewerPanelWidth", "480"); } });
     await app.open({ ...open, answers: { ...open.answers, viewer_panel_resize: 480 } });
     await app.sent("viewer_panel_resize", { width: 480 });

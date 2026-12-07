@@ -46,12 +46,12 @@ test.describe("the status notch", () => {
   });
 
   test("an action the app can't do says why in the notch", async ({ app, page }) => {
-    app.allowError(/That notice already went/);
+    app.allowError(/That notice already went|Ese aviso ya se fue/);
     await app.open({ label: "status-notch", answers: { status_state: state(control) } });
     await app.fail("status_action", "That notice already went.");
     const notch = page.getByRole("status");
     await notch.getByRole("button", { name: "Volver al agente" }).click();
-    await expect(notch).toContainText("That notice already went.");
+    await expect(notch).toContainText("Ese aviso ya se fue.");
     await expect(notch.getByRole("button", { name: "Volver al agente" })).toBeEnabled();
   });
 

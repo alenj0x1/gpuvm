@@ -248,8 +248,6 @@ test.describe("games mode", () => {
   });
 
   test("without the GPU driver in Windows: the refusal is in Spanish", async ({ app, page }) => {
-    // App bug: the host's games-mode driver errors (hcs/offline.rs) have no Spanish entry in src/i18n/es, so an es-MX person reads English.
-    test.fail(true, "app bug: the games-mode driver error is shown in English");
     app.allowError(/nvapi64\.dll/);
     await openMachine(app, page, "win10", { jobs: "hold" });
     await radio(page, /^Juegos$/, "Activado").click();
