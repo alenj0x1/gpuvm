@@ -1006,7 +1006,6 @@ fn request_human_pauses_and_cancel_request_takes_it_back() {
 }
 
 #[test]
-#[ignore = "app bug: cancel_request's answer is followed by a note that the person handed the machine back (tools.rs:528-538)"]
 fn cancel_request_says_only_that_the_agent_has_it_again() {
     let t = T::held();
     t.ok("request_human", json!({ "machine": "t1", "message": "m" }));
