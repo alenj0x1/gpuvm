@@ -1425,7 +1425,6 @@ fn a_wrong_screenshot_after_is_refused_before_the_input_is_sent() {
 }
 
 #[test]
-#[ignore = "app bug: open_viewer reads waitSeconds only after asking GpuVM to open the viewer (tools.rs:1514-1518)"]
 fn a_wrong_wait_is_refused_before_the_viewer_opens() {
     let _dir = viewer_dir();
     let t = T::held();
