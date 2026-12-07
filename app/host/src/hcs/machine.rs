@@ -366,6 +366,7 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
     }
     if let Some(old) = m.endpoint.take() {
         let _ = net::delete_endpoint(&old);
+        m.save()?;
     }
     // The guest's disk is never mounted on this PC to start it: automatic repair is turned off when the agent is
     // installed, and the agent keeps it off from inside at every boot.
