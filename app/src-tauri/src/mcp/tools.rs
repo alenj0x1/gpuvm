@@ -407,7 +407,7 @@ pub fn definitions() -> Vec<Value> {
             schema(json!({ "machine": m(), "offerId": { "type": "string" } }), &["machine", "offerId"]),
             ann("Offer status", true, false, true, false)),
         tool("restore_point_create", "Save a restore point of a normal (not disposable) machine you took, to go back to later. The machine restarts for it.",
-            schema(json!({ "machine": m(), "label": { "type": "string" } }), &["machine"]),
+            schema(json!({ "machine": m(), "label": { "type": "string", "maxLength": 60 } }), &["machine"]),
             ann("Create restore point", false, false, false, false)),
         tool("restore_point_revert", "Return a normal machine you took to a restore point (by id or label). The person must allow it in GpuVM first (this waits for them); how it is now is kept as a new restore point. The machine restarts.",
             schema(json!({ "machine": m(), "point": { "type": "string" }, "reason": { "type": "string", "description": "Why, shown to the person." } }), &["machine", "point"]),
