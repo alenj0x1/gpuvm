@@ -1595,6 +1595,7 @@ impl Tool<'_> {
                 if r.data["resumed"] == false {
                     Ok(text(format!("Withdrew your request on {machine}; it is still paused for another reason.")))
                 } else {
+                    self.note_control(machine, None);
                     Ok(text(format!("Withdrew your request; {machine} is yours again. Take a fresh screenshot before acting: the person may have done part of it.")))
                 }
             }
