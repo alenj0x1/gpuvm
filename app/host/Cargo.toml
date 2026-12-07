@@ -67,6 +67,10 @@ zeroize = "1"
 # Tests only: the machines' platform (HCS, HCN, disks, firewall, clock) is an in-memory fake (src/hcs/fake_platform.rs).
 fake-platform = []
 
+[dev-dependencies]
+proptest = "1"
+proptest-state-machine = "0.3"
+
 [profile.release]
 codegen-units = 1
 lto = true
