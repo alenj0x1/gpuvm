@@ -159,6 +159,10 @@ impl Ctx {
         if let Some(c) = guard.as_ref() {
             return Ok(c.clone());
         }
+        // Checked under the lock disconnect() takes: a call still running after the session closed opens nothing.
+        if self.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("The session with GpuVM is closing.".into());
+        }
         let client = self.client.lock().unwrap().clone().unwrap_or_default();
         let reply = self.broker.call("client.connect", json!({ "client": {
             "name": client.name, "version": client.version, "protocol": client.protocol, "pid": std::process::id() } }))

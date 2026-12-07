@@ -588,10 +588,23 @@ fn closing_stdin_ends_waits_at_once() {
     let m = h.machine();
     let started = Instant::now();
     h.send("tools/call", json!({ "name": "request_human", "arguments": { "machine": m, "message": "x", "waitSeconds": 1800 } }));
-    std::thread::sleep(Duration::from_millis(50));
+    let asked = Instant::now() + Duration::from_secs(10);
+    while h.fake.with(|s| s.machines.iter().all(|x| x.human_request.is_none())) && Instant::now() < asked {
+        std::thread::yield_now();
+    }
     h.server.finish();
     assert!(started.elapsed() < Duration::from_secs(5), "finish waited {:?}", started.elapsed());
     assert!(h.fake.with(|s| s.connections.is_empty()), "the session was closed");
+}
+
+#[test]
+fn a_call_still_running_after_the_session_closed_opens_no_connection() {
+    let mut h = H::new(false);
+    h.server.finish();
+    assert!(h.fake.with(|s| s.connections.is_empty()));
+    let r = h.tool("list_machines", json!({}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(h.fake.with(|s| s.connections.is_empty()), "a connection was opened after the session closed");
 }
 
 #[test]
