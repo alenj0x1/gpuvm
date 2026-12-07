@@ -198,13 +198,18 @@ export function initPrefs() {
   window.addEventListener("storage", (e) => { if (e.key === KEY) refreshPrefs(); });
 }
 
+let seen = JSON.stringify(readPrefs());
+
 export function refreshPrefs() {
-  const prefs = readPrefs();
+  const prefs = readPrefs(), now = JSON.stringify(prefs);
   const before = `${document.documentElement.dataset.theme}|${document.documentElement.dataset.accent}`;
   applyTheme(prefs.theme);
   applyAccent(prefs.accent);
   applyDockCss(prefs);
-  if (before !== `${document.documentElement.dataset.theme}|${document.documentElement.dataset.accent}`) window.dispatchEvent(new Event(EVENT));
+  if (now !== seen || before !== `${document.documentElement.dataset.theme}|${document.documentElement.dataset.accent}`) {
+    seen = now;
+    window.dispatchEvent(new Event(EVENT));
+  }
 }
 
 export function usePrefs(): Prefs {
