@@ -259,8 +259,13 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       if (!waitingView.current || waitingView.current.name !== name) waitingView.current = { name, until: Date.now() + 180000 };
       return;
     }
+    const busy = Object.values(jobsRef.current).filter((j) => j.vm === vm.name);
+    if (busy.length) {
+      // A start on its way shows the picture itself; any other job (a cleanup, apps) is waited for, however long it runs.
+      waitingView.current = busy.some((j) => j.cmd === "Connect-GpuVM") ? null : { name, until: Date.now() + 180000 };
+      return;
+    }
     waitingView.current = null;
-    if (Object.values(jobsRef.current).some((j) => j.vm === vm.name)) return;
     // Entering it again would cover the picture for a moment and bring it back after the person sent it Home.
     if (viewingRef.current?.vm === vm.name && viewingRef.current.phase === "live") { showViewer(vm.name).catch(() => {}); return; }
     setSelected(vm.name);
@@ -279,7 +284,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     if (!w) return;
     if (Date.now() > w.until) { waitingView.current = null; return; }
     openForAgent(w.name);
-  }, [vms]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [vms, jobs]); // eslint-disable-line react-hooks/exhaustive-deps
   const loaded = vms !== null;
   useEffect(() => {
     if (!inTauri || !loaded) return;
