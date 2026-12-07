@@ -55,7 +55,7 @@ for ($i = 1; $i -le $Repeat; $i++) {
     Write-Real "== run $i of $Repeat"
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Invoke-RealRun -Exe $exe -Template $Template
-    $results = @(Get-RealResults)
+    $results = @(Get-RealResults | Sort-Object Id)
     $runs.Add([pscustomobject]@{ Run = $i; Seconds = [int]$sw.Elapsed.TotalSeconds; Results = $results })
     $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $dir 'results.json')
     $f = @($results | Where-Object Outcome -eq 'FAIL').Count; $n = @($results | Where-Object Outcome -eq 'NOTRUN').Count

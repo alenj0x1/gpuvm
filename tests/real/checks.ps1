@@ -131,7 +131,7 @@ function Invoke-Preflight([string]$Template, [double]$MemoryGB) {
 
 function Invoke-RealRun([string]$Exe, [string]$Template) {
     $tag = '{0:x6}' -f (Get-Random -Maximum 0xFFFFFF)
-    $S = [pscustomobject]@{ Mcp = $null; Vm = "e2e-gpu-$tag"; Rp = "e2e-rp-$tag"; Tag = $tag; Template = $Template; Out = (Get-RealOut); Hidden = $false; Expected = [System.Collections.Generic.List[string]]::new() }
+    $S = [pscustomobject]@{ Mcp = $null; Vm = "e2e-gpu-$tag"; Rp = "e2e-rp-$tag"; Tag = $tag; Template = $Template; Out = (Get-RealOut); Hidden = $false; ShownAt = [datetime]::MinValue; Expected = [System.Collections.Generic.List[string]]::new() }
     $logs = @(
         [pscustomobject]@{ Name = 'host.log'; Path = 'C:\ProgramData\GpuVM\host.log'; From = 0; Seen = 0 }
         [pscustomobject]@{ Name = 'app.log'; Path = (Join-Path $env:LOCALAPPDATA 'GpuVM\app.log'); From = 0; Seen = 0 }
@@ -170,8 +170,6 @@ function Invoke-RealRun([string]$Exe, [string]$Template) {
     # Every id the run didn't reach is a failure.
     $seen = @((Get-RealResults) | ForEach-Object Id)
     foreach ($id in $script:CheckIds.Keys) { if ($seen -notcontains $id) { Pass $id $false 'not reached' } }
-    $sorted = @((Get-RealResults) | Sort-Object Id)
-    (Get-RealResults).Clear(); foreach ($r in $sorted) { (Get-RealResults).Add($r) }
 }
 
 function Test-InstalledApp($S) {
@@ -271,40 +269,29 @@ foreach (`$t in '$($targets -join "','")') { "T_`$(`$t -replace '\.','_')=" + ((
     }
 }
 
-# open_viewer, with the texts the app's window showed while it prepared the picture written to <Name>-progress.txt
-# (the first open of a new machine is slow: the timeline says where the time goes).
+# open_viewer, timed; the viewer's own logs of this open are kept as evidence (the first open of a new machine takes
+# minutes: they show where the time goes).
 function Open-ViewerTimed($S, [string]$Machine, [int]$WaitSeconds, [string]$Name) {
+    $since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $id = Start-Tool $S.Mcp 'open_viewer' @{ machine = $Machine; waitSeconds = $WaitSeconds }
-    $app = Get-App
-    $known = @{}
-    if ($app) { foreach ($t in ((Get-Texts (Get-Element $app.Main)) -split ' \| ')) { $known[$t] = $true } }
-    $timeline = [System.Collections.Generic.List[string]]::new()
-    $answer = $null
-    while ($sw.Elapsed.TotalSeconds -lt $WaitSeconds + 20) {
-        $answer = Receive-Mcp $S.Mcp $id 2
-        if ($answer) { break }
-        if (-not $app -or $app.Main -eq [IntPtr]::Zero) { $app = Get-App }
-        if (-not $app -or $app.Main -eq [IntPtr]::Zero) { continue }
-        foreach ($t in ((Get-Texts (Get-Element $app.Main)) -split ' \| ')) {
-            if ($t -and $t.Length -lt 200 -and -not $known.ContainsKey($t)) { $known[$t] = $true; $timeline.Add(('{0,4} s  {1}' -f [int]$sw.Elapsed.TotalSeconds, $t)) }
-        }
-    }
-    $timeline.Add(('{0,4} s  (answer)' -f [int]$sw.Elapsed.TotalSeconds))
-    Set-Content -LiteralPath (Join-Path $S.Out "$Name-progress.txt") -Value $timeline
-    if ($answer) { $S.Mcp.Stash[[int]$id] = $answer }
-    $r = Read-Tool $S.Mcp $id 1
-    [pscustomobject]@{ Result = $r; Seconds = [int]$sw.Elapsed.TotalSeconds }
+    $r = Invoke-Tool $S.Mcp 'open_viewer' @{ machine = $Machine; waitSeconds = $WaitSeconds } ($WaitSeconds + 20)
+    $took = [int]$sw.Elapsed.TotalSeconds
+    $logs = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Packages\gpuvm.viewer.*\AC\Viewer\logs\Moonlight-*.log') -ErrorAction SilentlyContinue |
+        Where-Object { [long]($_.BaseName -replace '\D', '') -ge $since } | Sort-Object Name)
+    $i = 0
+    foreach ($l in $logs) { $i++; Copy-Item -LiteralPath $l.FullName -Destination (Join-Path $S.Out "$Name-viewer-$i.log") -ErrorAction SilentlyContinue }
+    [pscustomobject]@{ Result = $r; Seconds = $took; Launches = $logs.Count }
 }
 
 function Test-Viewer($S) {
     $timed = Open-ViewerTimed $S $S.Vm 300 'viewer-open'
     $r = $timed.Result; $took = $timed.Seconds
     $seen = Wait-For { Test-PictureOnScreen } 15
+    if ($seen) { $S.ShownAt = Get-Date }
     $p = Wait-For { $x = Get-ViewerPicture; if (Test-LivePicture $x) { $x } } 15 1000
     if (-not $p) { $p = Get-ViewerPicture }
     Save-Bitmap $(if ($p) { $p.Bitmap }) 'viewer-open'
-    Pass R14 ($r.Text -match 'now sees|already shows' -and $seen -and (Test-LivePicture $p)) ("{0} (in {3} s); on screen: {1}; window capture {2}" -f $r.Text, [bool]$seen, $(if ($p) { "{0}x{1} dark {2:P0}, {3} colors, spread {4:N0}" -f $p.W, $p.H, $p.Dark, $p.Colors, $p.Spread } else { 'none' }), $took)
+    Pass R14 ($r.Text -match 'now sees|already shows' -and $seen -and (Test-LivePicture $p)) ("{0} (in {3} s, {4} viewer start(s)); on screen: {1}; window capture {2}" -f $r.Text, [bool]$seen, $(if ($p) { "{0}x{1} dark {2:P0}, {3} colors, spread {4:N0}" -f $p.W, $p.H, $p.Dark, $p.Colors, $p.Spread } else { 'none' }), $took, $timed.Launches)
 
     $box = try { Invoke-GpuVMCli Get-GpuVMViewerSandbox @{ Name = $S.Vm } | ConvertTo-Json -Compress -Depth 5 } catch { "$($_.Exception.Message)" }
     $v = Get-Viewer
@@ -337,6 +324,9 @@ function Test-PersonInput($S) {
         return
     }
     $mode = Get-TakeControlPref
+    # The app takes input as the person's only 4 s after the picture showed (before, it is the viewer settling), and it
+    # starts watching for it at its next round (1 s while an agent holds a viewed machine).
+    $null = Wait-For { ((Get-Date) - $S.ShownAt).TotalSeconds -ge 6 } 10
     $v = Get-Viewer
     $pt = if ($v) { @(($v.X + [int]($v.W * 0.5)), ($v.Y + [int]($v.H * 0.45))) } else { @(0, 0) }
     if ($mode -eq 'button') {
