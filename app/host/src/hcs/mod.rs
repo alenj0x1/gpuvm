@@ -19,6 +19,8 @@ pub mod wfp;
 
 #[cfg(feature = "fake-platform")]
 pub mod fake_platform;
+#[cfg(all(test, feature = "fake-platform"))]
+mod lifecycle_tests;
 
 #[cfg(test)]
 mod live {
