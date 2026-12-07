@@ -121,8 +121,10 @@ mod tests {
         assert_eq!(t.load(), Attempts::default());
         assert!(t.check().is_ok());
         t.record_failure().unwrap();
-        assert_eq!(t.load().failures, 1);
-        assert!(t.check().is_err());
+        let first = t.load();
+        assert_eq!(first.failures, 1);
+        // Read at the instant it was written: check() reads the clock, which may pass the second before it runs.
+        assert_eq!(first.wait_at(first.last), Some(Duration::from_secs(1)));
         t.record_failure().unwrap();
         assert_eq!(t.load().failures, 2);
         t.clear();

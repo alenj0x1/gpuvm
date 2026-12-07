@@ -1,0 +1,9 @@
+[profile.default]
+retries = 0
+fail-fast = false
+# A test that hangs is reported slow after 30 s and ended after 2 minutes.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.default.junit]
+# Written to target/nextest/default/junit.xml.
+path = "junit.xml"

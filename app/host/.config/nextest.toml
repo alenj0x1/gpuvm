@@ -1,0 +1,10 @@
+# cargo nextest run --features fake-platform: every test in its own process, so the fake platform and the process-wide
+# test settings never leak from one test into another.
+[profile.default]
+retries = 0
+fail-fast = false
+# A test still running after 30 s is reported; after 4 x 30 s it is ended (a stuck test never blocks the run).
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.default.junit]
+path = "junit.xml"

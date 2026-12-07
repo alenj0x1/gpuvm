@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# The test layers a release needs on its exact commit (tests/layers.py records them).
+LAYERS = ("ui", "host", "app", "real")
 REPO_URL = "https://github.com/alenj0x1/gpuvm"
 CHANGELOGS = [(ROOT / "CHANGELOG.md", "Unreleased"), (ROOT / "CHANGELOG.es.md", "Sin publicar")]
 VERSION_SPOTS = [
@@ -88,7 +90,7 @@ def main() -> int:
     ap.add_argument("version", nargs="?", help="x.y.z")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--next", action="store_true", help="suggest the next version and exit")
-    ap.add_argument("--skip-e2e", action="store_true", help="release without a passing end-to-end check (not for real releases)")
+    ap.add_argument("--skip-tests", action="store_true", help="release without every test layer passed (not for real releases)")
     a = ap.parse_args()
 
     if a.next:
@@ -100,13 +102,14 @@ def main() -> int:
         sys.exit("There are uncommitted changes: commit them before releasing.")
     if git("tag", "--list", f"v{a.version}"):
         sys.exit(f"Tag v{a.version} already exists.")
-    stamp = ROOT / "tests" / "e2e" / ".last-pass.json"
+    stamp = ROOT / "tests" / ".layers-pass.json"
     head = git("rev-parse", "HEAD")
     record = json.loads(read(stamp)) if stamp.exists() else {}
-    passed = record.get("commit") if record.get("checks", 0) >= 100 else None
-    if passed != head and not a.skip_e2e:
-        sys.exit("No passing end-to-end check for this commit. Build and install it, then run "
-                 "pwsh -File tests/e2e/run.ps1 (or --skip-e2e for a test release).")
+    passed = record.get("layers", {}) if record.get("commit") == head else {}
+    missing = [n for n in LAYERS if not (passed.get(n, {}).get("passed", 0) > 0 and not passed[n].get("failed") and not passed[n].get("flaky"))]
+    if missing and not a.skip_tests:
+        sys.exit(f"This commit hasn't passed every test layer (missing: {', '.join(missing)}). Run "
+                 "python tests/layers.py and the real layer (or --skip-tests for a test release).")
 
     previous, today = current(), dt.date.today().isoformat()
     updated = [(path, *release_changelog(read(path), title, a.version, previous, today)) for path, title in CHANGELOGS]

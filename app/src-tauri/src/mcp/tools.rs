@@ -159,6 +159,10 @@ impl Ctx {
         if let Some(c) = guard.as_ref() {
             return Ok(c.clone());
         }
+        // Checked under the lock disconnect() takes: a call still running after the session closed opens nothing.
+        if self.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("The session with GpuVM is closing.".into());
+        }
         let client = self.client.lock().unwrap().clone().unwrap_or_default();
         let reply = self.broker.call("client.connect", json!({ "client": {
             "name": client.name, "version": client.version, "protocol": client.protocol, "pid": std::process::id() } }))
@@ -407,7 +411,7 @@ pub fn definitions() -> Vec<Value> {
             schema(json!({ "machine": m(), "offerId": { "type": "string" } }), &["machine", "offerId"]),
             ann("Offer status", true, false, true, false)),
         tool("restore_point_create", "Save a restore point of a normal (not disposable) machine you took, to go back to later. The machine restarts for it.",
-            schema(json!({ "machine": m(), "label": { "type": "string" } }), &["machine"]),
+            schema(json!({ "machine": m(), "label": { "type": "string", "maxLength": 60 } }), &["machine"]),
             ann("Create restore point", false, false, false, false)),
         tool("restore_point_revert", "Return a normal machine you took to a restore point (by id or label). The person must allow it in GpuVM first (this waits for them); how it is now is kept as a new restore point. The machine restarts.",
             schema(json!({ "machine": m(), "point": { "type": "string" }, "reason": { "type": "string", "description": "Why, shown to the person." } }), &["machine", "point"]),
@@ -1076,6 +1080,7 @@ impl Tool<'_> {
             vec![a]
         };
         opt_int(self.args, "delayMs", 0, MAX_DELAY_MS)?;
+        let after = opt_bool(self.args, "screenshotAfter")? == Some(true);
         let needs_shot = actions.iter().any(|a| matches!(a["type"].as_str(), Some("click" | "move" | "drag" | "scroll")));
         let shot = if needs_shot { Some(self.reference(machine)?) } else { None };
         let converted = actions.iter().enumerate()
@@ -1094,7 +1099,7 @@ impl Tool<'_> {
             summary += &format!(" (coordinates from screenshot {})", s.id);
         }
         self.delay()?;
-        if opt_bool(self.args, "screenshotAfter")? == Some(true) {
+        if after {
             let last = self.ctx.latest_shot(machine, None);
             let (mw, mh) = last.as_ref().map(|s| (Some(s.sent.0.max(s.sent.1)), Some(s.sent.0.max(s.sent.1)))).unwrap_or((None, None));
             let (shot, image) = self.capture(machine, mw, mh, None, None, "webp")?;
@@ -1503,6 +1508,7 @@ impl Tool<'_> {
         let machine = self.machine()?;
         // Only a machine this connection took: the viewer can start or resume a machine.
         self.mine(machine)?;
+        let wait = opt_int(self.args, "waitSeconds", 0, 300)?.unwrap_or(120) as u64;
         let key = machine.to_lowercase();
         let state_of = || -> (String, u64) {
             let all = crate::viewer::read_viewer_states();
@@ -1515,7 +1521,6 @@ impl Tool<'_> {
         if before.0 == "picture" {
             return Ok(text(format!("GpuVM's viewer already shows {machine} to the person.")));
         }
-        let wait = opt_int(self.args, "waitSeconds", 0, 300)?.unwrap_or(120) as u64;
         let mut last = String::new();
         let done = self.wait(wait, || {
             let (state, at) = state_of();
@@ -1595,6 +1600,7 @@ impl Tool<'_> {
                 if r.data["resumed"] == false {
                     Ok(text(format!("Withdrew your request on {machine}; it is still paused for another reason.")))
                 } else {
+                    self.note_control(machine, None);
                     Ok(text(format!("Withdrew your request; {machine} is yours again. Take a fresh screenshot before acting: the person may have done part of it.")))
                 }
             }

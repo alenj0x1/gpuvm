@@ -49,9 +49,13 @@ static AGENT_VIEW_READY: Mutex<Option<String>> = Mutex::new(None);
 const VIEW_WAIT: Duration = Duration::from_secs(180);
 
 pub fn request_view(app: &AppHandle, name: &str) {
-    *lock(&AGENT_VIEW) = Some((name.to_string(), Instant::now()));
-    let clients = lock(&CLIENTS).clone();
+    let clients = queue_view(name);
     release_view(app, &clients);
+}
+
+fn queue_view(name: &str) -> Vec<Value> {
+    *lock(&AGENT_VIEW) = Some((name.to_string(), Instant::now()));
+    lock(&CLIENTS).clone()
 }
 
 fn held_by_agent(clients: &[Value], name: &str) -> bool {
@@ -60,16 +64,21 @@ fn held_by_agent(clients: &[Value], name: &str) -> bool {
         && c["state"].as_str().is_some_and(|s| s != "stopped"))
 }
 
-fn release_view(app: &AppHandle, clients: &[Value]) {
+fn claim_view(clients: &[Value]) -> Option<String> {
     let name = {
         let mut pending = lock(&AGENT_VIEW);
         match pending.as_ref() {
-            Some((_, at)) if at.elapsed() > VIEW_WAIT => { *pending = None; return; }
+            Some((_, at)) if at.elapsed() > VIEW_WAIT => { *pending = None; return None; }
             Some((name, _)) if held_by_agent(clients, name) => { let n = name.clone(); *pending = None; n }
-            _ => return,
+            _ => return None,
         }
     };
     *lock(&AGENT_VIEW_READY) = Some(name.clone());
+    Some(name)
+}
+
+fn release_view(app: &AppHandle, clients: &[Value]) {
+    let Some(name) = claim_view(clients) else { return };
     // Not over a request waiting for the person: a click meant for another window must never land on it. A picture
     // already on screen comes forward here, whatever the page is doing (it may still be opening the machine).
     if crate::viewer::picture_on_screen(&name) {
@@ -185,44 +194,10 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
         at.retain(|_, t| t.elapsed() < Duration::from_secs(5));
         at.keys().cloned().collect()
     };
-    let working: HashSet<String> = clients.iter()
-        .filter(|c| holds(c) || c["machine"].as_str().is_some_and(|vm| resumed.contains(vm)))
-        .filter_map(|c| c["machine"].as_str().map(str::to_string))
-        .filter(|vm| on_input && crate::viewer::viewer_is_open(vm.clone()))
-        .filter(|vm| !person_has(vm) && !lock(&PAUSING).as_ref().is_some_and(|p| p.contains(vm)))
-        .collect();
-    {
-        let mut watching = lock(&WATCHING);
-        let watching = watching.get_or_insert_with(HashSet::new);
-        for vm in working.difference(watching).cloned().collect::<Vec<_>>() {
-            if crate::viewer::send_to(&vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
-                watching.insert(vm);
-            }
-        }
-        for vm in watching.difference(&working).cloned().collect::<Vec<_>>() {
-            let _ = crate::viewer::send_to(&vm, &json!({ "type": "agent-watch", "on": false }));
-            watching.remove(&vm);
-        }
-    }
-    {
-        let now: HashSet<String> = clients.iter()
-            .filter(|c| holds(c) || matches!(c["state"].as_str(), Some("control") | Some("paused") | Some("human")))
-            .filter_map(|c| c["machine"].as_str().map(str::to_string))
-            .filter(|vm| crate::viewer::viewer_is_open(vm.clone()))
-            .collect();
-        let mut held = lock(&HELD);
-        let held = held.get_or_insert_with(HashSet::new);
-        for vm in now.difference(held).cloned().collect::<Vec<_>>() {
-            let r = crate::viewer::send_to(&vm, &json!({ "type": "agent-mouse", "on": true }));
-            if r.is_ok() {
-                held.insert(vm);
-            }
-        }
-        for vm in held.difference(&now).cloned().collect::<Vec<_>>() {
-            let _ = crate::viewer::send_to(&vm, &json!({ "type": "agent-mouse", "on": false }));
-            held.remove(&vm);
-        }
-    }
+    let working = to_watch(&clients, &resumed, on_input, |vm| crate::viewer::viewer_is_open(vm.to_string()));
+    sync_flag(&WATCHING, &working, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": on })).is_ok());
+    let now = to_hold(&clients, |vm| crate::viewer::viewer_is_open(vm.to_string()));
+    sync_flag(&HELD, &now, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-mouse", "on": on })).is_ok());
 
     sync_status(app, &clients);
     crate::status::ensure(app);
@@ -258,6 +233,38 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
         lock(&ANSWERED).retain(|id| live.contains(id));
     }
     mark_waiting(app, waiting.len());
+}
+
+fn to_watch(clients: &[Value], resumed: &HashSet<String>, on_input: bool, open: impl Fn(&str) -> bool) -> HashSet<String> {
+    clients.iter()
+        .filter(|c| holds(c) || c["machine"].as_str().is_some_and(|vm| resumed.contains(vm)))
+        .filter_map(|c| c["machine"].as_str().map(str::to_string))
+        .filter(|vm| on_input && open(vm))
+        .filter(|vm| !person_has(vm) && !lock(&PAUSING).as_ref().is_some_and(|p| p.contains(vm)))
+        .collect()
+}
+
+fn to_hold(clients: &[Value], open: impl Fn(&str) -> bool) -> HashSet<String> {
+    clients.iter()
+        .filter(|c| holds(c) || matches!(c["state"].as_str(), Some("control") | Some("paused") | Some("human")))
+        .filter_map(|c| c["machine"].as_str().map(str::to_string))
+        .filter(|vm| open(vm))
+        .collect()
+}
+
+// A machine joins the set only once its viewer took the message; one that left is told and dropped.
+fn sync_flag(set: &Mutex<Option<HashSet<String>>>, now: &HashSet<String>, send: impl Fn(&str, bool) -> bool) {
+    let mut set = lock(set);
+    let set = set.get_or_insert_with(HashSet::new);
+    for vm in now.difference(set).cloned().collect::<Vec<_>>() {
+        if send(&vm, true) {
+            set.insert(vm);
+        }
+    }
+    for vm in set.difference(now).cloned().collect::<Vec<_>>() {
+        let _ = send(&vm, false);
+        set.remove(&vm);
+    }
 }
 
 static WAITING: AtomicU32 = AtomicU32::new(0);
@@ -320,23 +327,44 @@ pub(crate) fn person_has(vm: &str) -> bool {
 }
 
 pub async fn take_control(app: &AppHandle, vm: &str) -> Result<(), String> {
-    let client = lock(&CLIENTS).iter().find(|c| c["machine"].as_str() == Some(vm) && holds(c)).cloned().ok_or("No agent is working on this machine.")?;
-    lock(&WATCHING).as_mut().map(|w| w.remove(vm));
+    let client = control_client(vm)?;
     let _ = crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": false }));
     pause_for_control(app, vm, &client).await
 }
 
+fn control_client(vm: &str) -> Result<Value, String> {
+    let client = lock(&CLIENTS).iter().find(|c| c["machine"].as_str() == Some(vm) && holds(c)).cloned().ok_or("No agent is working on this machine.")?;
+    lock(&WATCHING).as_mut().map(|w| w.remove(vm));
+    Ok(client)
+}
+
+fn suspend_args(vm: &str, id: &str) -> Value {
+    json!({ "Name": vm, "Connection": id, "Reason": "control", "Message": "You took control" })
+}
+
+fn pausing(vm: &str) {
+    lock(&PAUSING).get_or_insert_with(HashSet::new).insert(vm.to_string());
+}
+
+fn pause_failed(vm: &str) {
+    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+}
+
+fn paused_for_control(vm: &str, id: String) {
+    lock(&STATUS).get_or_insert_with(HashMap::new).insert(vm.to_string(), ("control".into(), id));
+    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+}
+
 async fn pause_for_control(app: &AppHandle, vm: &str, client: &Value) -> Result<(), String> {
     let id = client["id"].as_str().unwrap_or("").to_string();
-    lock(&PAUSING).get_or_insert_with(HashSet::new).insert(vm.to_string());
-    let result = call(app, "Suspend-GpuVMAgent", json!({ "Name": vm, "Connection": id, "Reason": "control", "Message": "You took control" })).await;
+    pausing(vm);
+    let result = call(app, "Suspend-GpuVMAgent", suspend_args(vm, &id)).await;
     if result.is_err() {
-        lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+        pause_failed(vm);
     }
     result?;
     crate::status::set(app, vm, "agent", Some(json!({ "kind": "control", "client": id, "clientName": client["name"] })));
-    lock(&STATUS).get_or_insert_with(HashMap::new).insert(vm.to_string(), ("control".into(), id));
-    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+    paused_for_control(vm, id);
     crate::live::clear(app, vm);
     let _ = app.emit("agents-changed", json!({}));
     Ok(())
@@ -469,24 +497,26 @@ fn send_paths(request: &Value) -> impl Iterator<Item = &str> {
     request["paths"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|p| !p.trim().is_empty())
 }
 
+fn answerable(id: &str, allow: bool, for_task: bool) -> Result<Value, String> {
+    let (request, _, shown) = docked_request(id)?;
+    if request["human"].as_bool() == Some(true) {
+        return Err("Only you can do this, in the machine.".into());
+    }
+    if shown.elapsed() < ARM {
+        return Err("The request just appeared.".into());
+    }
+    if for_task && !task_allowed(&request) {
+        return Err("This one is answered on its own.".into());
+    }
+    if allow && !send_shown(&request) {
+        return Err("It doesn't say what it would copy.".into());
+    }
+    Ok(request)
+}
+
 #[tauri::command]
 pub async fn agent_dock_answer(app: AppHandle, id: String, allow: bool, for_task: bool) -> Result<(), String> {
-    let request = {
-        let (request, _, shown) = docked_request(&id)?;
-        if request["human"].as_bool() == Some(true) {
-            return Err("Only you can do this, in the machine.".into());
-        }
-        if shown.elapsed() < ARM {
-            return Err("The request just appeared.".into());
-        }
-        if for_task && !task_allowed(&request) {
-            return Err("This one is answered on its own.".into());
-        }
-        if allow && !send_shown(&request) {
-            return Err("It doesn't say what it would copy.".into());
-        }
-        request
-    };
+    let request = answerable(&id, allow, for_task)?;
     answer(&app, &request, allow, for_task).await?;
     lock(&ANSWERED).push(request["id"].as_str().unwrap_or("").to_string());
     hide_dock(&app);
@@ -495,27 +525,26 @@ pub async fn agent_dock_answer(app: AppHandle, id: String, allow: bool, for_task
 }
 
 async fn answer(app: &AppHandle, request: &Value, allow: bool, for_task: bool) -> Result<(), String> {
+    let (cmd, args) = resolve_command(request, allow, for_task)?;
+    call(app, cmd, args).await.map(|_| ())
+}
+
+fn resolve_command(request: &Value, allow: bool, for_task: bool) -> Result<(&'static str, Value), String> {
     if let Some(offer) = request["offerId"].as_str() {
-        call(app, "Resolve-GpuVMAgentOffer", json!({ "Id": offer, "Accept": allow })).await.map(|_| ())
+        Ok(("Resolve-GpuVMAgentOffer", json!({ "Id": offer, "Accept": allow })))
     } else {
         let id = request["id"].as_str().ok_or("The request isn't valid.")?;
         let mut args = json!({ "Id": id, "Allow": allow });
         if allow && for_task {
             args["ForTask"] = json!(true);
         }
-        call(app, "Resolve-GpuVMAgentRequest", args).await.map(|_| ())
+        Ok(("Resolve-GpuVMAgentRequest", args))
     }
 }
 
 #[tauri::command]
 pub async fn agent_dock_resume(app: AppHandle, id: String) -> Result<(), String> {
-    let (client, vm) = {
-        let (request, vm, _) = docked_request(&id)?;
-        if request["human"].as_bool() != Some(true) {
-            return Err("Answer it with its buttons.".into());
-        }
-        (request["client"].as_str().unwrap_or("").to_string(), vm)
-    };
+    let (client, vm) = resumable(&id)?;
     resume(&app, &client, &vm).await?;
     hide_dock(&app);
     Ok(())
@@ -553,6 +582,14 @@ fn sync_status(app: &AppHandle, clients: &[Value]) {
     }
 }
 
+fn resumable(id: &str) -> Result<(String, String), String> {
+    let (request, vm, _) = docked_request(id)?;
+    if request["human"].as_bool() != Some(true) {
+        return Err("Answer it with its buttons.".into());
+    }
+    Ok((request["client"].as_str().unwrap_or("").to_string(), vm))
+}
+
 pub fn docked_vm() -> Option<String> {
     lock(&DOCKED).as_ref().map(|d| d.vm.clone())
 }
@@ -562,8 +599,7 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
         return Err("The agent isn't valid.".into());
     }
     call(app, "Resume-GpuVMAgent", resume_args(client, vm)).await?;
-    lock(&STATUS).as_mut().map(|s| s.remove(vm));
-    lock(&RESUMED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
+    mark_resumed(vm);
     // At once, not at the next round: a key pressed meanwhile would reach the machine the agent works in.
     if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_is_open(vm.to_string())
         && crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
@@ -574,22 +610,34 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
     Ok(())
 }
 
+fn mark_resumed(vm: &str) {
+    lock(&STATUS).as_mut().map(|s| s.remove(vm));
+    lock(&RESUMED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
+}
+
 fn resume_args(client: &str, vm: &str) -> Value {
     if client.is_empty() { json!({ "Name": vm }) } else { json!({ "Name": vm, "Connection": client }) }
 }
 
-pub fn on_input(app: &AppHandle, vm: &str) {
+#[derive(Debug, PartialEq)]
+enum Input {
+    Ignore,
+    Rewatch,
+    Pause(Value),
+}
+
+fn input_outcome(vm: &str) -> Input {
     if !TAKE_ON_INPUT.load(Ordering::Relaxed) || !lock(&WATCHING).as_mut().is_some_and(|w| w.remove(vm)) {
-        return;
+        return Input::Ignore;
     }
     if lock(&SHOWN_AT).as_ref().and_then(|s| s.get(vm)).is_some_and(|t| t.elapsed() < VIEWER_SETTLE) {
-        return;
+        return Input::Ignore;
     }
     {
         let mut at = lock(&PAUSED_AT);
         let at = at.get_or_insert_with(HashMap::new);
         if at.get(vm).is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-            return;
+            return Input::Ignore;
         }
         at.insert(vm.to_string(), Instant::now());
     }
@@ -597,12 +645,23 @@ pub fn on_input(app: &AppHandle, vm: &str) {
     let client = lock(&CLIENTS).iter()
         .find(|c| c["machine"].as_str() == Some(vm) && (holds(c) || (resumed && matches!(c["state"].as_str(), Some("control") | Some("paused")))))
         .cloned();
-    let Some(client) = client else {
-        // The viewer stopped watching when it reported: without a pause, it watches again.
-        if crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
-            lock(&WATCHING).get_or_insert_with(HashSet::new).insert(vm.to_string());
+    match client {
+        Some(c) => Input::Pause(c),
+        None => Input::Rewatch,
+    }
+}
+
+pub fn on_input(app: &AppHandle, vm: &str) {
+    let client = match input_outcome(vm) {
+        Input::Ignore => return,
+        Input::Rewatch => {
+            // The viewer stopped watching when it reported: without a pause, it watches again.
+            if crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
+                lock(&WATCHING).get_or_insert_with(HashSet::new).insert(vm.to_string());
+            }
+            return;
         }
-        return;
+        Input::Pause(c) => c,
     };
     // The viewer stops watching and shows the machine's cursor again.
     let _ = crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": false }));
@@ -635,26 +694,45 @@ pub fn on_viewer(app: &AppHandle, vm: &str, msg: &Value) {
         }
         // A viewer drops commands sent before its session is up: watching is asked again once it is.
         "connected" | "first-frame" => {
-            if lock(&WATCHING).as_ref().is_some_and(|w| w.contains(vm)) {
-                let _ = crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true }));
-            }
-            if lock(&HELD).as_ref().is_some_and(|h| h.contains(vm)) {
-                let _ = crate::viewer::send_to(vm, &json!({ "type": "agent-mouse", "on": true }));
+            for msg in reasserted(vm) {
+                let _ = crate::viewer::send_to(vm, &msg);
             }
         }
         "closed" | "ended" => {
-            if lock(&DOCKED).as_ref().is_some_and(|d| d.vm == vm) {
-                *lock(&DOCKED) = None;
+            if undock(vm) {
                 if let Some(w) = app.get_webview_window(DOCK) {
                     let _ = w.destroy();
                 }
             }
-            lock(&STATUS).as_mut().map(|s| s.remove(vm));
-            lock(&WATCHING).as_mut().map(|w| w.remove(vm));
-            lock(&HELD).as_mut().map(|h| h.remove(vm));
+            forget_viewer(vm);
         }
         _ => {}
     }
+}
+
+fn reasserted(vm: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    if lock(&WATCHING).as_ref().is_some_and(|w| w.contains(vm)) {
+        out.push(json!({ "type": "agent-watch", "on": true }));
+    }
+    if lock(&HELD).as_ref().is_some_and(|h| h.contains(vm)) {
+        out.push(json!({ "type": "agent-mouse", "on": true }));
+    }
+    out
+}
+
+fn undock(vm: &str) -> bool {
+    if lock(&DOCKED).as_ref().is_some_and(|d| d.vm == vm) {
+        *lock(&DOCKED) = None;
+        return true;
+    }
+    false
+}
+
+fn forget_viewer(vm: &str) {
+    lock(&STATUS).as_mut().map(|s| s.remove(vm));
+    lock(&WATCHING).as_mut().map(|w| w.remove(vm));
+    lock(&HELD).as_mut().map(|h| h.remove(vm));
 }
 
 pub fn picture_shown(vm: &str) {
@@ -1050,6 +1128,9 @@ mod toast {
     }
 }
 
+
+#[cfg(test)]
+mod state_tests;
 
 #[cfg(test)]
 mod tests {
