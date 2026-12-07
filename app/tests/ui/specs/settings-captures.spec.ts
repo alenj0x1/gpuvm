@@ -27,6 +27,21 @@ test.describe("Settings › Captures", () => {
     expect((await saved(page)).replay).toBe(false);
   });
 
+  test("Save the last 30 s turned on here and off again in another window shows off", async ({ app, page }) => {
+    await app.open();
+    await openCaptures(page);
+    const replay = row(page, "Guardar los últimos 30 s");
+    await replay.getByRole("radio", { name: "Activado", exact: true }).click();
+    await expect(replay.getByRole("radio", { checked: true })).toHaveText("Activado");
+    // What another window's savePrefs does: it writes the prefs, and this window gets a storage event.
+    await page.evaluate(() => {
+      const prefs = JSON.parse(localStorage.getItem("gpuvm.prefs") ?? "{}");
+      localStorage.setItem("gpuvm.prefs", JSON.stringify({ ...prefs, replay: false }));
+      window.dispatchEvent(new StorageEvent("storage", { key: "gpuvm.prefs" }));
+    });
+    await expect(replay.getByRole("radio", { checked: true })).toHaveText("Desactivado");
+  });
+
   test("a saved replay is the one selected", async ({ app, page }) => {
     await app.open({ prefs: { replay: true } });
     await app.sent("set_capture_prefs", { replay: true });
