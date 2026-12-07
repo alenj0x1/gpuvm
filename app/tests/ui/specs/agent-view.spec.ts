@@ -39,6 +39,19 @@ test.describe("the viewer an agent asks for", () => {
     await app.sent("job:Connect-GpuVM", { Name: "win10" });
   });
 
+  test("asked while another job runs for more than three minutes, it opens when that job ends", async ({ app, page }) => {
+    await app.open({ jobs: "hold" });
+    await page.getByRole("button", { name: /^win10 / }).click();
+    await page.getByRole("tab", { name: "Windows" }).click();
+    await page.getByRole("radiogroup", { name: "Nivel de limpieza" }).getByRole("radio", { name: /^Privacidad/ }).click();
+    await page.getByRole("button", { name: /Aplicar/ }).click();
+    await app.sent("job:Set-GpuVMCleanup", { Name: "win10" });
+    await app.emit("agent-view", "win10");
+    await app.sent("agent_view_taken");
+    await app.tick(240_000);
+    await app.finishJob("Set-GpuVMCleanup");
+    await app.sent("job:Connect-GpuVM", { Name: "win10" });
+  });
 
   test("asked while another job runs that then fails, it still opens the running machine", async ({ app, page }) => {
     app.allowError(/Cleanup failed/);
