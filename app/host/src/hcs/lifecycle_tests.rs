@@ -294,7 +294,6 @@ fn a_failed_start_leaves_no_port_and_no_access_behind() {
 // machine.rs:367-369 takes the port a stopped system left (`m.endpoint.take()`) and deletes it, but the record is saved
 // only after the access and the new port are made: when either fails, the record keeps naming the deleted port.
 #[test]
-#[ignore = "app bug: a failed start after the machine stopped by itself leaves its record naming a deleted port (machine.rs:367)"]
 fn a_failed_start_after_the_machine_stopped_by_itself_forgets_its_deleted_port() {
     for api in [Api::GrantVmAccess, Api::CreateEndpoint] {
         let env = env();
@@ -631,7 +630,6 @@ fn a_renamed_machine_keeps_its_system_and_agent_and_a_running_one_is_not_renamed
 // (power_state, via machine::running) shows it Off: a machine that stopped by itself, or one whose start just failed
 // (its ended system lets go of the id a moment later; start's failure paths don't wait for that, machine.rs:409).
 #[test]
-#[ignore = "app bug: a machine shown Off is refused a rename as \"running\" (machine.rs:738)"]
 fn a_machine_shown_off_can_be_renamed() {
     let env = env();
     let mut m = env.machine("m1", true);
