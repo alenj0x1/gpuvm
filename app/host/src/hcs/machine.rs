@@ -365,7 +365,7 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         wait_gone(&m.system_id());
     }
     if let Some(old) = m.endpoint.take() {
-        let _ = net::delete_endpoint(&old);
+        net::free_port(&old);
         m.save()?;
     }
     // The guest's disk is never mounted on this PC to start it: automatic repair is turned off when the agent is
