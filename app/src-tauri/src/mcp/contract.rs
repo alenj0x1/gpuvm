@@ -1416,7 +1416,6 @@ fn every_tool_refuses_arguments_that_are_not_an_object() {
 }
 
 #[test]
-#[ignore = "app bug: input tools read screenshotAfter only after the input was sent (tools.rs:1097)"]
 fn a_wrong_screenshot_after_is_refused_before_the_input_is_sent() {
     let t = T::held();
     let before = t.actions("t1").len();
