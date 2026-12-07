@@ -341,12 +341,16 @@ function Test-PersonInput($S) {
     $paused = Test-Paused $S
     Pass R16 ($clicked -and $n -and $n.Text -match $script:Control -and $paused) "take control by $mode; clicked: $([bool]$clicked); notch: $($n.Text); list_machines paused: $paused"
 
-    # Ctrl+Alt+Shift+A goes to the picture, which has the keyboard after the click.
+    # The agent waits for the person, as it would after being paused; Ctrl+Alt+Shift+A goes to the picture, which has
+    # the keyboard after the click. A wait that reached the service after the hand-back answers that the machine isn't
+    # paused: the hand-back is then read from the pause being gone.
     if ($mode -eq 'button' -and $v) { $null = [RealWin]::Front($v.Handle) }
+    $wait = Start-Tool $S.Mcp 'wait_for_person' @{ machine = $S.Vm; waitSeconds = 15 }
     $sent = Send-ViewerCombo 'A'
-    $back = Invoke-Tool $S.Mcp 'wait_for_person' @{ machine = $S.Vm; waitSeconds = 15 } 25
+    $back = Read-Tool $S.Mcp $wait 25
     $still = Test-Paused $S
-    Pass R17 (-not $sent -and $back.Text -match 'handed .* back|te devolvi' -and -not $still) "$(if ($sent) { "not sent: $sent; " })wait_for_person: $($back.Text); still paused: $still"
+    $handed = $back.Text -match 'handed .* back|te devolvi' -or ($back.Text -match "isn't paused" -and -not $back.Error)
+    Pass R17 ($paused -and -not $sent -and $handed -and -not $still) "$(if ($sent) { "not sent: $sent; " })wait_for_person: $($back.Text); still paused: $still"
 
     $sent = Send-ViewerCombo 'H'
     $hidden = Wait-For { -not (Test-PictureOnScreen) } 8
