@@ -17,6 +17,7 @@ with no uncommitted changes. scripts/release.py refuses a commit that lacks any 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -37,9 +38,16 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def run(cmd: list[str], cwd: Path, env: dict | None = None) -> int:
+def run(cmd: list[str], cwd: Path, env: dict | None = None) -> tuple[int, list[str]]:
+    """Runs a command with its output shown as it comes; returns its exit code and its lines."""
     print(f"\n$ {' '.join(cmd)}  (in {cwd.relative_to(ROOT).as_posix() or '.'})", flush=True)
-    return subprocess.run(cmd, cwd=cwd, env={**os.environ, **(env or {})}, creationflags=LOW, shell=os.name == "nt").returncode
+    child = subprocess.Popen(cmd, cwd=cwd, env={**os.environ, **(env or {})}, creationflags=LOW, shell=os.name == "nt",
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    lines = []
+    for line in child.stdout:
+        print(line, end="", flush=True)
+        lines.append(line)
+    return child.wait(), lines
 
 
 def free_port() -> int:
@@ -54,7 +62,7 @@ def ui(repeat: int, jobs: int, run_id: str) -> dict:
         sys.exit("app/node_modules is missing: run `npm ci` in app first.")
     port = free_port()
     cmd = ["npx", "playwright", "test", f"--workers={jobs}"] + ([f"--repeat-each={repeat}"] if repeat > 1 else [])
-    code = run(cmd, APP, {"GPUVM_UI_PORT": str(port), "GPUVM_UI_RUN": run_id})
+    code, _ = run(cmd, APP, {"GPUVM_UI_PORT": str(port), "GPUVM_UI_RUN": run_id})
     report = APP / "test-results" / str(port) / run_id / "report.json"
     if not report.exists():
         return {"ok": False, "error": f"no report ({code})"}
@@ -68,13 +76,15 @@ def nextest(crate: Path, repeat: int, jobs: int, features: list[str], env: dict 
     totals = {"passed": 0, "failed": 0, "flaky": 0, "skipped": 0}
     for _ in range(repeat):
         junit.unlink(missing_ok=True)
-        code = run(["cargo", "nextest", "run", "-j", str(jobs), "--build-jobs", str(jobs), *features], crate, env)
+        code, lines = run(["cargo", "nextest", "run", "-j", str(jobs), "--build-jobs", str(jobs), *features], crate, env)
         if not junit.exists():
             return {**totals, "ok": False, "error": f"no JUnit report ({code})"}
         suites = ET.parse(junit).getroot()
         tests, failures, errors = (int(suites.get(k, 0)) for k in ("tests", "failures", "errors"))
-        skipped = sum(int(s.get("skipped", 0)) for s in suites.iter("testsuite"))
-        totals["passed"] += tests - failures - errors - skipped
+        # The JUnit report leaves out the tests nextest didn't run (ignored ones); its summary line counts them.
+        summary = next((l for l in reversed(lines) if "Summary" in l and "tests run" in l), "")
+        skipped = int(m[1]) if (m := re.search(r"(\d+) skipped", summary)) else 0
+        totals["passed"] += tests - failures - errors
         totals["failed"] += failures + errors
         totals["skipped"] += skipped
         if code != 0:
