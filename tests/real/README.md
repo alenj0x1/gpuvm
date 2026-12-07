@@ -69,11 +69,12 @@ dialog that .NET's UI Automation can't invoke) gets its Yes through the dialog's
 
 ## How long it takes
 
-About 14 minutes per run on an RTX 4060 PC, most of it waiting for Windows: creating the GPU machine (~1.5 min), the
-first `open_viewer` of each new machine (2–3 min: Sunshine's first launch takes close to a minute and the first stream
-often needs a second viewer start; the viewer's logs of each open are kept in the run's folder), and the restore
-point machine (create, a point that restarts it, and the revert: ~7 min). `-Repeat 10` takes about two and a half
-hours, during which the PC is driven twice per run for a few seconds.
+Measured on an RTX 4060 PC: the first run after a while takes 11–13 minutes, the next ones about 6 minutes each
+(`-Repeat 10` took 63 minutes). Most of it is waiting for Windows: creating the GPU machine (3.5 min cold, 75 s
+warm), the first `open_viewer` of a new machine (2–3 min cold, about 20 s warm: Sunshine's first launch can take
+close to a minute and the first stream sometimes needs a second viewer start; the viewer's logs of each open are kept
+in the run's folder), and the restore point machine (create and a point that restarts it, about 3 minutes, plus the
+revert). The PC is driven twice per run, for a few seconds each.
 
 ## Reading a failure
 
