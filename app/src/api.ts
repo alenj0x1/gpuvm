@@ -173,7 +173,7 @@ export const lock = {
   captures: (name: string) => lockCall<VaultCapture>("Get-GpuVMCapture", { Name: name }),
   exportCapture: (name: string, file: string, destination: string) => lockCall("Export-GpuVMCapture", { Name: name, File: file, Destination: destination }),
   pickFolder: async (): Promise<string | null> => {
-    if (!inTauri) return "C:\Users\Usuario\Pictures";
+    if (!inTauri) return "C:\\Users\\Usuario\\Pictures";
     const { open } = await import("@tauri-apps/plugin-dialog");
     const path = await open({ directory: true, multiple: false });
     return typeof path === "string" ? path : null;
