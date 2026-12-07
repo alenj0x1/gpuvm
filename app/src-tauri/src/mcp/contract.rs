@@ -1433,7 +1433,6 @@ fn a_wrong_wait_is_refused_before_the_viewer_opens() {
 }
 
 #[test]
-#[ignore = "app bug: restore_point_create refuses labels over 60 characters, but its schema doesn't say so (tools.rs:410, 1459)"]
 fn the_label_limit_is_in_the_schema() {
     let d = tools::definitions().into_iter().find(|d| d["name"] == "restore_point_create").unwrap();
     assert_eq!(d["inputSchema"]["properties"]["label"]["maxLength"], 60);

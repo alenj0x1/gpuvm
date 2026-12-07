@@ -980,6 +980,7 @@ expression: listed
         "additionalProperties": false,
         "properties": {
           "label": {
+            "maxLength": 60,
             "type": "string"
           },
           "machine": {
