@@ -1076,6 +1076,7 @@ impl Tool<'_> {
             vec![a]
         };
         opt_int(self.args, "delayMs", 0, MAX_DELAY_MS)?;
+        let after = opt_bool(self.args, "screenshotAfter")? == Some(true);
         let needs_shot = actions.iter().any(|a| matches!(a["type"].as_str(), Some("click" | "move" | "drag" | "scroll")));
         let shot = if needs_shot { Some(self.reference(machine)?) } else { None };
         let converted = actions.iter().enumerate()
@@ -1094,7 +1095,7 @@ impl Tool<'_> {
             summary += &format!(" (coordinates from screenshot {})", s.id);
         }
         self.delay()?;
-        if opt_bool(self.args, "screenshotAfter")? == Some(true) {
+        if after {
             let last = self.ctx.latest_shot(machine, None);
             let (mw, mh) = last.as_ref().map(|s| (Some(s.sent.0.max(s.sent.1)), Some(s.sent.0.max(s.sent.1)))).unwrap_or((None, None));
             let (shot, image) = self.capture(machine, mw, mh, None, None, "webp")?;
