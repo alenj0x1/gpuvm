@@ -40,14 +40,20 @@ export interface World {
 const games = { on: false, directGpu: true, cpuAwake: true, dlss: true, nvidiaUpdates: true, openGl: true };
 const budget = (sizeGB: number, usedGB: number) => ({ drive: "C:", freeGB: 232, promisedGB: 86, marginGB: 20, availableGB: 126, sizeGB, usedGB, maxGB: 326, others: [] });
 
+/** Keys the service sends that the UI doesn't read, so the fake answers in the service's shape. */
+const serviceOnly = { backend: "hcs", adminPrompt: null };
+const clientServiceOnly = { captureSystemKeys: "fullscreen" };
+
 export function machine(name: string, over: Partial<VmOverview> = {}): VmOverview {
   const running = (over.state ?? "Off") === "Running";
   const vm: VmOverview = {
+    ...serviceOnly,
     id: `id-${name}`, name, state: "Off", managed: true, profile: "balanced", edition: "Windows 11 Pro", generation: 2, processorCount: 8,
     cpuPercent: running ? 30 : 0, memoryStartupGB: 8, memoryAssignedGB: running ? 8 : 0, memoryDemandGB: running ? 5 : 0, uptimeSeconds: running ? 600 : 0,
     hasGpu: true, gpuName: "NVIDIA GeForce RTX 4060", gpuPercent: running ? 40 : 0, driverInSync: true, fits: true, fitGB: 6, missingGB: 0,
-    streaming: true, paired: true, guestCredential: true, address: running ? "172.29.111.201" : null,
-    client: { app: "Desktop", resolution: "1920x1080", fps: 60, bitrateKbps: 0, codec: "auto", vsync: true, framePacing: false, mouse: "capture" },
+    streaming: true, paired: true, guestCredential: true, guestPasswordShared: false, guestPasswordPending: false, disposable: false, use: null, agentUser: null,
+    address: running ? "172.29.111.201" : null,
+    client: { ...clientServiceOnly, app: "Desktop", resolution: "1920x1080", fps: 60, bitrateKbps: 0, codec: "auto", vsync: true, framePacing: false, mouse: "capture" },
     options: { cpu: 8, memoryGB: 8, diskGB: 128, diskType: "Dynamic", diskFreeGB: 232, networkIsolation: true, cleanup: "none", diskBudget: budget(128, 40), gpuShared: true, games: { ...games }, gpuBlocked: null, gpuBlockedKind: null },
     ...over,
   };
