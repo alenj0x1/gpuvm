@@ -645,6 +645,19 @@ fn a_machine_shown_off_can_be_renamed() {
     machine::rename(&env.root, "m2", "m3").expect("rename after the machine stopped by itself");
 }
 
+// A start under way holds a created system that isn't Running yet (another request can come in meanwhile).
+#[test]
+fn a_machine_whose_start_is_under_way_is_not_renamed() {
+    let env = env();
+    let m = env.machine("m1", true);
+    let starting = ops::System::create(&m.system_id(), &m.spec(None).document()).unwrap();
+    assert!(machine::rename(&env.root, "m1", "m2").unwrap_err().contains("starting"));
+    let sys = fake::system(&m.system_id()).expect("the start's system is still there");
+    assert!(sys.state == SysState::Created && !sys.ending, "the start's system is left alone");
+    assert!(env.root.join("m1").exists());
+    drop(starting);
+}
+
 #[test]
 fn set_changes_what_the_next_start_gets() {
     let env = env();
