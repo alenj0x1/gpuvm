@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
-import type { FakeConfig, Fake } from "../fake/backend";
+import type { FakeConfig, Fake, Override } from "../fake/backend";
 import type { World } from "../fake/world";
 
 type Args = Record<string, unknown>;
@@ -8,6 +8,9 @@ type Args = Record<string, unknown>;
 export class GpuVM {
   readonly errors: string[] = [];
   private allowed: RegExp[] = [];
+  private opened = false;
+  /** Overrides set before `open`: the fake applies them as it starts. */
+  private early: NonNullable<FakeConfig["overrides"]> = [];
 
   constructor(readonly page: Page) {
     page.on("pageerror", (e) => this.errors.push(`pageerror: ${e.message}`));
@@ -19,8 +22,10 @@ export class GpuVM {
 
   /** Opens a window of the app. `world` replaces parts of the default world; `prefs` is what the person saved in Settings. */
   async open(options: FakeConfig & { prefs?: Record<string, unknown> } = {}) {
-    const { prefs, ...config } = options;
+    const { prefs, ...rest } = options;
+    const config: FakeConfig = { ...rest, overrides: [...(rest.overrides ?? []), ...this.early] };
     const label = config.label ?? "main";
+    this.opened = true;
     await this.page.addInitScript(([cfg, saved, lbl]) => {
       (window as unknown as { __GPUVM_TEST__: unknown }).__GPUVM_TEST__ = cfg;
       (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
@@ -31,7 +36,7 @@ export class GpuVM {
     await this.page.clock.install();
     await this.page.route("**/favicon.ico", (r) => r.fulfill({ status: 204 }));
     await this.page.goto("/tests/ui/harness/index.html");
-    await this.page.waitForFunction(() => "__fake" in window && !!document.getElementById("root")?.childElementCount, null, { timeout: 10_000 });
+    await this.page.waitForFunction(() => "__fake" in window && !!document.getElementById("root")?.childElementCount, null, { timeout: 20_000 });
   }
 
   /** Moves the page's clock ahead: its timers (polls, waits) that fall due run at once, in order. */
@@ -73,17 +78,17 @@ export class GpuVM {
   }
 
   /** The next call to `cmd` fails with `message` (or every call, with `once` false). */
-  fail(cmd: string, message: string, once = true) {
-    return this.page.evaluate(([c, m, o]) => (window as unknown as { __fake: Fake }).__fake.override(c, "fail", m, o), [cmd, message, once] as const);
-  }
+  fail(cmd: string, message: string, once = true) { return this.override(cmd, "fail", message, once); }
 
-  answer(cmd: string, value: unknown, once = true) {
-    return this.page.evaluate(([c, v, o]) => (window as unknown as { __fake: Fake }).__fake.override(c, "return", v, o), [cmd, value, once] as const);
-  }
+  /** The next call to `cmd` answers `value` (or every call, with `once` false). Set before `open`, it holds from the start. */
+  answer(cmd: string, value: unknown, once = true) { return this.override(cmd, "return", value, once); }
 
   /** The next call to `cmd` never answers. */
-  hang(cmd: string, once = true) {
-    return this.page.evaluate(([c, o]) => (window as unknown as { __fake: Fake }).__fake.override(c, "never", undefined, o), [cmd, once] as const);
+  hang(cmd: string, once = true) { return this.override(cmd, "never", undefined, once); }
+
+  private async override(cmd: string, kind: Override["kind"], value: unknown, once: boolean) {
+    if (!this.opened) { this.early.push({ cmd, kind, value, once }); return; }
+    await this.page.evaluate(([c, k, v, o]) => (window as unknown as { __fake: Fake }).__fake.override(c, k, v, o), [cmd, kind, value, once] as const);
   }
 
   world<T>(read: (w: World) => T): Promise<T> {

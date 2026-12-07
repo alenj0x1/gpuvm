@@ -12,6 +12,8 @@ mockIPC(async (cmd, args) => wire(await fake.invoke(cmd, wire((args ?? {}) as Re
 const internals = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>, o?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
 const ipc = internals.invoke;
 internals.invoke = async (cmd, args, o) => {
+  // Tauri's event mock drops emit_to: it is recorded, so a test sees what one window sends to another.
+  if (cmd === "plugin:event|emit_to") fake.record(cmd, wire((args ?? {}) as Record<string, unknown>));
   const answer = await ipc(cmd, args, o);
   if (cmd === "plugin:event|listen") fake.listening(String(args?.event), 1);
   if (cmd === "plugin:event|unlisten") fake.listening(String(args?.event), -1);

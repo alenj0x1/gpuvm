@@ -20,7 +20,20 @@ export interface World {
   service: { state: "running" | "starting" | "stopping" | "stopped" | "missing"; withWindows: boolean; waiting?: string[] };
   /** Every `ps` call fails with this message, the way the app sees a stopped or missing service. */
   psError: string | null;
-  lock: { supported: boolean; idleMinutes: number; passwords: Record<string, string>; open: string[] };
+  lock: {
+    supported: boolean; idleMinutes: number; passwords: Record<string, string>; open: string[];
+    /** Each locked machine's recovery key, and the one the next Enable-GpuVMLock creates. */
+    recoveryKeys: Record<string, string>; nextRecoveryKey: string;
+    /** The drive the machines live on, offered for the wipe after a lock. */
+    drive: string;
+    icons: Record<string, string>;
+    /** A wait the service imposes after too many wrong tries, in ms, by machine. */
+    waits: Record<string, number>;
+    /** The captures kept in each locked machine's vault. */
+    captures: Record<string, { file: string; bytes: number; at: number }[]>;
+    /** Files that exist on the PC, so an export to the same name fails as it does there. */
+    pcFiles: string[];
+  };
   guestPasswords: Record<string, string>;
 }
 
@@ -75,11 +88,12 @@ export function defaultWorld(): World {
     installed: { win10: ["steam", "discord"], "win11-pruebas": [] },
     restorePoints: {},
     home: { lastOpened: { name: "win10", at: "2026-12-01T10:00:00Z" }, host: { memoryTotalGB: 16, memoryFreeGB: 8, diskFreeGB: 212, topProcesses: [] }, attention: [] },
-    agents: { clients: [], requests: [], offers: [], machines: [], settings: { clients: {} }, broker: { listening: true, error: null }, history: [] },
+    agents: { clients: [], requests: [], offers: [], machines: [], settings: { maxSteps: 0, maxMinutes: 0, approvalTimeoutSec: 600, clients: {} }, broker: { listening: true, error: null }, history: [] },
     adminPrompts: [],
     service: { state: "running", withWindows: false },
     psError: null,
-    lock: { supported: true, idleMinutes: 30, passwords: {}, open: [] },
+    lock: { supported: true, idleMinutes: 30, passwords: {}, open: [], recoveryKeys: {}, nextRecoveryKey: "111111-222222-333333-444444-555555-666666-099990-011011",
+      drive: "C:", icons: {}, waits: {}, captures: {}, pcFiles: [] },
     guestPasswords: {},
   };
 }

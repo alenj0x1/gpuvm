@@ -26,13 +26,14 @@ npx playwright test --repeat-each 10 # confidence run: any failure is a real one
 | `app.sent(cmd, args)` | Waits until the page sent `cmd` with args that include `args`. On failure it lists the last commands. |
 | `app.count(cmd)` | How many times `cmd` was sent so far. |
 | `app.emit(event, payload)` | Sends a Tauri event once the page listens to it. |
-| `app.fail(cmd, message)` / `app.answer(cmd, value)` / `app.hang(cmd)` | The next call to `cmd` fails, answers that, or never answers. |
+| `app.fail(cmd, message)` / `app.answer(cmd, value)` / `app.hang(cmd)` | The next call to `cmd` fails, answers that, or never answers; with `once` false, every call. One-time ones answer first, in order; a later standing one replaces the one before. Set before `open`, they hold from the page's first read. |
 | `app.change(w => …)` | Changes the fake world, e.g. a machine's state. The page sees it at its next read. |
 | `app.tick(ms)` | Moves the page's clock ahead: polls and waits that fall due run at once. |
 | `app.holdJobs()`, `app.finishJob(cmd, outcome)`, `app.jobProgress(cmd, text)` | Drive a job step by step. |
 | `app.allowError(/…/)` | An error the test causes on purpose. Any other page error, `console.error` or `log_ui_error` fails the test. |
 
 Command names: `ps:Get-GpuVMOverview`, `lock_ps:Unlock-GpuVM`, `job:Connect-GpuVM`, or the Tauri command itself (`viewer_reveal`).
+What a window sends another with `emitTo` is recorded as `plugin:event|emit_to`.
 
 ## Rules
 
