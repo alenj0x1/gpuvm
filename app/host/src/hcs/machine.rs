@@ -741,6 +741,10 @@ pub fn rename(root: &Path, old: &str, new: &str) -> Result<Machine, String> {
     }
     // A system that stopped by itself, or a start that failed, still holds the id and may hold the folder's files.
     if let Ok(stale) = ops::System::open(&m.system_id()) {
+        // Created and not yet Running is a start under way: that system belongs to the start.
+        if matches!(stale.state(), Ok(Some(s)) if s == "Created") {
+            return Err(format!("{old} is starting; it is renamed with it off"));
+        }
         let _ = stale.terminate();
         drop(stale);
         wait_gone(&m.system_id());
