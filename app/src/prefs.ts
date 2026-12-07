@@ -164,9 +164,13 @@ async function applyCapture(prefs: Prefs) {
     .catch(() => {});
 }
 
+// The prefs this window last announced: refreshPrefs only announces a change from them.
+let seen = JSON.stringify(readPrefs());
+
 export function savePrefs(change: Partial<Prefs>) {
   const next = { ...readPrefs(), ...change };
   try { localStorage.setItem(KEY, JSON.stringify({ ...next, version: VERSION })); } catch {}
+  seen = JSON.stringify(readPrefs());
   applyTheme(next.theme);
   applyAccent(next.accent);
   if (change.close) applyClose(next.close);
@@ -197,8 +201,6 @@ export function initPrefs() {
   });
   window.addEventListener("storage", (e) => { if (e.key === KEY) refreshPrefs(); });
 }
-
-let seen = JSON.stringify(readPrefs());
 
 export function refreshPrefs() {
   const prefs = readPrefs(), now = JSON.stringify(prefs);
