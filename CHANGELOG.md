@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- **Save 30 s** in the viewer's side panel stayed unavailable after you turned on **Save the last 30 s** in **Settings → Captures**: the panel kept the setting it had read before. It now follows it.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

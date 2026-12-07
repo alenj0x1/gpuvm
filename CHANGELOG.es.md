@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- **Guardar 30 s** en el panel lateral del visor seguía sin poder usarse después de activar **Guardar los últimos 30 s** en **Ajustes → Capturas**: el panel se quedaba con el ajuste que había leído antes. Ahora lo sigue.
+
 ## [1.6.0] - 2026-12-07
 
 ### Agregado
