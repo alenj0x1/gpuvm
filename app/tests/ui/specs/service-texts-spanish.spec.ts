@@ -51,7 +51,8 @@ function serviceTexts(): Map<string, string> {
 }
 
 test("every text the service can show a person has Spanish", async () => {
-  const server = await createServer({ configFile: false, root: app, logLevel: "error", server: { middlewareMode: true }, appType: "custom" });
+  // No file watcher: it would walk the whole app folder, Rust build output included, before loading anything.
+  const server = await createServer({ configFile: false, root: app, logLevel: "error", server: { middlewareMode: true, watch: null }, appType: "custom" });
   try {
     const { translateModule } = await server.ssrLoadModule("/src/i18n/index.ts");
     const translated = (message: string) => translateModule(message) !== message;
