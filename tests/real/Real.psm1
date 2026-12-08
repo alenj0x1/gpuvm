@@ -43,6 +43,13 @@ public static class RealWin {
   // Ctrl+Alt+Shift+key, the viewer's shortcuts.
   public static void Combo(byte key) { byte[] mods = {0x11, 0x12, 0x10}; foreach (var m in mods) Key(m, false); Key(key, false); Key(key, true); for (int i = 2; i >= 0; i--) Key(mods[i], true); }
 
+  // Modifiers Windows holds down for every program; a release that never reached Windows leaves one there.
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
+  static readonly int[] HeldVk = { 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C };
+  static readonly string[] HeldName = { "LShift", "RShift", "LCtrl", "RCtrl", "LAlt", "RAlt", "LWin", "RWin" };
+  public static string Held() { var l = new List<string>(); for (int i = 0; i < HeldVk.Length; i++) if ((GetAsyncKeyState(HeldVk[i]) & 0x8000) != 0) l.Add(HeldName[i]); return string.Join(",", l); }
+  public static void ReleaseHeld() { foreach (var vk in HeldVk) if ((GetAsyncKeyState(vk) & 0x8000) != 0) Key((byte)vk, true); }
+
   // Milliseconds since the last mouse or keyboard input of anyone on this desktop.
   public static long IdleMs() { var l = new LASTINPUT { Size = 8 }; GetLastInputInfo(ref l); return (long)(uint)(Environment.TickCount - (int)l.Time); }
 
@@ -374,6 +381,17 @@ function Wait-For([scriptblock]$Condition, [double]$Seconds = 15, [int]$EveryMs 
 
 function Save-Bitmap($Bitmap, [string]$Name) { if ($Bitmap -and $script:Out) { $Bitmap.Save((Join-Path $script:Out "$Name.png")) } }
 
+# What covers a point a click was refused at: the window, its place and kind, and the whole screen saved next to it.
+$script:Refusals = 0
+function Get-CoverAt([int]$X, [int]$Y) {
+    $h = [RealWin]::RootAt($X, $Y)
+    $script:Refusals++
+    $screen = [Windows.Forms.SystemInformation]::VirtualScreen
+    $b = [RealMore]::Grab($screen.X, $screen.Y, $screen.Width, $screen.Height)
+    Save-Bitmap $b "click-refused-$($script:Refusals)"; $b.Dispose()
+    "$([RealWin]::Describe($h)) at $([RealWin]::Rect($h) -join ',') ($(if ([RealWin]::Transparent($h)) { 'an overlay' } else { 'opaque' }), foreground: $([RealWin]::Foreground()); screen in click-refused-$($script:Refusals).png)"
+}
+
 # ---------- the app's windows
 
 # GpuVM's window process with its main window: the largest visible window that isn't a transparent overlay (.NET's
@@ -440,7 +458,7 @@ function Click-InWindow($Element, [IntPtr]$Window, [double]$Seconds = 4) {
         }
         Start-Sleep -Milliseconds 150
     }
-    Write-Real "     click refused: $([RealWin]::Describe([RealWin]::RootAt($x, $y))) is over the target at $x,$y"
+    Write-Real "     click refused: $(Get-CoverAt $x $y) is over the target at $x,$y"
     $false
 }
 
@@ -528,8 +546,18 @@ function Send-ViewerCombo([char]$Key) {
     if (-not $v) { return 'no viewer' }
     if ([RealWin]::GetForegroundWindow() -ne $v.Handle) { return "the keyboard is with $([RealWin]::Foreground())" }
     [RealWin]::Combo([byte]$Key)
+    # Recorded for R98, then let go so one stuck key doesn't turn every later key into a shortcut.
+    $held = Wait-For { -not [RealWin]::Held() } 1 50
+    if (-not $held) {
+        $keys = [RealWin]::Held(); [RealWin]::ReleaseHeld()
+        $still = Wait-For { -not [RealWin]::Held() } 1 50
+        $script:HeldAfterCombo += "Ctrl+Alt+Shift+$Key left $keys held$(if (-not $still) { " (still held after the run let go of them: $([RealWin]::Held()))" })"
+    }
     $null
 }
+
+$script:HeldAfterCombo = @()
+function Get-HeldAfterCombo { $script:HeldAfterCombo }
 
 # ---------- an agent: an MCP session of GpuVM's own server
 
@@ -824,7 +852,7 @@ function Click-Picture([double]$FX, [double]$FY) {
     $v = Get-Viewer
     if (-not $v) { return $false }
     $x = $v.X + [int]($v.W * $FX); $y = $v.Y + [int]($v.H * $FY)
-    if ([RealWin]::RootAt($x, $y) -ne $v.Handle) { Write-Real "     click refused: $([RealWin]::Describe([RealWin]::RootAt($x, $y))) is over the picture at $x,$y"; return $false }
+    if ([RealWin]::RootAt($x, $y) -ne $v.Handle) { Write-Real "     click refused: $(Get-CoverAt $x $y) is over the picture at $x,$y"; return $false }
     [RealWin]::Click($x, $y)
     $true
 }
