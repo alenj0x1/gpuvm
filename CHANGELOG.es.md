@@ -8,6 +8,9 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ## [Sin publicar]
 
+### Cambiado
+- **Ajustes → Servicio → Guardar informe** es más rápido con registros largos: lee solo el final de cada registro, las 3000 líneas que guarda el informe, en lugar del archivo entero. El informe es el mismo.
+
 ### Corregido
 - **restore_point_revert** de un agente nunca encontraba el punto de restauración que nombraba, aun después de que la persona lo permitiera, y respondía que no existía. Ahora lo encuentra por su id o su nombre.
 - Un agente cuya solicitud vencía en GpuVM justo cuando terminaba su espera por tu respuesta recibía que aún no habías respondido y que lo intentara más tarde, aunque la solicitud ya no existía. Ahora recibe que la solicitud venció sin respuesta, como cuando vence mientras el agente espera.

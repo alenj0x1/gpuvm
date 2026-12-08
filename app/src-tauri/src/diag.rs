@@ -28,7 +28,7 @@ pub fn log_ui_error(webview: tauri::WebviewWindow, message: String) {
 }
 
 fn tail(path: &Path, lines: usize) -> String {
-    match std::fs::read(path) {
+    match read_end(path, lines) {
         Ok(bytes) => {
             let text = String::from_utf8_lossy(&bytes);
             let all: Vec<&str> = text.lines().collect();
@@ -36,6 +36,27 @@ fn tail(path: &Path, lines: usize) -> String {
         }
         Err(e) => format!("(couldn't read it: {e})"),
     }
+}
+
+/// The end of the file holding its last `lines` whole lines (or all of it), read backwards in chunks.
+fn read_end(path: &Path, lines: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: u64 = 64 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let mut start = file.seek(SeekFrom::End(0))?;
+    let (mut end, mut newlines) = (Vec::new(), 0);
+    // More newlines than lines: the first, maybe partial, line is left out of the last `lines`.
+    while start > 0 && newlines <= lines {
+        let step = CHUNK.min(start);
+        start -= step;
+        file.seek(SeekFrom::Start(start))?;
+        let mut chunk = vec![0; step as usize];
+        file.read_exact(&mut chunk)?;
+        newlines += chunk.iter().filter(|&&b| b == b'\n').count();
+        chunk.extend_from_slice(&end);
+        end = chunk;
+    }
+    Ok(end)
 }
 
 /// A text file in Downloads with the app's and the service's logs, for the person to look at and attach to a report.
@@ -196,5 +217,77 @@ mod tests {
             return;
         }
         panic!("three reports in a row never fell in the same second");
+    }
+
+    fn whole_file_tail(path: &Path, lines: usize) -> String {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let all: Vec<&str> = text.lines().collect();
+                all[all.len().saturating_sub(lines)..].join("\n")
+            }
+            Err(e) => format!("(couldn't read it: {e})"),
+        }
+    }
+
+    #[test]
+    fn a_tail_is_the_same_as_the_end_of_the_whole_log() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-diag-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pieces: [&[u8]; 9] = [b"plain ascii", "ñandú".as_bytes(), "€ euro".as_bytes(), "🙂 emoji".as_bytes(), b"\xff\xfe bad", b"\xe2\x82 cut", b"\r", b"", b"x"];
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..24 {
+            let mut bytes = Vec::new();
+            let count = [0, 1, 2, 5, 2999, 3000, 3001, 9000][case % 8];
+            for i in 0..count {
+                for _ in 0..next() % 12 {
+                    bytes.extend_from_slice(pieces[(next() % pieces.len() as u64) as usize]);
+                }
+                bytes.extend_from_slice(format!(" {i}").as_bytes());
+                bytes.extend_from_slice(if next() % 3 == 0 { b"\r\n" } else { b"\n" });
+            }
+            if case % 3 == 1 {
+                bytes.extend_from_slice("last line without a newline 🙂".as_bytes());
+            }
+            if case % 5 == 2 {
+                bytes.splice(0..0, std::iter::repeat_n(b'z', 70_000 + case));
+            }
+            let path = dir.join(format!("case-{case}.log"));
+            std::fs::write(&path, &bytes).unwrap();
+            for lines in [0, 1, 2, 3, 100, 2999, TAIL_LINES, 3001, 10_000] {
+                assert_eq!(tail(&path, lines), whole_file_tail(&path, lines), "case {case}, {lines} lines");
+            }
+        }
+        let missing = dir.join("missing.log");
+        assert_eq!(tail(&missing, TAIL_LINES), whole_file_tail(&missing, TAIL_LINES));
+        assert!(tail(&missing, TAIL_LINES).starts_with("(couldn't read it: "));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tail_reads_only_the_end_of_a_long_log() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
+        let path = std::env::temp_dir().join(format!("gpuvm-diag-tail-end-{}.log", std::process::id()));
+        let log: String = (1..=TAIL_LINES * 20).map(|i| format!("line {i:06} of a long log\n")).collect();
+        std::fs::write(&path, &log).unwrap();
+        // Another handle holds the log's first half: reading it fails, so only a tail that never reads it succeeds.
+        let holder = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let mut overlapped = unsafe { std::mem::zeroed() };
+        // SAFETY: locks a byte range of a file this test owns; the handle outlives the call.
+        let locked = unsafe { LockFileEx(holder.as_raw_handle() as _, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, (log.len() / 2) as u32, 0, &mut overlapped) };
+        assert_ne!(locked, 0, "couldn't lock the log's start");
+        let got = tail(&path, TAIL_LINES);
+        drop(holder);
+        let _ = std::fs::remove_file(&path);
+        let want: Vec<String> = (TAIL_LINES * 19 + 1..=TAIL_LINES * 20).map(|i| format!("line {i:06} of a long log")).collect();
+        assert_eq!(got, want.join("\n"));
     }
 }
