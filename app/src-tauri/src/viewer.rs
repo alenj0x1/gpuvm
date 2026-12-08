@@ -217,8 +217,24 @@ fn bring_forward(hwnd: isize, pid: u32) {
         return;
     }
     raise_without_focus(hwnd, false);
-    // SAFETY: a window of the viewer's own process, checked just above.
-    unsafe { SetForegroundWindow(hwnd as _) };
+    if may_take_keyboard(pid) {
+        // SAFETY: a window of the viewer's own process, checked just above.
+        unsafe { SetForegroundWindow(hwnd as _) };
+    }
+}
+
+// The picture gets the keyboard only from GpuVM or from itself: an agent opening it while the person types in another
+// program brings it in front and leaves them the keyboard.
+fn keyboard_to_picture(front: u32, own: u32, viewer: u32) -> bool {
+    front == 0 || front == own || front == viewer
+}
+
+fn may_take_keyboard(viewer_pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut front = 0u32;
+    // SAFETY: reads which process owns the foreground window; none leaves the id at 0.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+    keyboard_to_picture(front, std::process::id(), viewer_pid)
 }
 
 // HWND_TOP is ignored for a program that isn't in front; the topmost round trip isn't.
@@ -262,6 +278,9 @@ fn allow_foreground(pid: u32) {
     #[link(name = "user32")]
     extern "system" {
         fn AllowSetForegroundWindow(pid: u32) -> i32;
+    }
+    if !may_take_keyboard(pid) {
+        return;
     }
     // SAFETY: plain Win32 call with a process id.
     unsafe { AllowSetForegroundWindow(pid) };
@@ -1520,6 +1539,18 @@ fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
         ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) == 0 && pid != std::process::id() && pid != viewer_pid
             && r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top
     })
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    #[test]
+    fn the_picture_takes_the_keyboard_only_from_gpuvm_or_itself() {
+        let (own, viewer, notepad) = (100, 200, 300);
+        assert!(super::keyboard_to_picture(own, own, viewer));
+        assert!(super::keyboard_to_picture(viewer, own, viewer));
+        assert!(super::keyboard_to_picture(0, own, viewer));
+        assert!(!super::keyboard_to_picture(notepad, own, viewer));
+    }
 }
 
 #[cfg(test)]

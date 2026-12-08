@@ -19,6 +19,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Si le devolvías una máquina a su agente (**Volver al agente** o Ctrl+Alt+Shift+A) y volvías a tomar el control a los pocos segundos, con un clic, una tecla o **Tomar el control**, el siguiente **Volver al agente** a veces no hacía nada: la muesca de estado dejaba de decir **Tomaste el control** unos segundos y el agente seguía esperando con la máquina en pausa. GpuVM confundía tu nueva toma de control con la que acababas de terminar. Ahora devolver la máquina funciona siempre, también si presionas Ctrl+Alt+Shift+A justo después del clic o la tecla que tomó el control, antes de que GpuVM pausara al agente.
 - **Desconectar** en **Acciones** del panel lateral cierra la imagen de inmediato: antes, la imagen volvía a crecer a todo el ancho mientras el panel se deslizaba y luego desaparecía.
 - **Desconectar** en **Acciones** del panel lateral cierra la imagen de inmediato, igual que **Inicio** cuando **Al volver a Inicio desde una máquina** está en **Desconectarla**: antes, la imagen volvía a crecer a todo el ancho mientras el panel se deslizaba y luego desaparecía. Cambiar a otra máquina desde **Máquinas** del panel también oculta de inmediato la imagen anterior; antes, seguía en pantalla hasta que se abría la nueva.
+- Cuando un agente abre la imagen de una máquina mientras escribes en otro programa, la imagen pasa al frente y el teclado se queda en tu programa; antes, la imagen te lo quitaba.
 
 ## [1.6.0] - 2026-12-07
 

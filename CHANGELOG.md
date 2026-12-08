@@ -19,6 +19,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - After you gave a machine back to its agent (**Return to agent** or Ctrl+Alt+Shift+A) and took control again within a few seconds, with a click, a key or **Take control**, the next **Return to agent** sometimes did nothing: the status notch stopped saying **You took control** for a few seconds and the agent kept waiting with the machine paused. GpuVM mistook your new take-control for the one you had just ended. Giving the machine back now works every time, also when you press Ctrl+Alt+Shift+A right after the click or key that took control, before GpuVM had paused the agent.
 - **Disconnect** in the side panel's **Actions** closes the picture at once: before, the picture grew back to full width as the panel slid away, and then vanished.
 - **Disconnect** in the side panel's **Actions** closes the picture at once, and so does **Home** when **Going back to Home from a machine** is set to **Disconnect it**: before, the picture grew back to full width as the panel slid away, and then vanished. Switching to another machine from the panel's **Machines** hides the old picture at once too; before, it stayed on screen until the new one opened.
+- When an agent opens a machine's picture while you type in another program, the picture comes in front and the keyboard stays with your program; before, the picture took it.
 
 ## [1.6.0] - 2026-12-07
 
