@@ -374,7 +374,8 @@ export const patterns: [RegExp, string][] = [
   [/^Waiting for Windows on '(.+?)' \((.+?) min; state (.+?), CPU (.+?) %, heartbeat (.+?)\)\. To see its screen: (.+)$/, "Esperando a Windows en '$1' ($2 min; estado $3, CPU $4 %, latido $5). Para ver la pantalla: $6"],
   [/^The VM '(.+?)' didn't get an IP address in (\d+) min\. See its screen with: (.+)$/, "La VM '$1' no obtuvo una dirección IP en $2 min. Mira su pantalla con: $3"],
 
-  [/^Sunshine isn't answering at (.+?)\. Check C:\\GpuVM\\setup\.log inside the VM\. Last error: (.+)$/s, "Sunshine no responde en $1. Revisa C:\\GpuVM\\setup.log dentro de la VM. Último error: $2"],
+  [/^Sunshine isn't answering at (.+?) after (\d+) s\. Check C:\\GpuVM\\setup\.log inside the VM\. Last error: (.+)$/s, "Sunshine no responde en $1 después de $2 s. Revisa C:\\GpuVM\\setup.log dentro de la VM. Último error: $3"],
+  [/^(.+) \(GpuVM waited (\d+) s for the machine to answer again\)$/s, "$1 (GpuVM esperó $2 s a que la máquina volviera a responder)"],
   [/^Sunshine will capture the virtual display \((.+)\)$/, "Sunshine capturará la pantalla virtual ($1)"],
   [/^Sunshine captures the audio from (.+)$/, "Sunshine captura el audio de $1"],
   [/^The VM's display at (.+?) Hz, like your monitor$/, "Pantalla de la VM con $1 Hz, como tu monitor"],
