@@ -238,6 +238,69 @@ fn keyboard_flag(mut msg: Value, keyboard: bool) -> Value {
     msg
 }
 
+#[derive(Debug, PartialEq)]
+enum Placement {
+    // Inside GpuVM's window: GpuVM's main window comes in front of the person's program, the picture right above it,
+    // the overlays above the picture.
+    AboveMain,
+    // Full screen, or a window of its own: the picture on top, the overlays above it.
+    OnTop,
+}
+
+// Told not to take the keyboard, the viewer doesn't raise its window either: the app places it, without activating it.
+fn placement(keyboard: bool, embed: bool, full: bool) -> Option<Placement> {
+    match (keyboard, embed && !full) {
+        (true, _) => None,
+        (false, true) => Some(Placement::AboveMain),
+        (false, false) => Some(Placement::OnTop),
+    }
+}
+
+// The viewer shows its window a moment after the message: placed once it is visible.
+fn place_shown(app: &AppHandle, viewer: &Arc<Viewer>, keyboard: bool, full_soon: bool) {
+    if keyboard {
+        return;
+    }
+    let (app, viewer) = (app.clone(), viewer.clone());
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(1500);
+        let hwnd = loop {
+            let h = viewer.hwnd.load(Ordering::Relaxed);
+            // SAFETY: reads whether a window of the viewer's own process (checked first) is shown.
+            if window_of(h, viewer.child.pid) && unsafe { IsWindowVisible(h as _) } != 0 {
+                break h;
+            }
+            if Instant::now() >= until || !viewer.visible.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let full = full_soon || viewer.full_now.load(Ordering::Relaxed);
+        match placement(false, viewer.embed, full) {
+            Some(Placement::AboveMain) => {
+                crate::raise_main_quietly(&app);
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || raise_embedded(&a));
+                guard_embedded(app);
+            }
+            Some(Placement::OnTop) => {
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    use tauri::Manager;
+                    raise_without_focus(hwnd, false);
+                    for label in [crate::status::LABEL, "agent-dock", "agent-live", crate::overlay::LABEL] {
+                        if let Some(w) = a.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false)) {
+                            crate::overlay::raise_over(&w, hwnd);
+                        }
+                    }
+                });
+            }
+            None => {}
+        }
+    });
+}
+
 fn for_picture(msg: Value, viewer_pid: u32) -> Value {
     keyboard_flag(msg, may_take_keyboard(viewer_pid))
 }
@@ -961,11 +1024,11 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 }
             }
             if kind == "first-frame" && viewer.embed && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                let late = viewer.clone();
+                let (late, app) = (viewer.clone(), app.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(2000));
                     if !late.revealed.load(Ordering::Relaxed) {
-                        reveal(&late);
+                        reveal(&app, &late);
                     }
                 });
             }
@@ -1392,13 +1455,15 @@ fn take_raise(viewer: &Viewer) -> bool {
     viewer.raise_until.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|until| Instant::now() < until)
 }
 
-fn reveal(viewer: &Viewer) {
+fn reveal(app: &AppHandle, viewer: &Arc<Viewer>) {
     allow_raise(viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     announce_cover();
     viewer.revealed.store(true, Ordering::Relaxed);
     allow_foreground(viewer.child.pid);
-    send_raw(viewer, &for_picture(json!({ "type": "reveal", "fullscreen": viewer.full_screen }), viewer.child.pid));
+    let keyboard = may_take_keyboard(viewer.child.pid);
+    send_raw(viewer, &keyboard_flag(json!({ "type": "reveal", "fullscreen": viewer.full_screen }), keyboard));
+    place_shown(app, viewer, keyboard, viewer.full_screen);
 }
 
 #[tauri::command]
@@ -1407,7 +1472,7 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
     set_background(&vm, false);
     crate::agent::picture_shown(&vm);
     if !viewer.visible.load(Ordering::Relaxed) {
-        reveal(&viewer);
+        reveal(&app, &viewer);
         to_second(&vm, &json!({ "type": "show" }));
         if let Some(second) = seconds().as_ref().and_then(|v| v.get(&vm).cloned()) {
             let hwnd = second.hwnd.load(Ordering::Relaxed);
@@ -1576,6 +1641,16 @@ mod keyboard_tests {
         }
         assert_eq!(super::keyboard_flag(json!({ "type": "quit" }), false), json!({ "type": "quit" }));
     }
+
+    #[test]
+    fn a_picture_that_leaves_the_keyboard_is_placed_by_the_app_above_gpuvm() {
+        use super::Placement::*;
+        assert_eq!(super::placement(true, true, false), None);
+        assert_eq!(super::placement(true, false, true), None);
+        assert_eq!(super::placement(false, true, false), Some(AboveMain));
+        assert_eq!(super::placement(false, true, true), Some(OnTop));
+        assert_eq!(super::placement(false, false, false), Some(OnTop));
+    }
 }
 
 #[cfg(test)]
@@ -1617,9 +1692,11 @@ pub async fn viewer_show(app: AppHandle, vm: String) -> Result<(), String> {
     allow_raise(&viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     viewer.revealed.store(true, Ordering::Relaxed);
-    if !send_raw(&viewer, &for_picture(json!({ "type": "show" }), viewer.child.pid)) {
+    let keyboard = may_take_keyboard(viewer.child.pid);
+    if !send_raw(&viewer, &keyboard_flag(json!({ "type": "show" }), keyboard)) {
         return Err("The viewer didn't respond.".into());
     }
+    place_shown(&app, &viewer, keyboard, false);
     let hwnd = viewer.hwnd.load(Ordering::Relaxed);
     if viewer.full_now.load(Ordering::Relaxed) && hwnd != 0 && take_raise(&viewer) {
         bring_forward(hwnd, viewer.child.pid);
