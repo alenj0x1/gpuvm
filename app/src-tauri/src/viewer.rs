@@ -229,6 +229,19 @@ fn keyboard_to_picture(front: u32, own: u32, viewer: u32) -> bool {
     front == 0 || front == own || front == viewer
 }
 
+// The viewer raises and activates its window on show, reveal and focus; with "activate": false it shows it without
+// taking the keyboard and leaves the placing to the app.
+fn keyboard_flag(mut msg: Value, keyboard: bool) -> Value {
+    if !keyboard && matches!(msg["type"].as_str(), Some("show" | "reveal" | "focus")) {
+        msg["activate"] = json!(false);
+    }
+    msg
+}
+
+fn for_picture(msg: Value, viewer_pid: u32) -> Value {
+    keyboard_flag(msg, may_take_keyboard(viewer_pid))
+}
+
 fn may_take_keyboard(viewer_pid: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let mut front = 0u32;
@@ -304,6 +317,7 @@ fn seconds() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 
 fn to_second(vm: &str, msg: &Value) {
     let Some(viewer) = seconds().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    let msg = &for_picture(msg.clone(), viewer.child.pid);
     if msg["type"] == "quit" {
         viewer.replaced.store(true, Ordering::Relaxed);
     }
@@ -818,7 +832,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 }
                 // Full screen on its monitor, taking the mouse, once it has a picture.
                 if msg["type"] == "first-frame" && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                    send_raw(&viewer, &json!({ "type": "reveal", "fullscreen": true }));
+                    send_raw(&viewer, &for_picture(json!({ "type": "reveal", "fullscreen": true }), viewer.child.pid));
                     let late = viewer.clone();
                     std::thread::spawn(move || {
                         for wait in [300, 700, 1500] {
@@ -1118,7 +1132,7 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
     }
     let already = viewers().as_ref().and_then(|v| v.get(vm).cloned());
     if let Some(existing) = already {
-        send_raw(&existing, &json!({ "type": "focus" }));
+        send_raw(&existing, &for_picture(json!({ "type": "focus" }), existing.child.pid));
         return Ok(());
     }
     let exe = viewer_path().ok_or("GpuVM's viewer isn't installed.")?;
@@ -1314,6 +1328,7 @@ pub fn send_to(vm: &str, msg: &Value) -> Result<(), String> {
     if kind == "fullscreen" {
         allow_raise(&viewer);
     }
+    let msg = &for_picture(msg.clone(), viewer.child.pid);
     if send_raw(&viewer, msg) { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
@@ -1383,7 +1398,7 @@ fn reveal(viewer: &Viewer) {
     announce_cover();
     viewer.revealed.store(true, Ordering::Relaxed);
     allow_foreground(viewer.child.pid);
-    send_raw(viewer, &json!({ "type": "reveal", "fullscreen": viewer.full_screen }));
+    send_raw(viewer, &for_picture(json!({ "type": "reveal", "fullscreen": viewer.full_screen }), viewer.child.pid));
 }
 
 #[tauri::command]
@@ -1551,6 +1566,16 @@ mod keyboard_tests {
         assert!(super::keyboard_to_picture(0, own, viewer));
         assert!(!super::keyboard_to_picture(notepad, own, viewer));
     }
+
+    #[test]
+    fn the_viewer_is_told_not_to_take_the_keyboard_only_when_it_must_not() {
+        use serde_json::json;
+        for kind in ["show", "reveal", "focus"] {
+            assert_eq!(super::keyboard_flag(json!({ "type": kind }), false), json!({ "type": kind, "activate": false }));
+            assert_eq!(super::keyboard_flag(json!({ "type": kind }), true), json!({ "type": kind }));
+        }
+        assert_eq!(super::keyboard_flag(json!({ "type": "quit" }), false), json!({ "type": "quit" }));
+    }
 }
 
 #[cfg(test)]
@@ -1592,7 +1617,7 @@ pub async fn viewer_show(app: AppHandle, vm: String) -> Result<(), String> {
     allow_raise(&viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     viewer.revealed.store(true, Ordering::Relaxed);
-    if !send_raw(&viewer, &json!({ "type": "show" })) {
+    if !send_raw(&viewer, &for_picture(json!({ "type": "show" }), viewer.child.pid)) {
         return Err("The viewer didn't respond.".into());
     }
     let hwnd = viewer.hwnd.load(Ordering::Relaxed);
