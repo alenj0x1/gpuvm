@@ -9,7 +9,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ## [Sin publicar]
 
 ### Cambiado
-- El dock de solicitudes muestra las palabras del agente sin la línea vertical a su lado.
+- El dock de solicitudes y la página **Agentes** muestran las palabras del agente sin la línea vertical a su lado.
 
 ## [1.6.0] - 2026-12-07
 

@@ -9,7 +9,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ## [Unreleased]
 
 ### Changed
-- The request dock shows the agent's own words without the vertical line beside them.
+- The request dock and the **Agents** page show the agent's own words without the vertical line beside them.
 
 ## [1.6.0] - 2026-12-07
 
