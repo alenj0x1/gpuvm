@@ -61,7 +61,6 @@ pub async fn save_diagnostics() -> Result<String, String> {
 
 fn write_report(dir: &Path, local: &Path, data: &Path, service: &str) -> Result<PathBuf, String> {
     let (now, file_stamp) = stamp();
-    let path = dir.join(format!("GpuVM-report-{file_stamp}.txt"));
     let mut out = format!(
         "GpuVM {} diagnostics report\nCreated {now}\nWindows build {}\nService: {service}\n",
         env!("CARGO_PKG_VERSION"),
@@ -70,8 +69,21 @@ fn write_report(dir: &Path, local: &Path, data: &Path, service: &str) -> Result<
     for (title, file) in [("App (app.log)", local.join("app.log")), ("Service (host.log)", data.join("host.log")), ("Power (power.log)", data.join("power.log"))] {
         out.push_str(&format!("\n===== {title}: {} =====\n{}\n", file.display(), tail(&file, TAIL_LINES)));
     }
-    std::fs::write(&path, out).map_err(|e| format!("Couldn't save the report: {e}"))?;
-    Ok(path)
+    save_new(dir, &file_stamp, &out).map_err(|e| format!("Couldn't save the report: {e}"))
+}
+
+/// Never over an earlier report: another one in the same second is `GpuVM-report-<stamp> (2).txt`, and so on.
+fn save_new(dir: &Path, file_stamp: &str, text: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let mut n = 1;
+    loop {
+        let path = dir.join(if n == 1 { format!("GpuVM-report-{file_stamp}.txt") } else { format!("GpuVM-report-{file_stamp} ({n}).txt") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn windows_build() -> String {
@@ -155,5 +167,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let err = write_report(&root.join("no-such-folder"), &root, &root, "missing").unwrap_err();
         assert!(err.starts_with("Couldn't save the report: "), "{err}");
+    }
+
+    #[test]
+    fn reports_saved_in_the_same_second_each_keep_their_own_file() {
+        let root = std::env::temp_dir().join(format!("gpuvm-diag-same-second-{}", std::process::id()));
+        let created = |text: &str| text.lines().nth(1).unwrap_or_default().to_string();
+        for _ in 0..20 {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let saved: Vec<(PathBuf, String)> = (0..3).map(|_| {
+                let path = write_report(&root, &root, &root, "running").unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                (path, text)
+            }).collect();
+            // The three must share one second for the names to collide; a run across a second boundary starts over.
+            if saved.iter().any(|(_, text)| created(text) != created(&saved[0].1)) {
+                continue;
+            }
+            let first = saved[0].0.file_stem().unwrap().to_string_lossy().to_string();
+            let names: Vec<String> = saved.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+            assert_eq!(names, [format!("{first}.txt"), format!("{first} (2).txt"), format!("{first} (3).txt")]);
+            for (path, text) in &saved {
+                assert_eq!(&std::fs::read_to_string(path).unwrap(), text, "{} was overwritten", path.display());
+            }
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        panic!("three reports in a row never fell in the same second");
     }
 }
