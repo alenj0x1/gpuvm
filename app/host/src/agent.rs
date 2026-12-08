@@ -3467,4 +3467,69 @@ pub(crate) mod tests {
         let after = command("New-GpuVMAgentRequest", &json!({ "Name": "Task3", "Connection": conn_next, "Kind": "network" }), &mut next);
         assert_eq!(code(after), "killed", "a session the person stopped gets nothing more, granted or not");
     }
+
+    fn approval_timeout() -> Value {
+        command("Get-GpuVMAgentSettings", &json!({}), &mut person()).unwrap()["approvalTimeoutSec"].clone()
+    }
+
+    fn lasts_ms(id: &str) -> u64 {
+        let r = shown(id);
+        r["expiresAt"].as_u64().unwrap() - r["createdAt"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn the_time_to_answer_never_goes_below_the_service_s_minimum() {
+        let agents = TestAgents::new();
+        agents.machine("Time1", "9d4c3f6b-5e7a-4b8c-9d2e-3f4a5b6c7d8e");
+        let set = |n: Value| code(command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": n }), &mut person()));
+        assert_eq!(approval_timeout(), 600, "ten minutes until the person picks another");
+        assert_eq!(set(json!(9)), "bad_request");
+        assert_eq!(approval_timeout(), 600, "a refused time isn't saved");
+        assert_eq!(set(json!(60)), "ok");
+        assert_eq!(approval_timeout(), 60);
+        assert_eq!(set(json!(10)), "ok");
+        assert_eq!(approval_timeout(), 10);
+
+        std::fs::write(agents.0.join("settings.json"), r#"{"approvalTimeoutSec": 3}"#).unwrap();
+        assert_eq!(approval_timeout(), 10, "a time written below the minimum is read as the minimum");
+        let mut a = Ctx::new(std::ptr::null_mut(), 530, false);
+        let connected = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut a).unwrap();
+        assert_eq!(connected["settings"]["approvalTimeoutSec"], 10, "what a connecting agent is told");
+        let conn = connected["connection"].as_str().unwrap().to_string();
+        take(&mut a, &conn, "Time1");
+        assert_eq!(lasts_ms(&ask(&mut a, &conn, "Time1", "other")), 10_000);
+        let short = command("New-GpuVMAgentRequest", &json!({ "Name": "Time1", "Connection": conn, "Kind": "other", "TimeoutSec": 1 }), &mut a).unwrap();
+        assert_eq!(lasts_ms(short["requestId"].as_str().unwrap()), 10_000, "an agent can't ask for less either");
+    }
+
+    #[cfg(feature = "fake-platform")]
+    #[test]
+    fn an_unanswered_request_ends_as_not_answered_when_its_time_runs_out() {
+        use crate::hcs::fake_platform as fake;
+        let agents = TestAgents::new();
+        agents.machine("Time2", "0e5d4a7c-6f8b-4c9d-8e3f-4a5b6c7d8e9f");
+        command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": 60 }), &mut person()).unwrap();
+        let (mut a, conn) = session(540);
+        take(&mut a, &conn, "Time2");
+
+        let unanswered = ask(&mut a, &conn, "Time2", "other");
+        assert_eq!(lasts_ms(&unanswered), 60_000, "the person's time to answer");
+        fake::advance(Duration::from_millis(59_999));
+        assert_eq!(shown(&unanswered)["state"], "pending");
+        assert_eq!(get_clients(Some(&conn))[0]["state"], "waiting");
+        fake::advance(Duration::from_millis(1));
+        assert_eq!(shown(&unanswered)["state"], "expired");
+        assert_ne!(get_clients(Some(&conn))[0]["state"], "waiting", "the session no longer waits for the person");
+        let late = command("Resolve-GpuVMAgentRequest", &json!({ "Id": unanswered, "Allow": true }), &mut person());
+        assert_eq!(code(late), "bad_request", "an answer after the time is refused");
+        assert_eq!(shown(&unanswered)["state"], "expired");
+
+        let withdrawn = ask(&mut a, &conn, "Time2", "other");
+        fake::advance(Duration::from_secs(30));
+        command("Revoke-GpuVMAgentRequest", &json!({ "Id": withdrawn, "Connection": conn }), &mut a).unwrap();
+        assert_eq!(shown(&withdrawn)["state"], "withdrawn");
+        assert_eq!(code(command("Resolve-GpuVMAgentRequest", &json!({ "Id": withdrawn, "Allow": true }), &mut person())), "bad_request");
+        fake::advance(Duration::from_secs(60));
+        assert_eq!(shown(&withdrawn)["state"], "withdrawn", "a withdrawn request stays withdrawn");
+    }
 }
