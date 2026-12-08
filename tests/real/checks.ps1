@@ -23,15 +23,18 @@ $script:CheckIds = [ordered]@{
     R19 = 'a request while the picture is hidden shows a Windows notification with its text'
     R20 = 'the notification goes when the request ends'
     R21 = 'person input: an administrator prompt in the machine shows GpuVM''s card, and a click on Deny answers it'
-    R22 = 'open_viewer brings the picture back'
+    R22 = 'open_viewer brings the picture back in front of the window the person is typing in, which keeps the keyboard'
     R23 = 'destroy removes the disposable, its folder and its disk'
     R24 = 'restore_point_create saves a restore point of a kept machine'
-    R25 = 'restore_point_revert, once allowed, takes the disk back: the later file is gone, the earlier one is there'
+    R25 = 'restore_point_revert, once allowed, keeps how it was as a new point and takes the disk back: the later file is gone, the earlier one is there'
     R26 = 'the kept machine is deleted with its disk'
     R27 = 'nothing the run made is left'
     R28 = 'host.log: no unexpected errors during the run'
-    R29 = 'app.log: no unexpected errors during the run'
+    R29 = 'app.log: the running GpuVM''s start line is there, and no unexpected errors during the run'
 }
+. (Join-Path $PSScriptRoot 'checks-guest.ps1')
+. (Join-Path $PSScriptRoot 'checks-viewer.ps1')
+. (Join-Path $PSScriptRoot 'checks-app.ps1')
 
 # Names this layer gives its machines; leftovers with them are always this layer's.
 $script:MinePattern = '^e2e-(gpu|rp)-[0-9a-f]{6}$'
@@ -129,9 +132,9 @@ function Invoke-Preflight([string]$Template, [double]$MemoryGB) {
 
 # ---------- the run
 
-function Invoke-RealRun([string]$Exe, [string]$Template) {
+function Invoke-RealRun([string]$Exe, [string]$Template, [string[]]$Only = @()) {
     $tag = '{0:x6}' -f (Get-Random -Maximum 0xFFFFFF)
-    $S = [pscustomobject]@{ Mcp = $null; Vm = "e2e-gpu-$tag"; Rp = "e2e-rp-$tag"; Tag = $tag; Template = $Template; Out = (Get-RealOut); Hidden = $false; ShownAt = [datetime]::MinValue; Expected = [System.Collections.Generic.List[string]]::new() }
+    $S = [pscustomobject]@{ Mcp = $null; Vm = "e2e-gpu-$tag"; Rp = "e2e-rp-$tag"; Tag = $tag; Template = $Template; Out = (Get-RealOut); Exe = $Exe; Hidden = $false; ShownAt = [datetime]::MinValue; Expected = [System.Collections.Generic.List[string]]::new(); Restore = [System.Collections.Generic.List[string]]::new(); Settings = [ordered]@{}; Started = (Get-Date) }
     $logs = @(
         [pscustomobject]@{ Name = 'host.log'; Path = 'C:\ProgramData\GpuVM\host.log'; From = 0; Seen = 0 }
         [pscustomobject]@{ Name = 'app.log'; Path = (Join-Path $env:LOCALAPPDATA 'GpuVM\app.log'); From = 0; Seen = 0 }
@@ -144,21 +147,32 @@ function Invoke-RealRun([string]$Exe, [string]$Template) {
         'GPU' = { Test-GuestGpu $S }
         'mock drift' = { Test-MockDrift $S }
         'network' = { Test-Network $S }
+        'guest security' = { Test-GuestSecurity $S }
+        'games mode' = { Test-GamesMode $S }
         'viewer' = { Test-Viewer $S }
+        'agent tools' = { Test-AgentTools $S }
         'person input' = { Test-PersonInput $S }
         'notification' = { Test-Notification $S }
         'admin prompt' = { Test-AdminPrompt $S }
+        'time to answer' = { Test-TimeToAnswer $S }
         'picture back' = { Test-PictureBack $S }
+        'pages' = { Test-Pages $S }
+        'tray' = { Test-Tray $S }
         'destroy' = { Test-Destroy $S }
         'restore point' = { Test-RestorePoint $S }
+        'service' = { Test-ServiceStopStart $S }
+        'app at the end' = { Test-AppAtEnd $S }
     }
+    $S | Add-Member -NotePropertyName Steps -NotePropertyValue ([System.Collections.Generic.List[object]]::new())
     try {
         $S.Mcp = Start-Mcp $Exe 'Real layer' (Join-Path $S.Out 'mcp.log')
         foreach ($name in $steps.Keys) {
+            if ($Only.Count -and $name -notin @('installed app', 'agent machine') -and $Only -notcontains $name) { continue }
             $started = Get-Date
             try { & $steps[$name] }
             catch { Write-Real "     step '$name' stopped: $($_.Exception.Message) ($($_.InvocationInfo.ScriptLineNumber))"; Add-Content -LiteralPath (Join-Path $S.Out 'errors.txt') -Value "$name`: $($_ | Out-String)" }
             Show-NewLogErrors $logs
+            $S.Steps.Add([pscustomobject]@{ Step = $name; Seconds = [int]((Get-Date) - $started).TotalSeconds })
             Write-Real ("     {0}: {1:N0} s" -f $name, ((Get-Date) - $started).TotalSeconds)
             if ($name -eq 'agent machine' -and -not $S.Ready) { break }
         }
@@ -167,9 +181,14 @@ function Invoke-RealRun([string]$Exe, [string]$Template) {
         Close-Run $S
     }
     Test-Teardown $S
-    # Every id the run didn't reach is a failure.
+    $S.Steps | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $S.Out 'steps.json')
+    if ($S.Restore.Count) { Write-Real "     settings changed and put back: $($S.Restore -join '; ')" }
+    # Every id the run didn't reach is a failure (a run of chosen steps marks the others not run).
     $seen = @((Get-RealResults) | ForEach-Object Id)
-    foreach ($id in $script:CheckIds.Keys) { if ($seen -notcontains $id) { Pass $id $false 'not reached' } }
+    foreach ($id in $script:CheckIds.Keys) {
+        if ($seen -contains $id) { continue }
+        if ($Only.Count) { NotRun $id $script:CheckIds[$id] 'not in the chosen steps' } else { Pass $id $false 'not reached' }
+    }
 }
 
 function Test-InstalledApp($S) {
@@ -284,78 +303,26 @@ function Open-ViewerTimed($S, [string]$Machine, [int]$WaitSeconds, [string]$Name
 }
 
 function Test-Viewer($S) {
+    # The last 30 s are kept from the start, so Ctrl+Alt+Shift+B has them later.
+    $replay = Set-Pref $S 'last 30 s' 'On'
+    if ($replay) { Write-Real "     $replay" }
     $timed = Open-ViewerTimed $S $S.Vm 300 'viewer-open'
     $r = $timed.Result; $took = $timed.Seconds
     $seen = Wait-For { Test-PictureOnScreen } 15
     if ($seen) { $S.ShownAt = Get-Date }
+    $cover = if (-not $seen) { "; $(Get-PictureCover)" }
     $p = Wait-For { $x = Get-ViewerPicture; if (Test-LivePicture $x) { $x } } 15 1000
     if (-not $p) { $p = Get-ViewerPicture }
     Save-Bitmap $(if ($p) { $p.Bitmap }) 'viewer-open'
-    Pass R14 ($r.Text -match 'now sees|already shows' -and $seen -and (Test-LivePicture $p)) ("{0} (in {3} s, {4} viewer start(s)); on screen: {1}; window capture {2}" -f $r.Text, [bool]$seen, $(if ($p) { "{0}x{1} dark {2:P0}, {3} colors, spread {4:N0}" -f $p.W, $p.H, $p.Dark, $p.Colors, $p.Spread } else { 'none' }), $took, $timed.Launches)
+    Pass R14 ($r.Text -match 'now sees|already shows' -and $seen -and (Test-LivePicture $p)) ("{0} (in {3} s, {4} viewer start(s)); on screen: {1}; window capture {2}{5}" -f $r.Text, [bool]$seen, $(if ($p) { "{0}x{1} dark {2:P0}, {3} colors, spread {4:N0}" -f $p.W, $p.H, $p.Dark, $p.Colors, $p.Spread } else { 'none' }), $took, $timed.Launches, $cover)
+    Test-ViewerLog $S
 
     $box = try { Invoke-GpuVMCli Get-GpuVMViewerSandbox @{ Name = $S.Vm } | ConvertTo-Json -Compress -Depth 5 } catch { "$($_.Exception.Message)" }
     $v = Get-Viewer
     $ac = if ($v) { [RealToken]::AppContainer($v.Pid) } else { -1 }
     $il = if ($v) { [RealToken]::Integrity($v.Pid) } else { -1 }
     Pass R15 ($box -match 'GpuVM\.Viewer\.[0-9a-fA-F]{8,}' -and $ac -eq 1 -and $il -eq 0x1000) ("sandbox {0}; viewer pid {1}: AppContainer {2}, integrity 0x{3:X}" -f $box, $(if ($v) { $v.Pid }), $ac, $il)
-}
-
-# Which way the person takes control (Settings > Agents), as the app's page saved it.
-function Get-TakeControlPref {
-    $dir = Join-Path $env:LOCALAPPDATA "$(Get-AppId)\EBWebView\Default\Local Storage\leveldb"
-    foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object Extension -in '.log', '.ldb' | Sort-Object LastWriteTime -Descending)) {
-        # The browser keeps the file open: read it shared.
-        $fs = [IO.FileStream]::new($f.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
-        try { $buf = [byte[]]::new($fs.Length); $null = $fs.Read($buf, 0, $buf.Length) } finally { $fs.Dispose() }
-        $text = [Text.Encoding]::Latin1.GetString($buf) -replace "`0", ''
-        $m = [regex]::Matches($text, '"takeControl":"(\w+)"')
-        if ($m.Count) { return $m[$m.Count - 1].Groups[1].Value }
-    }
-    'input'
-}
-
-function Test-Paused($S) { (Invoke-Tool $S.Mcp 'list_machines' @{} 30).Text -match "$([regex]::Escape($S.Vm))[^\n]*paused" }
-
-# The person's real mouse and keyboard, for a few seconds: once they have left them alone.
-function Test-PersonInput($S) {
-    if (-not (Wait-PersonQuiet 5 60)) {
-        foreach ($id in 'R16', 'R17', 'R18') { NotRun $id $script:CheckIds[$id] 'the mouse or keyboard was in use for a minute' }
-        $S | Add-Member -NotePropertyName Hidden -NotePropertyValue $false -Force
-        return
-    }
-    $mode = Get-TakeControlPref
-    # The app takes input as the person's only 4 s after the picture showed (before, it is the viewer settling), and it
-    # starts watching for it at its next round (1 s while an agent holds a viewed machine).
-    $null = Wait-For { ((Get-Date) - $S.ShownAt).TotalSeconds -ge 6 } 10
-    $v = Get-Viewer
-    $pt = if ($v) { @(($v.X + [int]($v.W * 0.5)), ($v.Y + [int]($v.H * 0.45))) } else { @(0, 0) }
-    if ($mode -eq 'button') {
-        $b = Wait-For { $n = Get-Notch; if ($n) { $e = Find-Named $n.Root '^\W*(Take control|Tomar el control)\W*$' ([Windows.Automation.ControlType]::Button); if ($e) { [pscustomobject]@{ E = $e; W = $n.Window } } } } 5
-        $clicked = $b -and (Click-InWindow $b.E $b.W)
-    }
-    else {
-        $clicked = $v -and (Test-PictureOnScreen) -and [RealWin]::RootAt($pt[0], $pt[1]) -eq $v.Handle
-        if ($clicked) { [RealWin]::Click($pt[0], $pt[1]) }
-    }
-    $n = Wait-Notch $script:Control 8
-    $paused = Test-Paused $S
-    Pass R16 ($clicked -and $n -and $n.Text -match $script:Control -and $paused) "take control by $mode; clicked: $([bool]$clicked); notch: $($n.Text); list_machines paused: $paused"
-
-    # The agent waits for the person, as it would after being paused; Ctrl+Alt+Shift+A goes to the picture, which has
-    # the keyboard after the click. A wait that reached the service after the hand-back answers that the machine isn't
-    # paused: the hand-back is then read from the pause being gone.
-    if ($mode -eq 'button' -and $v) { $null = [RealWin]::Front($v.Handle) }
-    $wait = Start-Tool $S.Mcp 'wait_for_person' @{ machine = $S.Vm; waitSeconds = 15 }
-    $sent = Send-ViewerCombo 'A'
-    $back = Read-Tool $S.Mcp $wait 25
-    $still = Test-Paused $S
-    $handed = $back.Text -match 'handed .* back|te devolvi' -or ($back.Text -match "isn't paused" -and -not $back.Error)
-    Pass R17 ($paused -and -not $sent -and $handed -and -not $still) "$(if ($sent) { "not sent: $sent; " })wait_for_person: $($back.Text); still paused: $still"
-
-    $sent = Send-ViewerCombo 'H'
-    $hidden = Wait-For { -not (Test-PictureOnScreen) } 8
-    $S.Hidden = [bool]$hidden
-    Pass R18 (-not $sent -and $hidden) "$(if ($sent) { "not sent: $sent; " })picture on screen: $(Test-PictureOnScreen)"
+    Test-PausedPicture $S
 }
 
 # Without the person's input, the picture is hidden through the title bar's Home (UI Automation) so the steps that
@@ -371,9 +338,13 @@ function Hide-PictureWithoutInput($S) {
 function Test-Notification($S) {
     Hide-PictureWithoutInput $S
     $title = "Real layer notification $($S.Tag)"
-    $id = Start-Tool $S.Mcp 'request_approval' @{ machine = $S.Vm; kind = 'other'; title = $title; reason = 'Checks the Windows notification.'; waitSeconds = 12 }
+    $id = Start-Tool $S.Mcp 'request_approval' @{ machine = $S.Vm; kind = 'other'; title = $title; reason = 'Checks the Windows notification.'; waitSeconds = 18 }
     $toast = Wait-For { @(Get-GpuVMToasts | Where-Object { $_ -match [regex]::Escape($title) }) | Select-Object -First 1 } 10 500
     Pass R19 ($toast -and $toast -match [regex]::Escape($S.Vm) -and $toast -match 'Real layer') "picture hidden: $($S.Hidden); notification: $(if ($toast) { $toast } else { "none of: $((Get-GpuVMToasts) -join ' / ')" })"
+    $shown = Wait-For { Test-ToastOnScreen } 5
+    $missing = 0
+    for ($i = 0; $i -lt 10; $i++) { Start-Sleep -Seconds 1; if (-not (Test-ToastOnScreen)) { $missing++ } }
+    Pass R92 ($shown -and -not $missing) "on screen: $([bool]$shown); missing in $missing of 10 samples, one a second"
     $answer = Read-Tool $S.Mcp $id 30
     $gone = Wait-For { -not @(Get-GpuVMToasts | Where-Object { $_ -match [regex]::Escape($title) }).Count } 10 500
     Pass R20 ($toast -and $gone) "request: $($answer.Text)"
@@ -415,19 +386,13 @@ function Test-AdminPrompt($S) {
     }
 }
 
-function Test-PictureBack($S) {
-    $r = Invoke-Tool $S.Mcp 'open_viewer' @{ machine = $S.Vm; waitSeconds = 60 } 80
-    $seen = Wait-For { Test-PictureOnScreen } 15
-    $p = Wait-For { $x = Get-ViewerPicture; if (Test-LivePicture $x) { $x } } 15 1000
-    if (-not $p) { $p = Get-ViewerPicture }
-    Save-Bitmap $(if ($p) { $p.Bitmap }) 'viewer-back'
-    Pass R22 ($r.Text -match 'now sees|already shows' -and $seen -and (Test-LivePicture $p)) ("{0}; on screen: {1}; window capture {2}" -f $r.Text, [bool]$seen, $(if ($p) { "dark {0:P0}, {1} colors, spread {2:N0}" -f $p.Dark, $p.Colors, $p.Spread } else { 'none' }))
-}
-
 function Test-Destroy($S) {
     $folder = Join-Path (Get-MachinesRoot) $S.Vm
     $disks = @(Get-ChildItem -LiteralPath $folder -Filter *.vhdx -File -ErrorAction SilentlyContinue | ForEach-Object FullName)
-    $r = Invoke-Tool $S.Mcp 'destroy' @{ machine = $S.Vm } 60
+    $m = Measure-Flash 'the agent destroying its machine' { Invoke-Tool $S.Mcp 'destroy' @{ machine = $S.Vm } 60 } 3000
+    $r = $m.Result
+    $left = Wait-For { @(Get-AppWindows | Where-Object { (Get-Texts (Get-Element $_.Handle)) -match [regex]::Escape($S.Vm) }).Count + @(Get-CimInstance Win32_Process -Filter "Name = 'GpuVMViewer.exe'" | Where-Object { $_.CommandLine -match [regex]::Escape($S.Vm) }).Count -eq 0 } 15 500
+    Pass R78 ($m.Ok -and $left) "$($m.Detail); its windows and viewer gone: $([bool]$left)"
     $gone = Wait-For { -not @(Get-Machines | Where-Object name -eq $S.Vm).Count -and -not (Test-Path -LiteralPath $folder) } 120 1000
     $left = @($disks | Where-Object { Test-Path -LiteralPath $_ })
     Pass R23 ($r.Text -match 'being shut down and deleted' -and $gone -and $disks.Count -and -not $left.Count) "$($r.Text); listed or folder left: $(-not $gone); disks before $($disks.Count), left $($left.Count)"
@@ -457,26 +422,41 @@ function Test-RestorePoint($S) {
     $a = Invoke-Tool $S.Mcp 'write_file' @{ machine = $S.Rp; path = "Desktop\after-$($S.Tag).txt"; content = 'after' } 60
     # The person allows the revert on the dock over the picture (through UI Automation: not the input being tested).
     $o = (Open-ViewerTimed $S $S.Rp 300 'viewer-rp').Result
+    Test-NoGpuPicture $S
+    $pointsOf = { @(try { (Invoke-GpuVMCli Get-GpuVMRestorePoint @{ Name = $S.Rp }).points } catch { }) }
+    $n0 = @(& $pointsOf).Count
     $id = Start-Tool $S.Mcp 'restore_point_revert' @{ machine = $S.Rp; point = "real-$($S.Tag)"; reason = "Real layer $($S.Tag)" }
     $allow = Wait-For { Find-DockAllow ([regex]::Escape("real-$($S.Tag)")) } 30 500
     $allowed = $allow -and (Invoke-Element $allow)
     $rv = Read-Tool $S.Mcp $id 420
+    $now = @(& $pointsOf)
+    $kept = @($now | Where-Object { $_.label -match '^Before going back' }).Count -eq 1 -and $now.Count -eq $n0 + 1
     $after = Invoke-Tool $S.Mcp 'read_file' @{ machine = $S.Rp; path = "Desktop\after-$($S.Tag).txt" } 60
     $before = Invoke-Tool $S.Mcp 'read_file' @{ machine = $S.Rp; path = "Desktop\before-$($S.Tag).txt" } 60
-    Pass R25 ($allowed -and $rv.Text -match 'is back at' -and $after.Error -and -not $before.Error -and $before.Text -match 'before') "write after: $($a.Text); viewer: $($o.Text); allowed on the dock: $([bool]$allowed); revert: $($rv.Text); after.txt: $($after.Text); before.txt: $($before.Text)"
+    Pass R25 ($allowed -and $rv.Text -match 'is back at' -and $kept -and $after.Error -and -not $before.Error -and $before.Text -match 'before') "write after: $($a.Text); viewer: $($o.Text); allowed on the dock: $([bool]$allowed); revert: $($rv.Text); points $n0 -> $($now.Count): $(($now | ForEach-Object label) -join ', '); after.txt: $($after.Text); before.txt: $($before.Text)"
+    Remove-RpMachine $S
 }
 
 # Closes what the run opened; the kept machine is deleted here (R26), whatever happened before.
-function Close-Run($S) {
-    if ($S.Mcp -and $S.Vm -and @(Get-Machines | Where-Object name -eq $S.Vm).Count) { $null = Invoke-Tool $S.Mcp 'destroy' @{ machine = $S.Vm; force = $true } 60 }
+function Remove-RpMachine($S) {
     $rp = @(Get-Machines | Where-Object name -eq $S.Rp)
-    if ($rp.Count) {
-        $null = Invoke-Tool $S.Mcp 'release_machine' @{ machine = $S.Rp } 30
-        $folder = Join-Path (Get-MachinesRoot) $S.Rp
-        Remove-TestMachine $rp[0]
-        $gone = Wait-For { -not @(Get-Machines | Where-Object name -eq $S.Rp).Count -and -not (Test-Path -LiteralPath $folder) } 120 1000
-        Pass R26 ([bool]$gone) "machine listed: $([bool]@(Get-Machines | Where-Object name -eq $S.Rp).Count); folder left: $(Test-Path -LiteralPath $folder)"
+    if (-not $rp.Count) { return }
+    if ($S.Mcp -and -not $S.Mcp.Process.HasExited) { $null = Invoke-Tool $S.Mcp 'release_machine' @{ machine = $S.Rp } 30 }
+    $folder = Join-Path (Get-MachinesRoot) $S.Rp
+    Remove-TestMachine $rp[0]
+    $gone = Wait-For { -not @(Get-Machines | Where-Object name -eq $S.Rp).Count -and -not (Test-Path -LiteralPath $folder) } 120 1000
+    Pass R26 ([bool]$gone) "machine listed: $([bool]@(Get-Machines | Where-Object name -eq $S.Rp).Count); folder left: $(Test-Path -LiteralPath $folder)"
+}
+
+function Close-Run($S) {
+    if (Get-App) {
+        if ($S.PSObject.Properties['Slider'] -and $S.Slider) { Restore-TimeToAnswer $S }
+        Restore-Prefs $S
+        if ($S.Settings.Count) { Write-Real "     SETTINGS NOT PUT BACK: $(($S.Settings.GetEnumerator() | ForEach-Object { "$($_.Key) = $(Get-Label $_.Value)" }) -join '; ')" }
+        $null = Open-Side '^(Home|Inicio)$'
     }
+    if ($S.Mcp -and -not $S.Mcp.Process.HasExited -and $S.Vm -and @(Get-Machines | Where-Object name -eq $S.Vm).Count) { $null = Invoke-Tool $S.Mcp 'destroy' @{ machine = $S.Vm; force = $true } 60 }
+    Remove-RpMachine $S
     Stop-Mcp $S.Mcp
 }
 
@@ -491,7 +471,18 @@ function Test-Teardown($S) {
     foreach ($pair in @(@('R28', $S.Logs[0]), @('R29', $S.Logs[1]))) {
         $lines = @(Read-LogFrom $pair[1].Path $pair[1].From)
         Set-Content -LiteralPath (Join-Path $S.Out $pair[1].Name) -Value $lines
-        $errors = @($lines | Where-Object { Test-ErrorLine $_ } | Where-Object { $line = $_; -not @($S.Expected | Where-Object { $line -match $_ }).Count })
-        Pass $pair[0] (-not $errors.Count) $(if ($errors.Count) { $errors -join ' || ' } else { "$($lines.Count) line(s), none an error" })
+        # The app also logs plain sentences ("couldn't open the viewer"); WebView2's own message on quitting is not GpuVM's.
+        $plain = { param($l) $pair[0] -eq 'R29' -and $l -match "(?i)\bcouldn't\b|\bcan't\b|\bfailed\b" -and $l -notmatch 'window_impl\.cc' }
+        $errors = @($lines | Where-Object { (Test-ErrorLine $_) -or (& $plain $_) } | Where-Object { $line = $_; -not @($S.Expected | Where-Object { $line -match $_ }).Count })
+        $live = ''
+        if ($pair[0] -eq 'R29') {
+            # The app logs only what goes wrong: its own start line shows this log is the running GpuVM's.
+            $app = Get-App
+            $all = @(Read-LogFrom $pair[1].Path 0)
+            $start = @($all | Where-Object { $_ -match '^---- GpuVM .* started \(pid (\d+)\)' }) | Select-Object -Last 1
+            $live = if ($app -and $start -match "\(pid $($app.Id)\)") { "start line: $start" } else { "running GpuVM $(if ($app) { $app.Id } else { 'none' }), last start line: $start" }
+            if (-not ($app -and $start -match "\(pid $($app.Id)\)")) { $errors += $live }
+        }
+        Pass $pair[0] (-not $errors.Count) $(if ($errors.Count) { $errors -join ' || ' } else { "$($lines.Count) line(s), none an error; $live" })
     }
 }

@@ -10,9 +10,9 @@ administrator-prompt checks; then a second, small machine is kept (made a normal
 revert, since a disposable can't have restore points. Everything the run creates is deleted at its end.
 
 The run needs the installed GpuVM to be HEAD's build (tests/real/install.ps1), an elevated shell, the agent
-template, ~4.6 GB of free memory (a 4 GB machine and the margin GpuVM keeps) and no machine of the person's on. Twice it sends real mouse and keyboard input for a
-few seconds; before each it waits up to a minute for the person to leave the mouse and keyboard alone, and when they
-don't, those checks are NOTRUN (never a pass) and the layer isn't recorded.
+template, ~4.6 GB of free memory (a 4 GB machine and the margin GpuVM keeps) and no machine of the person's on. In five
+short moments it sends real mouse and keyboard input; before each it waits up to a minute for the person to leave the
+mouse and keyboard alone, and when they don't, those checks are NOTRUN (never a pass) and the layer isn't recorded.
 
 A run with no FAIL and no NOTRUN, on a clean checkout whose app is the installed one, records layer "real" for HEAD in
 tests/.layers-pass.json. -Repeat N runs it N times in a row (each run with its own machines); a check that passes in
@@ -22,12 +22,15 @@ one run and fails in another is flaky, and any flaky check keeps the layer from 
 pwsh -File tests/real/run.ps1
 .EXAMPLE
 pwsh -File tests/real/run.ps1 -Repeat 10
+.EXAMPLE
+pwsh -Command "& tests/real/run.ps1 -Only 'viewer','agent tools'"   # some steps only (never recorded)
 #>
 param(
     [int]$Repeat = 1,
     [string]$Template = 'agent-tpl',
     [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) "gpuvm-real-$(Get-Date -Format yyyyMMdd-HHmmss)"),
-    [double]$MemoryGB = 4.6
+    [double]$MemoryGB = 4.6,
+    [string[]]$Only = @()
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'Real.psm1') -Force -DisableNameChecking
@@ -54,7 +57,7 @@ for ($i = 1; $i -le $Repeat; $i++) {
     Start-RealRun $dir
     Write-Real "== run $i of $Repeat"
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Invoke-RealRun -Exe $exe -Template $Template
+    Invoke-RealRun -Exe $exe -Template $Template -Only $Only
     $results = @(Get-RealResults | Sort-Object Id)
     $runs.Add([pscustomobject]@{ Run = $i; Seconds = [int]$sw.Elapsed.TotalSeconds; Results = $results })
     $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $dir 'results.json')
