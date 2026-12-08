@@ -123,6 +123,12 @@ function Send-HandBack($S) {
     if (Test-HandedBack $back.Text) { $back.Text } else { "$($back.Text) (keys sent at $at, paused now: $(Test-Paused $S))" }
 }
 
+# A hand-back between checks: when the machine didn't come back, what it answered goes in the run's log.
+function Invoke-HandBack($S, [string]$Where) {
+    $r = Send-HandBack $S
+    if (-not (Test-HandedBack $r)) { Write-Real "     hand-back $Where`: $r" }
+}
+
 function Test-HandedBack([string]$Text) { $Text -match 'handed .* back|te devolvi|isn''t paused|not paused' }
 
 # The picture's spot of a point of a screenshot $W wide and $H high (the picture keeps the machine's proportions).
@@ -416,7 +422,7 @@ function Test-PersonInput($S) {
         $kb = [RealWin]::Foreground()
         [RealMore]::Press(0x1B)
         $gone = Wait-For { -not (Get-AdminPromptCount $S) } 10 1000
-        $null = Send-HandBack $S
+        Invoke-HandBack $S 'after the prompt'''s Escape (R60)'
         $consent = Wait-For { $t = (Invoke-Guest $S '"CONSENT=" + @(Get-Process consent -ErrorAction SilentlyContinue).Count' 60).Text; if ((Get-Line $t 'CONSENT') -eq '0') { $t } } 15 1000
         Pass R60 ($prompted -and -not $card -and $changed -and $clicked -and $gone -and $consent) ("{6}listed: {0}; GpuVM's card while the picture shows: {1}; picture changed: {2}; keyboard with {3}; answered by Escape: {4}; no consent.exe: {5}" -f [bool]$prompted, [bool]$card, $(if ($changed) { '{0:P0}' -f $changed } else { 'no' }), $kb, [bool]$gone, [bool]$consent, $(if (-not $prompted) { "hand-back before: $handedAfter; the agent's run: $($run.Text); " }))
         if ($a) { $a.Dispose() }
@@ -451,7 +457,7 @@ function Test-PersonInput($S) {
         else { $why = 'Explorer didn''t open on the file' }
         Pass R61 ($zone -and $got) "$why$(if (-not $why) { "Drop to send: $([bool]$zone); in the machine: $got" })"
         Close-Explorer $explorer; $explorer = $null
-        $null = Send-HandBack $S
+        Invoke-HandBack $S 'after the drop (R61)'
 
         # The agent saves the note: the person's typing is there, the key pressed while it worked isn't.
         $shot = Get-AgentShot $S @{ maxWidth = 640 }
@@ -486,7 +492,7 @@ function Test-PersonInput($S) {
 
         $null = Wait-For { ((Get-Date) - $S.ShownAt).TotalSeconds -ge 6 } 10
         $null = Focus-Picture
-        $null = Send-HandBack $S
+        Invoke-HandBack $S 'before hiding the picture (R18)'
         $sent = Send-ViewerCombo 'H'
         $hidden = Wait-For { -not (Test-PictureOnScreen) } 8
         $S.Hidden = [bool]$hidden
@@ -498,7 +504,7 @@ function Test-PersonInput($S) {
         if (Get-Panel) { $null = Close-Panel }
         if ($clipOk -and -not (Restore-PcClipboard $clipWas)) { Write-Real "     the PC's clipboard couldn't be put back as it was ($($clipWas.Formats -join ', '))" }
         Remove-Item -LiteralPath $drop -Force -ErrorAction SilentlyContinue
-        if (Test-Paused $S) { $null = Send-HandBack $S }
+        if (Test-Paused $S) { Invoke-HandBack $S 'at the end of the picture moment' }
         Set-FocusPoint
     }
 }
