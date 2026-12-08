@@ -2027,8 +2027,14 @@ pub fn viewer_list() -> Vec<Value> {
     viewers().as_ref().map(|v| v.iter().map(|(name, x)| json!({ "vm": name, "embed": x.embed, "visible": x.visible.load(Ordering::Relaxed) })).collect()).unwrap_or_default()
 }
 
+// For the page: a viewer the agent's recording is still starting in the background (a restart may replace it) isn't
+// one the person can be shown yet, so the person's opening waits its turn behind the recording's.
 #[tauri::command]
 pub fn viewer_is_open(vm: String) -> bool {
+    viewer_running(vm.clone()) && (!background(&vm) || viewers().as_ref().and_then(|v| v.get(&vm).cloned()).is_some_and(|v| v.first_frame.load(Ordering::Relaxed)))
+}
+
+pub fn viewer_running(vm: String) -> bool {
     let Some(viewer) = viewers().as_ref().and_then(|v| v.get(&vm).cloned()) else { return false };
     if viewer.child.running() {
         return true;

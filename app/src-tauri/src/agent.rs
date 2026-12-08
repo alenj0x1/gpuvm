@@ -200,9 +200,9 @@ fn update(app: &AppHandle, clients: Vec<Value>, fetched: Instant, requests: Vec<
         at.retain(|_, t| t.elapsed() < Duration::from_secs(5));
         at.keys().cloned().collect()
     };
-    let working = to_watch(&clients, &resumed, on_input, |vm| crate::viewer::viewer_is_open(vm.to_string()));
+    let working = to_watch(&clients, &resumed, on_input, |vm| crate::viewer::viewer_running(vm.to_string()));
     sync_flag(&WATCHING, &working, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": on })).is_ok());
-    let now = to_hold(&clients, |vm| crate::viewer::viewer_is_open(vm.to_string()));
+    let now = to_hold(&clients, |vm| crate::viewer::viewer_running(vm.to_string()));
     sync_flag(&HELD, &now, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-mouse", "on": on })).is_ok());
 
     sync_status(app, &clients, fetched);
@@ -643,7 +643,7 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
     call(app, "Resume-GpuVMAgent", resume_args(client, vm)).await?;
     mark_resumed(vm);
     // At once, not at the next round: a key pressed meanwhile would reach the machine the agent works in.
-    if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_is_open(vm.to_string())
+    if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_running(vm.to_string())
         && crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
         lock(&WATCHING).get_or_insert_with(HashSet::new).insert(vm.to_string());
     }
@@ -872,7 +872,7 @@ fn sync_recordings(app: &AppHandle, clients: &[Value], machines: &[Value]) {
             close_if_ours(&vm, r.ours);
         }
     }
-    recs.retain(|vm, r| r.opening || r.stopping.is_some() || crate::viewer::viewer_is_open(vm.clone()));
+    recs.retain(|vm, r| r.opening || r.stopping.is_some() || crate::viewer::viewer_running(vm.clone()));
     for (vm, rec) in recs.iter_mut().filter(|(_, r)| !r.opening && r.stopping.is_none() && !r.confirmed) {
         if crate::capture::is_recording(vm) {
             rec.confirmed = true;
@@ -900,13 +900,13 @@ fn record_agent_work() -> Value {
 
 async fn start_recording(app: &AppHandle, vm: &str) {
     let mut ours = false;
-    if !crate::viewer::viewer_is_open(vm.to_string()) {
+    if !crate::viewer::viewer_running(vm.to_string()) {
         let vm2 = vm.to_string();
         let app2 = app.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
             let lock = crate::viewer::opening_lock(&vm2);
             let _opening = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if crate::viewer::viewer_is_open(vm2.clone()) {
+            if crate::viewer::viewer_running(vm2.clone()) {
                 return Ok(false);
             }
             let mut conn = crate::backend::connect()?;
