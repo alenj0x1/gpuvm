@@ -51,6 +51,8 @@ struct Viewer {
     last_drag: Mutex<Option<Instant>>,
     full_screen: bool,
     replaced: std::sync::atomic::AtomicBool,
+    // Set once the app is done with its end (the process gone, its state and listeners told).
+    ended: std::sync::atomic::AtomicBool,
     // Where the PC's pointer stays while this window is in front (screen pixels: x, y, width, height).
     fence: Mutex<Option<[i32; 4]>>,
 }
@@ -217,8 +219,100 @@ fn bring_forward(hwnd: isize, pid: u32) {
         return;
     }
     raise_without_focus(hwnd, false);
-    // SAFETY: a window of the viewer's own process, checked just above.
-    unsafe { SetForegroundWindow(hwnd as _) };
+    if may_take_keyboard(pid) {
+        // SAFETY: a window of the viewer's own process, checked just above.
+        unsafe { SetForegroundWindow(hwnd as _) };
+    }
+}
+
+// The picture gets the keyboard only from GpuVM or from itself: an agent opening it while the person types in another
+// program brings it in front and leaves them the keyboard.
+fn keyboard_to_picture(front: u32, own: u32, viewer: u32) -> bool {
+    front == 0 || front == own || front == viewer
+}
+
+// The viewer raises and activates its window on show, reveal and focus; with "activate": false it shows it without
+// taking the keyboard and leaves the placing to the app.
+fn keyboard_flag(mut msg: Value, keyboard: bool) -> Value {
+    if !keyboard && matches!(msg["type"].as_str(), Some("show" | "reveal" | "focus")) {
+        msg["activate"] = json!(false);
+    }
+    msg
+}
+
+#[derive(Debug, PartialEq)]
+enum Placement {
+    // Inside GpuVM's window: GpuVM's main window comes in front of the person's program, the picture right above it,
+    // the overlays above the picture.
+    AboveMain,
+    // Full screen, or a window of its own: the picture on top, the overlays above it.
+    OnTop,
+}
+
+// Told not to take the keyboard, the viewer doesn't raise its window either: the app places it, without activating it.
+fn placement(keyboard: bool, embed: bool, full: bool) -> Option<Placement> {
+    match (keyboard, embed && !full) {
+        (true, _) => None,
+        (false, true) => Some(Placement::AboveMain),
+        (false, false) => Some(Placement::OnTop),
+    }
+}
+
+// The viewer shows its window a moment after the message: placed once it is visible.
+fn place_shown(app: &AppHandle, viewer: &Arc<Viewer>, keyboard: bool, full_soon: bool) {
+    if keyboard {
+        return;
+    }
+    let (app, viewer) = (app.clone(), viewer.clone());
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(1500);
+        let hwnd = loop {
+            let h = viewer.hwnd.load(Ordering::Relaxed);
+            // SAFETY: reads whether a window of the viewer's own process (checked first) is shown.
+            if window_of(h, viewer.child.pid) && unsafe { IsWindowVisible(h as _) } != 0 {
+                break h;
+            }
+            if Instant::now() >= until || !viewer.visible.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let full = full_soon || viewer.full_now.load(Ordering::Relaxed);
+        match placement(false, viewer.embed, full) {
+            Some(Placement::AboveMain) => {
+                crate::raise_main_quietly(&app);
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || raise_embedded(&a));
+                guard_embedded(app);
+            }
+            Some(Placement::OnTop) => {
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    use tauri::Manager;
+                    raise_without_focus(hwnd, false);
+                    for label in [crate::status::LABEL, "agent-dock", "agent-live", crate::overlay::LABEL] {
+                        if let Some(w) = a.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false)) {
+                            crate::overlay::raise_over(&w, hwnd);
+                        }
+                    }
+                });
+            }
+            None => {}
+        }
+    });
+}
+
+fn for_picture(msg: Value, viewer_pid: u32) -> Value {
+    keyboard_flag(msg, may_take_keyboard(viewer_pid))
+}
+
+fn may_take_keyboard(viewer_pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut front = 0u32;
+    // SAFETY: reads which process owns the foreground window; none leaves the id at 0.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+    keyboard_to_picture(front, std::process::id(), viewer_pid)
 }
 
 // HWND_TOP is ignored for a program that isn't in front; the topmost round trip isn't.
@@ -263,6 +357,9 @@ fn allow_foreground(pid: u32) {
     extern "system" {
         fn AllowSetForegroundWindow(pid: u32) -> i32;
     }
+    if !may_take_keyboard(pid) {
+        return;
+    }
     // SAFETY: plain Win32 call with a process id.
     unsafe { AllowSetForegroundWindow(pid) };
 }
@@ -285,6 +382,7 @@ fn seconds() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 
 fn to_second(vm: &str, msg: &Value) {
     let Some(viewer) = seconds().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    let msg = &for_picture(msg.clone(), viewer.child.pid);
     if msg["type"] == "quit" {
         viewer.replaced.store(true, Ordering::Relaxed);
     }
@@ -781,7 +879,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
     }
     drop(token);
 
-    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None) });
+    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), ended: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None) });
     if second.is_some() {
         seconds().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
         std::thread::spawn(move || {
@@ -799,7 +897,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 }
                 // Full screen on its monitor, taking the mouse, once it has a picture.
                 if msg["type"] == "first-frame" && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                    send_raw(&viewer, &json!({ "type": "reveal", "fullscreen": true }));
+                    send_raw(&viewer, &for_picture(json!({ "type": "reveal", "fullscreen": true }), viewer.child.pid));
                     let late = viewer.clone();
                     std::thread::spawn(move || {
                         for wait in [300, 700, 1500] {
@@ -928,11 +1026,11 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 }
             }
             if kind == "first-frame" && viewer.embed && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                let late = viewer.clone();
+                let (late, app) = (viewer.clone(), app.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(2000));
                     if !late.revealed.load(Ordering::Relaxed) {
-                        reveal(&late);
+                        reveal(&app, &late);
                     }
                 });
             }
@@ -956,9 +1054,6 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                     let _ = waiter.send(msg.clone());
                 }
             }
-            if matches!(kind.as_str(), "error" | "stage-failed") && !viewer.first_frame.load(Ordering::Relaxed) {
-                publish_state(&vm, "failed");
-            }
             if matches!(kind.as_str(), "first-frame" | "error" | "app-running" | "stage-failed" | "ended") && !viewer.replaced.load(Ordering::Relaxed) {
                 if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.remove(&vm)) {
                     let _ = waiter.send(msg.clone());
@@ -970,6 +1065,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
             if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
                 all.as_mut().map(|v| v.remove(&vm));
             }
+            viewer.ended.store(true, Ordering::Release);
             return;
         }
         set_background(&vm, false);
@@ -985,13 +1081,14 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
         }
         announce_cover();
         crate::capture::on_recording(&vm, false);
-        publish_state(&vm, "closed");
+        write_state(&vm, "closed", closes);
         let closed = json!({ "type": "closed" });
         if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.remove(&vm)) {
             let _ = waiter.send(closed.clone());
         }
         let _ = app.emit("viewer", json!({ "vm": vm, "msg": closed }));
         crate::overlay::on_viewer(&app, &vm, &closed);
+        viewer.ended.store(true, Ordering::Release);
     });
     Ok(pid)
 }
@@ -1031,11 +1128,25 @@ pub fn read_viewer_states() -> Value {
 static STATE_FILE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn publish_state(vm: &str, state: &str) {
+    write_state(vm, state, |_| true);
+}
+
+// The state file tells an agent's open_viewer what the person sees, so a viewer's end only closes a picture the person
+// had (shown, or sent Home): a start that fails before its picture is told by whoever started it, after any start
+// over, and the agent's recording (in the background) tells nobody.
+fn closes(now: &str) -> bool {
+    matches!(now, "picture" | "hidden")
+}
+
+fn write_state(vm: &str, state: &str, over: fn(&str) -> bool) {
     let Some(path) = viewer_state_path() else { return };
     let _guard = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = read_viewer_states();
     if !all.is_object() {
         all = json!({});
+    }
+    if !over(all[vm.to_lowercase()]["state"].as_str().unwrap_or("")) {
+        return;
     }
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     all[vm.to_lowercase()] = json!({ "state": state, "at": at });
@@ -1081,8 +1192,18 @@ pub(crate) fn reset_states() {
     }
 }
 
-pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), String> {
-    publish_state(vm, "opening");
+pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), Fail> {
+    if !background(vm) {
+        publish_state(vm, "opening");
+    }
+    let outcome = outcome_of(&open_and_watch(app, vm, launch).map_err(Fail::Other)?);
+    if outcome.is_err() {
+        let_end(vm);
+    }
+    outcome
+}
+
+fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, String> {
     crate::agent::picture_shown(vm);
     let arguments: Vec<String> = launch["arguments"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
     if arguments.first().map(String::as_str) != Some("stream") {
@@ -1099,8 +1220,8 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
     }
     let already = viewers().as_ref().and_then(|v| v.get(vm).cloned());
     if let Some(existing) = already {
-        send_raw(&existing, &json!({ "type": "focus" }));
-        return Ok(());
+        send_raw(&existing, &for_picture(json!({ "type": "focus" }), existing.child.pid));
+        return Ok(json!({ "type": "focused" }));
     }
     let exe = viewer_path().ok_or("GpuVM's viewer isn't installed.")?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1182,20 +1303,64 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
                 crate::agent::viewer_replaced(vm);
                 let args = with_embed(app, arguments.clone());
                 if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), args, embed, full_screen, &identity) {
-                    break json!({ "type": "error", "message": e });
+                    break json!({ "type": "not-started", "message": e });
                 }
             }
             Err(_) => break json!({ "type": "timeout" }),
         }
     };
     WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
+    Ok(msg)
+}
+
+/// How a viewer start ended without its picture.
+#[derive(Debug, PartialEq)]
+pub enum Fail {
+    /// The stream didn't get through to the machine: what a restart meanwhile looks like.
+    Stream(String),
+    /// Closed before its picture.
+    Closed,
+    /// Turned off or deleted meanwhile: nothing went wrong.
+    Off(String),
+    Other(String),
+}
+
+impl Fail {
+    pub fn message(&self) -> String {
+        match self {
+            Fail::Stream(e) | Fail::Off(e) | Fail::Other(e) => e.clone(),
+            Fail::Closed => "The viewer closed before showing the picture.".into(),
+        }
+    }
+}
+
+// The viewer's last word on a start. One that ends with reason "error" failed, even with nothing said before.
+fn outcome_of(msg: &Value) -> Result<(), Fail> {
+    let said = |fallback: &str| msg["message"].as_str().unwrap_or(fallback).chars().take(200).collect::<String>();
     match msg["type"].as_str().unwrap_or("") {
         "first-frame" => Ok(()),
-        "error" => Err(msg["message"].as_str().unwrap_or("The viewer couldn't connect.").chars().take(200).collect()),
-        "app-running" => Err("The machine has another session open. Close it and try again.".into()),
-        "stage-failed" => Err(format!("Couldn't connect ({}).", msg["stage"].as_str().unwrap_or("?"))),
-        "closed" | "ended" => Err("The viewer closed before showing the picture.".into()),
+        "error" => Err(Fail::Stream(said("The viewer couldn't connect."))),
+        "stage-failed" => Err(Fail::Stream(format!("Couldn't connect ({}).", msg["stage"].as_str().unwrap_or("?")))),
+        "ended" if msg["reason"] == "error" => Err(Fail::Stream("The viewer couldn't connect.".into())),
+        "app-running" => Err(Fail::Other("The machine has another session open. Close it and try again.".into())),
+        "not-started" => Err(Fail::Other(said("The viewer didn't start."))),
+        "closed" | "ended" => Err(Fail::Closed),
         _ => Ok(()),
+    }
+}
+
+// A viewer that failed before its picture exits by itself: the app is done with its end (ended past 5 s) before the
+// start is over, so neither a start over nor an open queued behind this one takes it for an open viewer.
+fn let_end(vm: &str) {
+    let Some(viewer) = viewers().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    let started = Instant::now();
+    let mut killed = false;
+    while !viewer.ended.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(8) {
+        if !killed && started.elapsed() > Duration::from_secs(5) {
+            viewer.child.kill();
+            killed = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1260,8 +1425,30 @@ fn send_raw(viewer: &Viewer, msg: &Value) -> bool {
 }
 
 #[tauri::command]
-pub async fn viewer_send(vm: String, msg: Value) -> Result<(), String> {
-    send_to(&vm, &msg)
+pub async fn viewer_send(app: AppHandle, vm: String, msg: Value) -> Result<(), String> {
+    match send_route(msg["type"].as_str().unwrap_or("")) {
+        SendRoute::Home => leave(&app, &vm, true).await,
+        _ => send_to(&vm, &msg),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum SendRoute {
+    Home,
+    Viewer,
+    Refused,
+}
+
+// A picture hidden by the page goes through Home's own steps: hidden by the viewer alone, GpuVM would still take it for
+// shown and keep its overlays over the desktop.
+fn send_route(kind: &str) -> SendRoute {
+    if kind == "hide" {
+        SendRoute::Home
+    } else if TO_VIEWER.contains(&kind) {
+        SendRoute::Viewer
+    } else {
+        SendRoute::Refused
+    }
 }
 
 pub fn send_to(vm: &str, msg: &Value) -> Result<(), String> {
@@ -1273,6 +1460,7 @@ pub fn send_to(vm: &str, msg: &Value) -> Result<(), String> {
     if kind == "fullscreen" {
         allow_raise(&viewer);
     }
+    let msg = &for_picture(msg.clone(), viewer.child.pid);
     if send_raw(&viewer, msg) { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
@@ -1336,13 +1524,15 @@ fn take_raise(viewer: &Viewer) -> bool {
     viewer.raise_until.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|until| Instant::now() < until)
 }
 
-fn reveal(viewer: &Viewer) {
+fn reveal(app: &AppHandle, viewer: &Arc<Viewer>) {
     allow_raise(viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     announce_cover();
     viewer.revealed.store(true, Ordering::Relaxed);
     allow_foreground(viewer.child.pid);
-    send_raw(viewer, &json!({ "type": "reveal", "fullscreen": viewer.full_screen }));
+    let keyboard = may_take_keyboard(viewer.child.pid);
+    send_raw(viewer, &keyboard_flag(json!({ "type": "reveal", "fullscreen": viewer.full_screen }), keyboard));
+    place_shown(app, viewer, keyboard, viewer.full_screen);
 }
 
 #[tauri::command]
@@ -1351,7 +1541,7 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
     set_background(&vm, false);
     crate::agent::picture_shown(&vm);
     if !viewer.visible.load(Ordering::Relaxed) {
-        reveal(&viewer);
+        reveal(&app, &viewer);
         to_second(&vm, &json!({ "type": "show" }));
         if let Some(second) = seconds().as_ref().and_then(|v| v.get(&vm).cloned()) {
             let hwnd = second.hwnd.load(Ordering::Relaxed);
@@ -1369,19 +1559,57 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), String> {
-    crate::overlay::close(&app);
-    crate::overlay::hide_all(&app, &vm);
-    let viewer = viewers().as_ref().and_then(|v| v.get(&vm).cloned()).ok_or("This machine's viewer isn't open.")?;
+    leave(&app, &vm, keep).await
+}
+
+#[tauri::command]
+pub async fn viewer_disconnect(app: AppHandle, vm: String) -> Result<(), String> {
+    leave(&app, &vm, false).await
+}
+
+// The picture's window hides at its size, then what was over it (hidden first, they would uncover the black band beside
+// the picture), and only then does a disconnected viewer end. Closing the side panel first grew the picture back while
+// the viewer ended: drawn at another size, then gone.
+fn leave_messages(keep: bool) -> Vec<Value> {
+    let mut messages = vec![json!({ "type": "hide" })];
+    if !keep {
+        messages.push(json!({ "type": "quit" }));
+    }
+    messages
+}
+
+async fn leave(app: &AppHandle, vm: &str, keep: bool) -> Result<(), String> {
+    let Some(viewer) = viewers().as_ref().and_then(|v| v.get(vm).cloned()) else {
+        hide_overlays(app, vm);
+        return Err("This machine's viewer isn't open.".into());
+    };
     viewer.visible.store(false, Ordering::Relaxed);
     // Sent Home before its first picture: it isn't revealed late.
     viewer.revealed.store(true, Ordering::Relaxed);
     // Connected behind Home is not the person seeing it: an agent's open_viewer has to bring it back.
-    publish_state(&vm, "hidden");
-    crate::status::refresh(&app);
+    publish_state(vm, "hidden");
+    crate::status::refresh(app);
     announce_cover();
-    let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
-    let sent = send_raw(&viewer, &msg);
-    to_second(&vm, &msg);
+    let mut messages = leave_messages(keep).into_iter();
+    let mut sent = true;
+    if let Some(first) = messages.next() {
+        sent = send_raw(&viewer, &first);
+        to_second(vm, &first);
+    }
+    let (hwnd, pid) = (viewer.hwnd.load(Ordering::Relaxed), viewer.child.pid);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(300);
+        // SAFETY: reads whether a window of the viewer's own process (checked each time) is still shown.
+        while window_of(hwnd, pid) && unsafe { IsWindowVisible(hwnd as _) } != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }).await;
+    hide_overlays(app, vm);
+    for msg in messages {
+        sent &= send_raw(&viewer, &msg);
+        to_second(vm, &msg);
+    }
     // Home is GpuVM's window, not whichever program was under the picture: only when another program's window covers
     // it (usually it is right under the picture and nothing changes). Plain Win32, on the main thread: Tauri's focus
     // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
@@ -1389,7 +1617,7 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     // Checked again a moment later: Windows hands the foreground on only once the picture's window is gone.
     // Never while the picture is still on screen: a full-screen picture that loses the foreground leaves full screen
     // first, a flash of the picture shrinking.
-    let (a, viewer_pid, picture) = (app.clone(), viewer.child.pid, viewer.hwnd.load(Ordering::Relaxed));
+    let (a, viewer_pid, picture) = (app.clone(), pid, hwnd);
     std::thread::spawn(move || {
         for wait in [0, 300, 500, 700] {
             std::thread::sleep(Duration::from_millis(wait));
@@ -1419,6 +1647,38 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
+// Hidden at once, without the side panel's slide: closing it would grow the picture back first.
+fn hide_overlays(app: &AppHandle, vm: &str) {
+    use tauri::Manager;
+    let open_here = crate::overlay::open_width(app, vm).is_some();
+    crate::overlay::hide_all(app, vm);
+    if open_here {
+        if let Some(panel) = app.get_webview_window(crate::overlay::LABEL) {
+            let _ = panel.emit("viewer-panel", json!({ "open": false, "vm": vm }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod leave_tests {
+    fn kinds(messages: Vec<serde_json::Value>) -> Vec<String> {
+        messages.iter().map(|m| m["type"].as_str().unwrap_or("").to_string()).collect()
+    }
+
+    #[test]
+    fn the_picture_hides_at_its_size_before_a_disconnected_viewer_ends() {
+        assert_eq!(kinds(super::leave_messages(true)), ["hide"]);
+        assert_eq!(kinds(super::leave_messages(false)), ["hide", "quit"]);
+    }
+
+    #[test]
+    fn hiding_the_old_picture_when_switching_machines_goes_through_the_app() {
+        assert_eq!(super::send_route("hide"), super::SendRoute::Home);
+        assert_eq!(super::send_route("quit"), super::SendRoute::Viewer);
+        assert_eq!(super::send_route("place"), super::SendRoute::Refused);
+    }
+}
+
 // A visible, ordinary window of another program (not this app, not the viewer, not a topmost or tool window such as the
 // taskbar) above GpuVM's main window and overlapping it.
 fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
@@ -1428,6 +1688,38 @@ fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
         ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) == 0 && pid != std::process::id() && pid != viewer_pid
             && r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top
     })
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    #[test]
+    fn the_picture_takes_the_keyboard_only_from_gpuvm_or_itself() {
+        let (own, viewer, notepad) = (100, 200, 300);
+        assert!(super::keyboard_to_picture(own, own, viewer));
+        assert!(super::keyboard_to_picture(viewer, own, viewer));
+        assert!(super::keyboard_to_picture(0, own, viewer));
+        assert!(!super::keyboard_to_picture(notepad, own, viewer));
+    }
+
+    #[test]
+    fn the_viewer_is_told_not_to_take_the_keyboard_only_when_it_must_not() {
+        use serde_json::json;
+        for kind in ["show", "reveal", "focus"] {
+            assert_eq!(super::keyboard_flag(json!({ "type": kind }), false), json!({ "type": kind, "activate": false }));
+            assert_eq!(super::keyboard_flag(json!({ "type": kind }), true), json!({ "type": kind }));
+        }
+        assert_eq!(super::keyboard_flag(json!({ "type": "quit" }), false), json!({ "type": "quit" }));
+    }
+
+    #[test]
+    fn a_picture_that_leaves_the_keyboard_is_placed_by_the_app_above_gpuvm() {
+        use super::Placement::*;
+        assert_eq!(super::placement(true, true, false), None);
+        assert_eq!(super::placement(true, false, true), None);
+        assert_eq!(super::placement(false, true, false), Some(AboveMain));
+        assert_eq!(super::placement(false, true, true), Some(OnTop));
+        assert_eq!(super::placement(false, false, false), Some(OnTop));
+    }
 }
 
 #[cfg(test)]
@@ -1469,9 +1761,11 @@ pub async fn viewer_show(app: AppHandle, vm: String) -> Result<(), String> {
     allow_raise(&viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     viewer.revealed.store(true, Ordering::Relaxed);
-    if !send_raw(&viewer, &json!({ "type": "show" })) {
+    let keyboard = may_take_keyboard(viewer.child.pid);
+    if !send_raw(&viewer, &keyboard_flag(json!({ "type": "show" }), keyboard)) {
         return Err("The viewer didn't respond.".into());
     }
+    place_shown(&app, &viewer, keyboard, false);
     let hwnd = viewer.hwnd.load(Ordering::Relaxed);
     if viewer.full_now.load(Ordering::Relaxed) && hwnd != 0 && take_raise(&viewer) {
         bring_forward(hwnd, viewer.child.pid);
@@ -1530,13 +1824,150 @@ pub fn set_background(vm: &str, on: bool) {
     if on { s.insert(vm.to_string()); } else { s.remove(vm); }
 }
 
-pub fn open_background(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), String> {
+pub fn open_background(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), Fail> {
     set_background(vm, true);
     let result = open_and_wait(app, vm, launch);
     if result.is_err() {
         set_background(vm, false);
     }
     result
+}
+
+/// Ended while it opened by whoever turned the machine off or deleted it: nothing went wrong.
+pub fn turned_off(error: &str) -> bool {
+    error.ends_with("is off. Open it from GpuVM to turn it on.") || error.ends_with("no longer exists.")
+}
+
+/// The run a viewer start was for: the machine's agent connection, which starts again with every Windows start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Run {
+    /// Not an agent machine, or the service didn't say: a failure counts as it is.
+    Unknown,
+    /// Windows going down or coming up.
+    Down,
+    Up(u64),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Look {
+    pub gone: Option<String>,
+    pub run: Run,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Meanwhile {
+    Same,
+    Restarted,
+    Gone(String),
+    Unanswered(u64),
+}
+
+// As in the service's opening: a failure from Windows going down (Sunshine stopped within 7 s of a `shutdown`) can come
+// before the agent's connection drops, so the same run is looked at once more after this long before the failure counts.
+const SETTLE: Duration = Duration::from_secs(10);
+const TICK: Duration = Duration::from_secs(3);
+const BACK: Duration = Duration::from_secs(300);
+// Games mode's change is a restart: two in a row (as an agent may ask) still end with the picture.
+const MAX_STARTS: u32 = 3;
+
+// Get-GpuVMAgent's answer about the machine.
+pub(crate) fn read_look(answer: Result<Value, String>, vm: &str) -> Look {
+    let entry = answer.ok().filter(|r| r["ok"] == true).and_then(|r| match r["data"].clone() {
+        Value::Array(all) => all.into_iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(vm))),
+        Value::Null => None,
+        one => Some(one),
+    });
+    let Some(m) = entry else { return Look { gone: None, run: Run::Unknown } };
+    match (m["state"].as_str().unwrap_or(""), m["connectedSince"].as_u64()) {
+        ("off", _) => Look { gone: Some(format!("The VM '{vm}' is off. Open it from GpuVM to turn it on.")), run: Run::Down },
+        ("no-agent", _) => Look { gone: Some(format!("The VM '{vm}' no longer exists.")), run: Run::Unknown },
+        (_, Some(since)) => Look { gone: None, run: Run::Up(since) },
+        _ => Look { gone: None, run: Run::Down },
+    }
+}
+
+// After a stream failure: the machine off or deleted, the run the viewer started on still up, or a new run (waited for
+// while Windows goes down and comes up, up to `bound`).
+pub(crate) fn judge(run: Run, look: &dyn Fn() -> Look, settle: Duration, tick: Duration, bound: Duration, progress: &dyn Fn(&str)) -> Meanwhile {
+    if run == Run::Unknown {
+        return Meanwhile::Same;
+    }
+    let started = Instant::now();
+    let mut settled = false;
+    let mut announced = false;
+    loop {
+        let now = look();
+        if let Some(why) = now.gone {
+            return Meanwhile::Gone(why);
+        }
+        match now.run {
+            Run::Up(since) if run != Run::Up(since) => return Meanwhile::Restarted,
+            Run::Up(_) if settled => return Meanwhile::Same,
+            Run::Up(_) => {
+                settled = true;
+                std::thread::sleep(settle);
+                continue;
+            }
+            _ => {}
+        }
+        if started.elapsed() > bound {
+            return Meanwhile::Unanswered(started.elapsed().as_secs());
+        }
+        if !announced {
+            progress("Waiting for the machine to answer again");
+            announced = true;
+        }
+        std::thread::sleep(tick);
+    }
+}
+
+// A viewer start the machine restarted under starts again on the new run; any other failure counts as it is.
+pub(crate) fn redo_after_restart(mut start: impl FnMut(bool) -> Result<(), Fail>, mut meanwhile: impl FnMut() -> Meanwhile, progress: &dyn Fn(&str)) -> Result<(), Fail> {
+    let mut starts = 0;
+    loop {
+        starts += 1;
+        let e = match start(starts > 1) {
+            Err(Fail::Stream(e)) => e,
+            done => return done,
+        };
+        match meanwhile() {
+            Meanwhile::Same => return Err(Fail::Stream(e)),
+            Meanwhile::Gone(why) => return Err(Fail::Off(why)),
+            Meanwhile::Unanswered(secs) => return Err(Fail::Stream(format!("{e} (GpuVM waited {secs} s for the machine to answer again)"))),
+            Meanwhile::Restarted if starts >= MAX_STARTS => return Err(Fail::Stream(e)),
+            Meanwhile::Restarted => progress("The machine restarted while it opened; opening it again"),
+        }
+    }
+}
+
+/// Opens the viewer with the `launch` Connect-GpuVM (`request`) gave. When the machine restarts under it (games mode's
+/// change, an agent's restart), waits for the new run, connects again (the service waits for Windows and Sunshine) and
+/// opens once more; never turning the machine on: Connect runs again only once Windows is back.
+pub(crate) fn start_viewer(conn: &mut crate::backend::Conn, vm: &str, launch: Value, request: &Value, open: impl FnMut(&Value) -> Result<(), Fail>, on_event: impl FnMut(&Value)) -> Result<(), Fail> {
+    let conn = std::cell::RefCell::new(conn);
+    let on_event = std::cell::RefCell::new(on_event);
+    let open = std::cell::RefCell::new(open);
+    let progress = |m: &str| (on_event.borrow_mut())(&json!({ "id": request["id"], "type": "progress", "message": m }));
+    let ask = json!({ "id": format!("{}-run", request["id"].as_str().unwrap_or("viewer")), "cmd": "Get-GpuVMAgent", "args": { "Name": vm } });
+    let look = || read_look(conn.borrow_mut().call(&ask, |_| {}), vm);
+    let run = std::cell::Cell::new(look().run);
+    let mut first = Some(launch);
+    redo_after_restart(|again| {
+        let launch = match first.take() {
+            Some(l) if !again => l,
+            _ => {
+                let result = conn.borrow_mut().call(request, |e| (on_event.borrow_mut())(e)).map_err(Fail::Other)?;
+                if result["ok"] != true {
+                    let e = result["error"].as_str().unwrap_or("Couldn't open the machine.").to_string();
+                    return Err(if turned_off(&e) { Fail::Off(e) } else { Fail::Other(e) });
+                }
+                let l = launch_in(&result["data"]).ok_or_else(|| Fail::Other("The machine didn't say how to open it.".into()))?;
+                run.set(look().run);
+                l
+            }
+        };
+        (open.borrow_mut())(&launch)
+    }, || judge(run.get(), &look, SETTLE, TICK, BACK, &progress), &progress)
 }
 
 pub fn viewer_visible(vm: &str) -> bool {
@@ -1596,8 +2027,14 @@ pub fn viewer_list() -> Vec<Value> {
     viewers().as_ref().map(|v| v.iter().map(|(name, x)| json!({ "vm": name, "embed": x.embed, "visible": x.visible.load(Ordering::Relaxed) })).collect()).unwrap_or_default()
 }
 
+// For the page: a viewer the agent's recording is still starting in the background (a restart may replace it) isn't
+// one the person can be shown yet, so the person's opening waits its turn behind the recording's.
 #[tauri::command]
 pub fn viewer_is_open(vm: String) -> bool {
+    viewer_running(vm.clone()) && (!background(&vm) || viewers().as_ref().and_then(|v| v.get(&vm).cloned()).is_some_and(|v| v.first_frame.load(Ordering::Relaxed)))
+}
+
+pub fn viewer_running(vm: String) -> bool {
     let Some(viewer) = viewers().as_ref().and_then(|v| v.get(&vm).cloned()) else { return false };
     if viewer.child.running() {
         return true;
@@ -1607,4 +2044,156 @@ pub fn viewer_is_open(vm: String) -> bool {
         all.as_mut().map(|v| v.remove(&vm));
     }
     false
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const NO: Duration = Duration::ZERO;
+    const TIMED_OUT: &str = "Socket operation timed out (Error 4)";
+
+    fn up(since: u64) -> Look {
+        Look { gone: None, run: Run::Up(since) }
+    }
+
+    fn down() -> Look {
+        Look { gone: None, run: Run::Down }
+    }
+
+    fn off() -> Look {
+        Look { gone: Some("The VM 'work' is off. Open it from GpuVM to turn it on.".into()), run: Run::Down }
+    }
+
+    // The machine as each look finds it, in order; a look past the last fails the test.
+    fn looks(seq: Vec<Look>) -> impl Fn() -> Look {
+        let seq = RefCell::new(seq.into_iter());
+        move || seq.borrow_mut().next().expect("looked at the machine more than expected")
+    }
+
+    fn redo(results: Vec<Result<(), Fail>>, meanwhile: Vec<Meanwhile>) -> (Result<(), Fail>, Vec<bool>, Vec<String>) {
+        let (starts, said) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let (results, meanwhile) = (RefCell::new(results.into_iter()), RefCell::new(meanwhile.into_iter()));
+        let out = redo_after_restart(
+            |again| {
+                starts.borrow_mut().push(again);
+                results.borrow_mut().next().expect("started more than expected")
+            },
+            || meanwhile.borrow_mut().next().expect("looked at the machine more than expected"),
+            &|m| said.borrow_mut().push(m.to_string()),
+        );
+        (out, starts.into_inner(), said.into_inner())
+    }
+
+    #[test]
+    fn a_viewer_start_the_machine_restarted_under_starts_again_on_the_new_run() {
+        let (out, starts, said) = redo(vec![Err(Fail::Stream(TIMED_OUT.into())), Ok(())], vec![Meanwhile::Restarted]);
+        assert_eq!(out, Ok(()));
+        assert_eq!(starts, vec![false, true]);
+        assert_eq!(said, vec!["The machine restarted while it opened; opening it again"]);
+    }
+
+    #[test]
+    fn two_restarts_in_a_row_still_end_with_the_picture_and_starts_are_bounded() {
+        let timed_out = || Err(Fail::Stream(TIMED_OUT.into()));
+        let (out, starts, _) = redo(vec![timed_out(), timed_out(), Ok(())], vec![Meanwhile::Restarted, Meanwhile::Restarted]);
+        assert_eq!(out, Ok(()));
+        assert_eq!(starts, vec![false, true, true]);
+        let (out, starts, _) = redo(vec![timed_out(), timed_out(), timed_out()], vec![Meanwhile::Restarted, Meanwhile::Restarted, Meanwhile::Restarted]);
+        assert_eq!(out, Err(Fail::Stream(TIMED_OUT.into())));
+        assert_eq!(starts.len(), MAX_STARTS as usize);
+    }
+
+    #[test]
+    fn a_failure_on_the_same_run_counts_as_it_is() {
+        let (out, starts, said) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Same]);
+        assert_eq!(out, Err(Fail::Stream(TIMED_OUT.into())));
+        assert_eq!((starts, said), (vec![false], vec![]));
+        // Closed by the person, or refused by the machine: it isn't looked at.
+        let (out, starts, _) = redo(vec![Err(Fail::Closed)], vec![]);
+        assert_eq!((out, starts), (Err(Fail::Closed), vec![false]));
+        let busy = "The machine has another session open. Close it and try again.";
+        let (out, starts, _) = redo(vec![Err(Fail::Other(busy.into()))], vec![]);
+        assert_eq!((out, starts), (Err(Fail::Other(busy.into())), vec![false]));
+    }
+
+    #[test]
+    fn a_machine_turned_off_or_deleted_meanwhile_ends_quietly() {
+        let why = "The VM 'work' is off. Open it from GpuVM to turn it on.".to_string();
+        let (out, starts, _) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Gone(why.clone())]);
+        assert_eq!((out, starts), (Err(Fail::Off(why.clone())), vec![false]));
+        assert!(turned_off(&why));
+        assert!(turned_off("The VM 'work' no longer exists."));
+        assert!(!turned_off(TIMED_OUT));
+        let said = RefCell::new(0);
+        assert_eq!(judge(Run::Up(1), &looks(vec![down(), off()]), NO, NO, Duration::from_secs(60), &|_| *said.borrow_mut() += 1), Meanwhile::Gone(why));
+    }
+
+    #[test]
+    fn a_machine_that_doesnt_come_back_says_how_long_it_was_waited_for() {
+        let (out, _, _) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Unanswered(301)]);
+        assert_eq!(out, Err(Fail::Stream(format!("{TIMED_OUT} (GpuVM waited 301 s for the machine to answer again)"))));
+        let seen = RefCell::new(Vec::new());
+        let waited = judge(Run::Up(1), &looks(vec![down(), down()]), NO, Duration::from_millis(20), Duration::from_millis(10), &|m| seen.borrow_mut().push(m.to_string()));
+        assert!(matches!(waited, Meanwhile::Unanswered(_)), "{waited:?}");
+        assert_eq!(seen.into_inner(), vec!["Waiting for the machine to answer again"]);
+    }
+
+    #[test]
+    fn a_new_run_is_told_by_the_agents_connection() {
+        let quiet = |_: &str| {};
+        let bound = Duration::from_secs(60);
+        // Windows went down and came back: a new connection.
+        assert_eq!(judge(Run::Up(1), &looks(vec![down(), down(), up(2)]), NO, NO, bound, &quiet), Meanwhile::Restarted);
+        // Started while Windows was coming up: its first connection is the new run.
+        assert_eq!(judge(Run::Down, &looks(vec![up(5)]), NO, NO, bound, &quiet), Meanwhile::Restarted);
+        // Not an agent machine (or the service didn't say): the failure counts as it is, without waiting.
+        assert_eq!(judge(Run::Unknown, &looks(vec![]), NO, NO, bound, &quiet), Meanwhile::Same);
+    }
+
+    #[test]
+    fn the_same_run_is_looked_at_once_more_before_the_failure_counts() {
+        let quiet = |_: &str| {};
+        let bound = Duration::from_secs(60);
+        assert_eq!(judge(Run::Up(1), &looks(vec![up(1), up(1)]), NO, NO, bound, &quiet), Meanwhile::Same);
+        // The stream failed as Windows began to go down, before the agent's connection dropped.
+        assert_eq!(judge(Run::Up(1), &looks(vec![up(1), down(), up(2)]), NO, NO, bound, &quiet), Meanwhile::Restarted);
+    }
+
+    #[test]
+    fn get_gpuvm_agent_answers_read_as_runs() {
+        let answer = |m: Value| Ok(json!({ "type": "result", "ok": true, "data": [{ "name": "other", "state": "ready", "connectedSince": 9 }, m] }));
+        assert_eq!(read_look(answer(json!({ "name": "Work", "state": "ready", "connectedSince": 1700 })), "work"), up(1700));
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "no-display", "connectedSince": 1800 })), "work"), up(1800));
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "starting", "connectedSince": null })), "work"), down());
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "off" })), "work"), off());
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "no-agent" })), "work"),
+            Look { gone: Some("The VM 'work' no longer exists.".into()), run: Run::Unknown });
+        assert_eq!(read_look(Ok(json!({ "ok": false, "error": "x" })), "work").run, Run::Unknown);
+        assert_eq!(read_look(Err("GpuVM stopped responding.".into()), "work").run, Run::Unknown);
+    }
+
+    #[test]
+    fn a_viewer_that_ends_with_an_error_failed_its_start() {
+        assert_eq!(outcome_of(&json!({ "type": "first-frame" })), Ok(()));
+        assert_eq!(outcome_of(&json!({ "type": "focused" })), Ok(()));
+        assert_eq!(outcome_of(&json!({ "type": "error", "message": TIMED_OUT })), Err(Fail::Stream(TIMED_OUT.into())));
+        assert_eq!(outcome_of(&json!({ "type": "ended", "reason": "error" })), Err(Fail::Stream("The viewer couldn't connect.".into())));
+        assert_eq!(outcome_of(&json!({ "type": "stage-failed", "stage": "RTSP handshake" })), Err(Fail::Stream("Couldn't connect (RTSP handshake).".into())));
+        assert_eq!(outcome_of(&json!({ "type": "ended", "reason": "closed" })), Err(Fail::Closed));
+        assert_eq!(outcome_of(&json!({ "type": "closed" })), Err(Fail::Closed));
+        assert!(matches!(outcome_of(&json!({ "type": "app-running" })), Err(Fail::Other(_))));
+        assert!(matches!(outcome_of(&json!({ "type": "not-started", "message": "The viewer didn't respond." })), Err(Fail::Other(_))));
+    }
+
+    #[test]
+    fn a_viewers_end_closes_only_a_picture_the_person_had() {
+        assert!(closes("picture"));
+        assert!(closes("hidden"));
+        // A start still deciding (or the agent's recording, which writes nothing): its opener tells how it ended.
+        for state in ["preparing", "opening", "failed", "closed", ""] {
+            assert!(!closes(state), "{state}");
+        }
+    }
 }

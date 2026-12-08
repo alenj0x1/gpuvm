@@ -6,6 +6,36 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Cambiado
+- El dock de solicitudes y la página **Agentes** muestran las palabras del agente sin la línea vertical a su lado.
+- **Ajustes → Servicio → Guardar informe** es más rápido con registros largos: lee solo el final de cada registro, las 3000 líneas que guarda el informe, en lugar del archivo entero. El informe es el mismo.
+
+### Corregido
+- Detener el servicio de GpuVM desde **Ajustes** ya no anota «El servicio de GpuVM se está deteniendo/está detenido» como errores en el registro de GpuVM ni en el informe de diagnóstico: es un estado que elegiste, no un error.
+- **Guardar 30 s** en el panel lateral del visor seguía sin poder usarse después de activar **Guardar los últimos 30 s** en **Ajustes → Capturas**: el panel se quedaba con el ajuste que había leído antes. Ahora lo sigue.
+- Abrir una máquina, o la grabación que hace el agente de ella, podía fallar con «Sunshine no responde» o «Socket operation timed out» cuando la máquina se reiniciaba mientras se abría, como cuando **Apagar y aplicar** cambiaba **Juegos** justo después de que arrancara, y la siguiente apertura tardaba un minuto más; además, open_viewer de un agente podía responder que el visor se cerró cuando solo había fallado la apertura de la grabación. Ahora la apertura espera a que la máquina y su streaming vuelvan, y abrir la máquina mientras el visor de la grabación aún arranca muestra la imagen cuando está lista, en vez de nunca.
+- Apagar una máquina desechable podía dejar un error en el registro del servicio cuando la app la borraba mientras aún se apagaba. Ahora el apagado de una máquina y su borrado se turnan.
+- Un agente podía pedirle a GpuVM que te diera menos de un minuto para responderle, hasta 10 segundos, aunque **Ajustes → Agentes → Tiempo para responder** empieza en 1 minuto; un tiempo de menos de un minuto guardado a mano también contaba. Ahora siempre tienes al menos 1 minuto, y `Set-GpuVMAgentSettings -ApprovalTimeoutSec` rechaza menos de 60.
+- **Permitir en esta tarea** en lo que pide un agente seguía permitiendo sus siguientes pedidos del mismo tipo en esa máquina después de que la soltaba y la volvía a tomar, incluso para otra tarea. Ahora termina cuando el agente suelta la máquina, así que una tarea nueva te vuelve a preguntar.
+- **restore_point_revert** de un agente nunca encontraba el punto de restauración que nombraba, aun después de que la persona lo permitiera, y respondía que no existía. Ahora lo encuentra por su id o su nombre.
+- Un agente cuya solicitud vencía en GpuVM justo cuando terminaba su espera por tu respuesta recibía que aún no habías respondido y que lo intentara más tarde, aunque la solicitud ya no existía. Ahora recibe que la solicitud venció sin respuesta, como cuando vence mientras el agente espera.
+- Pulsar **Ajustes → Servicio → Guardar informe** dos veces en el mismo segundo dejaba solo el segundo informe: se guardaba encima del primero. Otro informe en el mismo segundo ahora se guarda como `GpuVM-report-<hora> (2).txt`, `(3)`…, nunca encima de uno anterior.
+- Un agente que pedía tu permiso con una espera corta retiraba la solicitud apenas terminaba su espera, así que el dock la mostraba solo un momento. Ahora una solicitud queda abierta al menos un minuto, el **Tiempo para responder** más corto.
+- Si le devolvías una máquina a su agente (**Volver al agente** o Ctrl+Alt+Shift+A) y volvías a tomar el control a los pocos segundos, con un clic, una tecla o **Tomar el control**, el siguiente **Volver al agente** a veces no hacía nada: la muesca de estado dejaba de decir **Tomaste el control** unos segundos y el agente seguía esperando con la máquina en pausa. GpuVM confundía tu nueva toma de control con la que acababas de terminar. Ahora devolver la máquina funciona siempre, también si presionas Ctrl+Alt+Shift+A justo después del clic o la tecla que tomó el control, antes de que GpuVM pausara al agente.
+- **Desconectar** en **Acciones** del panel lateral cierra la imagen de inmediato, igual que **Inicio** cuando **Al volver a Inicio desde una máquina** está en **Desconectarla**: antes, la imagen volvía a crecer a todo el ancho mientras el panel se deslizaba y luego desaparecía. Cambiar a otra máquina desde **Máquinas** del panel también oculta de inmediato la imagen anterior; antes, seguía en pantalla hasta que se abría la nueva.
+- Cuando un agente abre la imagen de una máquina mientras escribes en otro programa, la imagen pasa al frente y el teclado se queda en tu programa; antes, la imagen te lo quitaba.
+- Unos 300 mensajes que muestra el servicio mientras trabaja (los pasos de una tarea, sus errores y avisos, como el error de **Juegos** cuando los archivos de NVIDIA no están en el Windows de la máquina) y el progreso de **Importar carpeta** en un disco compartido de la **Biblioteca** salían en inglés con GpuVM en español. Ahora están en español, y un mensaje muy largo ya no detiene la app medio segundo mientras se traduce.
+- Un doble clic en el borde del panel lateral del visor no lo devolvía a su ancho de siempre: cada clic guardaba el ancho que tenía.
+- Cuando un agente pedía mostrarte una máquina mientras otra tarea corría en ella, como una instalación, la imagen no se abría si esa tarea tardaba más de tres minutos. Ahora se abre cuando la tarea termina, dure lo que dure.
+- Renombrar una máquina que se había detenido sola, o cuyo arranque había fallado, se rechazaba como si estuviera encendida. Renombrar una que estaba arrancando podía detener ese arranque; ahora ese cambio de nombre se rechaza hasta que la máquina esté apagada.
+- Una máquina cuyo arranque fallaba conservaba el puerto de red que ese arranque ya había borrado, y un puerto que Windows no podía borrar al arrancar quedaba sin borrar. Ahora el puerto se olvida una vez borrado, y uno que aún no se puede borrar se borra después, como tras un apagado.
+- Una llamada que un agente hacía justo al cerrar su sesión MCP podía abrir igual una conexión nueva con GpuVM después de que la sesión terminara.
+- **open_viewer** revisa primero **waitSeconds**, y una herramienta de entrada (**click**, **act**…) revisa **screenshotAfter** antes de que la entrada llegue a la máquina: un valor incorrecto se responde con un error y no cambia nada.
+- **restore_point_create** indica en su esquema los 60 caracteres que GpuVM permite en una etiqueta, así que un agente conoce el límite antes de llamarla.
+- Después de que un agente retiraba su pedido con **cancel_request**, su siguiente llamada podía decirle también que le habías devuelto la máquina, aunque nunca la tuviste.
+
 ## [1.6.0] - 2026-12-07
 
 ### Agregado

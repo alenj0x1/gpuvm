@@ -72,14 +72,23 @@ impl Drop for Net {
     }
 }
 
+const TIMED_OUT: &str = "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing.";
+const REFUSED: &str = "No connection could be made because the target machine actively refused it.";
+
 fn os_error(what: &str) -> String {
     let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
     let reason = match code {
-        ERROR_WINHTTP_TIMEOUT => "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing.".to_string(),
-        ERROR_WINHTTP_CANNOT_CONNECT => "No connection could be made because the target machine actively refused it.".to_string(),
+        ERROR_WINHTTP_TIMEOUT => TIMED_OUT.to_string(),
+        ERROR_WINHTTP_CANNOT_CONNECT => REFUSED.to_string(),
         _ => format!("{what} failed (WinHTTP error {code})"),
     };
     reason
+}
+
+/// Sunshine gave no answer (not running yet, its machine restarting, the connection dropped), as opposed to an
+/// answer GpuVM refuses.
+pub fn is_no_answer(e: &str) -> bool {
+    e.contains(TIMED_OUT) || e.contains(REFUSED) || e.contains("WinHTTP error")
 }
 
 // A certificate check is given for the web API, whose requests carry the login; serverinfo (plain HTTP) has none.

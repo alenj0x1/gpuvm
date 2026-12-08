@@ -21,7 +21,7 @@ import { CreateDialog } from "./CreateDialog";
 import { TitleBar } from "./TitleBar";
 import { ViewerStage, ZOOM_MS, type ViewerPhase } from "./ViewerStage";
 import { closeGoneViewers, leaveViewer, showViewer } from "./viewerStore";
-import { Toasts, humanError, stateText, useToasts, useScrollFade } from "./ui";
+import { Toasts, humanError, logError, stateText, useToasts, useScrollFade } from "./ui";
 import { t, translateModule } from "./i18n";
 import { AgentsView } from "./Agents";
 import { waitingText } from "./jobWords";
@@ -150,13 +150,17 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       setBlocked(null);
       setReadError(null);
     } catch (e) {
-      // Recognized in the module's own (English) words, before they are translated.
-      const raw = String(e), msg = humanError(e);
+      // Recognized in the module's own (English) words, before they are translated. A service stopped or stopping is
+      // a state the person can choose in Settings, not an error for app.log.
+      const raw = String(e);
       if (/GpuVM service is stopped/.test(raw)) setBlocked("stopped");
       else if (/GpuVM service is stopping/.test(raw)) setBlocked("stopping");
-      else if (/GpuVM service isn't installed/.test(raw)) setBlocked("missing");
-      else if (raw.includes("administrator")) setBlocked("admin");
-      else setReadError(msg);
+      else {
+        const msg = humanError(e);
+        if (/GpuVM service isn't installed/.test(raw)) setBlocked("missing");
+        else if (raw.includes("administrator")) setBlocked("admin");
+        else setReadError(msg);
+      }
       setVms((v) => v ?? []);
     }
   }, []);
@@ -252,17 +256,19 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     if (selected !== PREFS && selected !== HOME && selected !== AGENTS && !libraryTab(selected) && vms && vms.length && !vms.some((v) => v.name === selected)) setSelected(HOME);
   }, [vms, selected]);
 
-  const waitingView = useRef<{ name: string; until: number } | null>(null);
+  // until is null while a job on the machine runs: that wait has no deadline, it ends with the job.
+  const waitingView = useRef<{ name: string; until: number | null } | null>(null);
   const openForAgent = (name: string) => {
     const vm = vmsRef.current?.find((v) => v.name.toLowerCase() === name.toLowerCase());
     if (!vm || vm.state !== "Running") {
-      if (!waitingView.current || waitingView.current.name !== name) waitingView.current = { name, until: Date.now() + 180000 };
+      const w = waitingView.current;
+      if (!w || w.name !== name || w.until === null) waitingView.current = { name, until: Date.now() + 180000 };
       return;
     }
     const busy = Object.values(jobsRef.current).filter((j) => j.vm === vm.name);
     if (busy.length) {
       // A start on its way shows the picture itself; any other job (a cleanup, apps) is waited for, however long it runs.
-      waitingView.current = busy.some((j) => j.cmd === "Connect-GpuVM") ? null : { name, until: Date.now() + 180000 };
+      waitingView.current = busy.some((j) => j.cmd === "Connect-GpuVM") ? null : { name, until: null };
       return;
     }
     waitingView.current = null;
@@ -282,7 +288,7 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
   useEffect(() => {
     const w = waitingView.current;
     if (!w) return;
-    if (Date.now() > w.until) { waitingView.current = null; return; }
+    if (w.until !== null && Date.now() > w.until) { waitingView.current = null; return; }
     openForAgent(w.name);
   }, [vms, jobs]); // eslint-disable-line react-hooks/exhaustive-deps
   const loaded = vms !== null;
@@ -412,10 +418,10 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     let cancelled = false;
     import("@tauri-apps/api/event").then(({ listen }) => listen<{ from: string; to: string }>("viewer-switch", (e) => {
       const { from, to } = e.payload;
-      import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "hide" } }).catch(() => {}));
+      import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "hide" } }).catch((err) => logError(`Hiding ${from} to switch to ${to}: ${humanError(err)}`)));
       setViewing({ vm: from, phase: "leaving" });
       window.setTimeout(() => startJob(to, "Connect-GpuVM", { Name: to }, () => {
-        import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "quit" } }).catch(() => {}));
+        import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "quit" } }).catch((err) => logError(`Closing ${from} after switching to ${to}: ${humanError(err)}`)));
       }), ZOOM_MS);
     })).then((fn) => { if (cancelled) fn(); else off = fn; });
     return () => { cancelled = true; off?.(); };

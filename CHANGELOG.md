@@ -6,6 +6,36 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Changed
+- The request dock and the **Agents** page show the agent's own words without the vertical line beside them.
+- **Settings → Service → Save report** is quicker with long logs: it reads only the end of each log, the 3000 lines the report keeps, instead of the whole file. The report is the same.
+
+### Fixed
+- Stopping the GpuVM service from **Settings** no longer writes "The GpuVM service is stopping/stopped" as errors in GpuVM's log and diagnostics report: it is a state you chose, not an error.
+- **Save 30 s** in the viewer's side panel stayed unavailable after you turned on **Save the last 30 s** in **Settings → Captures**: the panel kept the setting it had read before. It now follows it.
+- Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" or "Socket operation timed out" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer; an agent's open_viewer could also answer that the viewer closed when only the recording's opening had failed. The opening now waits for the machine and its streaming to come back, and opening the machine while the recording's viewer is still starting shows the picture once it is ready instead of never.
+- Turning off a disposable machine could leave an error in the service's log when the app deleted the machine while it was still going off. A machine's power-off and its deletion now take turns.
+- An agent could ask GpuVM to give you less than a minute to answer it, down to 10 seconds, although **Settings → Agents → Time to answer** starts at 1 minute; a time of less than a minute saved by hand counted too. You now always get at least 1 minute, and `Set-GpuVMAgentSettings -ApprovalTimeoutSec` refuses less than 60.
+- **Allow for this task** on an agent's request kept allowing that agent's later requests of the same kind on that machine after it let go of the machine and took it again, even for another task. It now ends when the agent releases the machine, so a new task asks you again.
+- An agent's **restore_point_revert** never found the restore point it named, even after the person allowed it, and answered that it didn't exist. It finds it by id or label again.
+- An agent whose request ran out in GpuVM just as its wait for your answer ended was told you hadn't answered yet and to try again later, though the request was already gone. It's now told the request expired without an answer, as when it runs out while the agent waits.
+- Pressing **Settings → Service → Save report** twice in the same second kept only the second report: it was saved over the first. Another report in the same second is now saved as `GpuVM-report-<time> (2).txt`, `(3)`…, never over an earlier one.
+- An agent that asked for your permission with a short wait withdrew the request as soon as its wait ended, so the dock showed it only for a moment. A request now stays open at least a minute, the shortest **Time to answer**.
+- After you gave a machine back to its agent (**Return to agent** or Ctrl+Alt+Shift+A) and took control again within a few seconds, with a click, a key or **Take control**, the next **Return to agent** sometimes did nothing: the status notch stopped saying **You took control** for a few seconds and the agent kept waiting with the machine paused. GpuVM mistook your new take-control for the one you had just ended. Giving the machine back now works every time, also when you press Ctrl+Alt+Shift+A right after the click or key that took control, before GpuVM had paused the agent.
+- **Disconnect** in the side panel's **Actions** closes the picture at once, and so does **Home** when **Going back to Home from a machine** is set to **Disconnect it**: before, the picture grew back to full width as the panel slid away, and then vanished. Switching to another machine from the panel's **Machines** hides the old picture at once too; before, it stayed on screen until the new one opened.
+- When an agent opens a machine's picture while you type in another program, the picture comes in front and the keyboard stays with your program; before, the picture took it.
+- About 300 messages the service shows while it works (a job's steps, its errors and warnings, such as the **Games** error when NVIDIA's files aren't in the machine's Windows) and the progress of **Import folder** on a shared disk in the **Library** were in English with GpuVM in Spanish. They now have Spanish, and a very long message no longer holds the app for half a second while it's translated.
+- A double click on the edge of the viewer's side panel didn't bring it back to its usual width: each click saved the width it had.
+- When an agent asked to show you a machine while another job ran on it, such as an install, the picture didn't open if the job took more than three minutes. It now opens when the job ends, however long it runs.
+- Renaming a machine that had stopped by itself, or whose start had failed, was refused as if it were running. Renaming one that was starting could stop that start; that rename is now refused until the machine is off.
+- A machine whose start failed kept the network port that start had already deleted, and a port Windows couldn't delete at a start was left behind. The port is now forgotten once deleted, and one that can't be deleted yet is deleted later, as after a power-off.
+- A call an agent made just as it closed its MCP session could still open a new connection to GpuVM after the session ended.
+- **open_viewer** checks **waitSeconds** first, and an input tool (**click**, **act**…) checks **screenshotAfter** before the input reaches the machine: a wrong value is answered with an error and changes nothing.
+- **restore_point_create** gives in its schema the 60 characters GpuVM allows for a label, so an agent knows the limit before it calls it.
+- After an agent withdrew its request to you with **cancel_request**, its next call could also tell it you had handed the machine back, though you never had it.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

@@ -53,10 +53,15 @@ pub struct Ctx {
     screen_changed: Mutex<HashMap<String, u64>>,
     shot_epoch: Mutex<HashMap<u32, u64>>,
     pub poll_ms: std::sync::atomic::AtomicU64,
+    /// How long a request to the person stays open at least, whatever wait the agent asked for.
+    pub min_answer_ms: std::sync::atomic::AtomicU64,
     control_seen: Mutex<HashMap<String, Option<String>>>,
     runs: Arc<Runs>,
     pub input: InputQueue,
 }
+
+/// The service's own minimum time for the person to answer a request.
+pub const MIN_ANSWER_SECS: u64 = 60;
 
 pub const INPUT_TOOLS: &[&str] = &["click", "type", "key", "scroll", "drag", "act"];
 const MAX_DELAY_MS: i64 = 10_000;
@@ -139,6 +144,7 @@ impl Ctx {
             screen_changed: Mutex::new(HashMap::new()),
             shot_epoch: Mutex::new(HashMap::new()),
             poll_ms: std::sync::atomic::AtomicU64::new(1000),
+            min_answer_ms: std::sync::atomic::AtomicU64::new(MIN_ANSWER_SECS * 1000),
             control_seen: Mutex::new(HashMap::new()),
             runs: Arc::new(Runs::default()),
             input: InputQueue::default(),
@@ -429,7 +435,7 @@ pub fn definitions() -> Vec<Value> {
             schema(json!({ "machine": m(), "kind": { "type": "string", "enum": ["admin", "network", "other"] },
                 "title": { "type": "string", "description": "Short title, e.g. 'Install GpuVM as administrator'." },
                 "reason": { "type": "string", "description": "Why, in one or two sentences." },
-                "waitSeconds": { "type": "integer", "minimum": 0, "maximum": 1800, "description": "Default: the person's approval timeout." } }), &["machine", "kind", "title", "reason"]),
+                "waitSeconds": { "type": "integer", "minimum": 0, "maximum": 1800, "description": "Default: the person's approval timeout. The person always gets at least 60 seconds." } }), &["machine", "kind", "title", "reason"]),
             ann("Ask for approval", false, false, false, false)),
         tool("request_human", "Pause and ask the person to do something only a human may do in the machine (a UAC prompt, the lock screen, a password, a payment, a CAPTCHA). The agent stays paused until they press \"Return to agent\"; optionally wait for that.",
             schema(json!({ "machine": m(), "message": { "type": "string", "description": "What you need them to do, in one or two sentences." },
@@ -735,8 +741,12 @@ impl Tool<'_> {
         Ok(m)
     }
 
-    fn wait(&self, seconds: u64, mut done: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
-        let end = Instant::now() + Duration::from_secs(seconds);
+    fn wait(&self, seconds: u64, done: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
+        self.wait_for(Duration::from_secs(seconds), done)
+    }
+
+    fn wait_for(&self, span: Duration, mut done: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
+        let end = Instant::now() + span;
         loop {
             if done()? {
                 return Ok(true);
@@ -1405,7 +1415,7 @@ impl Tool<'_> {
 
     fn approval_with(&self, machine: &str, kind: &str, title: &str, reason: &str, wait: u64, extra: Value) -> Result<String, String> {
         let mut args = json!({ "kind": kind, "title": cap_to(title.to_string(), 120),
-            "reason": cap_to(reason.to_string(), 500), "timeoutSec": wait.max(30) });
+            "reason": cap_to(reason.to_string(), 500), "timeoutSec": wait.max(MIN_ANSWER_SECS) });
         if let (Some(a), Value::Object(e)) = (args.as_object_mut(), extra) {
             a.extend(e);
             if kind == "send" {
@@ -1415,10 +1425,12 @@ impl Tool<'_> {
         let r = self.broker("approval.request", machine, args)?;
         let id = r.data["requestId"].as_str().ok_or("GpuVM didn't return a request id.")?.to_string();
         let mut state = String::from("pending");
-        self.wait(wait, || {
+        let least = Duration::from_millis(self.ctx.min_answer_ms.load(std::sync::atomic::Ordering::Relaxed));
+        self.wait_for(Duration::from_secs(wait).max(least), || {
             state = self.broker("approval.get", machine, json!({ "requestId": id }))?.data["state"].as_str().unwrap_or("pending").to_string();
             Ok(state != "pending")
         })?;
+        let expired = || Err("The request expired without an answer.".to_string());
         match state.as_str() {
             "allowed" => Ok(id),
             "denied" => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
@@ -1428,11 +1440,12 @@ impl Tool<'_> {
                     Err(_) => match self.broker("approval.get", machine, json!({ "requestId": id }))?.data["state"].as_str() {
                         Some("allowed") => Ok(id),
                         Some("denied") => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
+                        Some("expired") => expired(),
                         _ => Err(format!("The person hasn't answered in GpuVM yet (request {id}); try again later.")),
                     },
                 }
             }
-            _ => Err("The request expired without an answer.".into()),
+            _ => expired(),
         }
     }
 

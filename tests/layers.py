@@ -1,7 +1,7 @@
 """Runs GpuVM's test layers and records which commit passed them.
 
     python tests/layers.py                 # ui, host and app: a few minutes, nothing installed, the PC stays usable
-    python tests/layers.py --only ui       # one layer (no record unless every fast layer passed on this commit)
+    python tests/layers.py --only ui       # one layer, recorded on its own for this commit
     python tests/layers.py --repeat 10     # each layer ten times in a row: the confidence check for a new layer
 
 Layers:
@@ -11,7 +11,8 @@ Layers:
     real  the short run on real machines (tests/real), recorded by its own runner
 
 A layer is recorded in tests/.layers-pass.json only when it passed with no failure and no flaky test, on a commit
-with no uncommitted changes. scripts/release.py refuses a commit that lacks any layer.
+with no uncommitted changes. The record also lists every test still marked as an app bug. scripts/release.py
+refuses a commit that lacks any layer or still has such a mark.
 """
 
 import argparse
@@ -116,26 +117,52 @@ def load_stamp(head: str) -> dict:
     return record if record.get("commit") == head else {"commit": head, "layers": {}}
 
 
+APP_BUG_MARK = re.compile(r'#\[ignore\s*=\s*"app bug|test\.fail\(\s*true\s*,\s*["\'`]app bug')
+
+
+def app_bug_marks() -> list[str]:
+    """Tests still marked as a known app bug: they pass while the bug lives, so a release must not ignore them."""
+    found = []
+    for path in git("ls-files", "app").splitlines():
+        if not path.endswith((".rs", ".ts", ".tsx")):
+            continue
+        text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+        found += [f"{path}:{text.count(chr(10), 0, m.start()) + 1}" for m in APP_BUG_MARK.finditer(text)]
+    return found
+
+
+def commit_state() -> tuple[str, bool]:
+    return git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
+
+
 def record(head: str, name: str, result: dict) -> None:
     stamp = load_stamp(head)
     stamp["layers"][name] = {k: v for k, v in result.items() if k != "ok"}
+    stamp["app_bug_marks"] = app_bug_marks()
     STAMP.write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
+
+
+def positive(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return n
 
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--only", help="comma-separated layers: " + ",".join(FAST))
-    ap.add_argument("--repeat", type=int, default=1, help="run each layer this many times in a row")
-    ap.add_argument("--jobs", type=int, default=max(1, min(4, (os.cpu_count() or 2) // 2)), help="test workers and build jobs")
+    ap.add_argument("--repeat", type=positive, default=1, help="run each layer this many times in a row")
+    ap.add_argument("--jobs", type=positive, default=max(1, min(4, (os.cpu_count() or 2) // 2)), help="test workers and build jobs")
     a = ap.parse_args()
     names = [n.strip() for n in a.only.split(",")] if a.only else list(FAST)
     if unknown := [n for n in names if n not in LAYERS]:
         ap.error(f"unknown layer: {', '.join(unknown)} (use {', '.join(FAST)}; the real layer has its own runner)")
 
-    head, dirty = git("rev-parse", "HEAD"), bool(git("status", "--porcelain"))
+    head, dirty = commit_state()
     run_id = datetime.now(timezone.utc).strftime("layers-%Y%m%dT%H%M%SZ")
-    results = {}
+    results, unrecorded = {}, []
     for name in names:
         started = time.monotonic()
         result = LAYERS[name](a.repeat, a.jobs, run_id)
@@ -143,17 +170,24 @@ def main() -> int:
         result["runs"] = a.repeat
         result["at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         results[name] = result
-        if result["ok"] and not dirty:
+        # The tree may change while a layer runs (a checkout, an edit): the result only counts for the commit it started on.
+        if result["ok"] and not dirty and commit_state() == (head, False):
             record(head, name, result)
+        elif result["ok"]:
+            unrecorded.append(name)
 
     print("\nlayer  passed  failed  flaky  skipped  time")
     for name, r in results.items():
         print(f"{name:<6} {r.get('passed', 0):>6}  {r.get('failed', 0):>6}  {r.get('flaky', 0):>5}  {r.get('skipped', 0):>7}  {r['seconds']} s"
               + ("" if r["ok"] else f"   FAILED {r.get('error', '')}"))
-    if dirty:
-        print("\nNot recorded: there are uncommitted changes, so the result belongs to no commit.")
-    missing = [n for n in REQUIRED if n not in load_stamp(head)["layers"]]
+    if unrecorded:
+        print(f"\nNot recorded ({', '.join(unrecorded)}): the tree had uncommitted changes or moved to another commit during the run.")
+    stamp = load_stamp(head)
+    missing = [n for n in REQUIRED if n not in stamp["layers"]]
     print(f"\nCommit {head[:8]}: " + ("every layer passed." if not missing else f"still needs {', '.join(missing)}."))
+    if marks := app_bug_marks():
+        print(f"Tests still marked as an app bug ({len(marks)}), which block a release:")
+        print("\n".join(f"  {m}" for m in marks))
     return 0 if all(r["ok"] for r in results.values()) else 1
 
 

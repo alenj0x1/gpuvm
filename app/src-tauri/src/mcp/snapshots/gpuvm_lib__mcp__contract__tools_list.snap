@@ -1148,7 +1148,7 @@ expression: listed
             "type": "string"
           },
           "waitSeconds": {
-            "description": "Default: the person's approval timeout.",
+            "description": "Default: the person's approval timeout. The person always gets at least 60 seconds.",
             "maximum": 1800,
             "minimum": 0,
             "type": "integer"

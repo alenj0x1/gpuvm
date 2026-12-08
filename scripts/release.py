@@ -8,6 +8,7 @@ It does not push: review, then `git push --follow-tags`.
 """
 
 import argparse
+import importlib.util
 import json
 import datetime as dt
 import re
@@ -33,6 +34,13 @@ VERSION_SPOTS = [
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True,
                           encoding="utf-8").stdout.strip()
+
+
+def layers_module():
+    spec = importlib.util.spec_from_file_location("layers", ROOT / "tests" / "layers.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def read(path: Path) -> str:
@@ -107,9 +115,18 @@ def main() -> int:
     record = json.loads(read(stamp)) if stamp.exists() else {}
     passed = record.get("layers", {}) if record.get("commit") == head else {}
     missing = [n for n in LAYERS if not (passed.get(n, {}).get("passed", 0) > 0 and not passed[n].get("failed") and not passed[n].get("flaky"))]
-    if missing and not a.skip_tests:
-        sys.exit(f"This commit hasn't passed every test layer (missing: {', '.join(missing)}). Run "
-                 "python tests/layers.py and the real layer (or --skip-tests for a test release).")
+    marks = layers_module().app_bug_marks()
+    if (missing or marks) and not a.skip_tests:
+        problems = [f"missing layers: {', '.join(missing)}"] if missing else []
+        problems += [f"tests still marked as an app bug: {', '.join(marks)}"] if marks else []
+        sys.exit(f"This commit isn't ready to release ({'; '.join(problems)}). Run python tests/layers.py and "
+                 "tests/real/run.ps1, and fix every marked app bug (or --skip-tests for a test release).")
+    if a.skip_tests and (missing or marks):
+        print("=" * 72)
+        print(f"WARNING: --skip-tests releases without: {', '.join(missing) or 'no layer missing'}"
+              + (f"; {len(marks)} test(s) still marked as an app bug" if marks else ""))
+        print("This build is NOT verified. Never publish it as a real release.")
+        print("=" * 72)
 
     previous, today = current(), dt.date.today().isoformat()
     updated = [(path, *release_changelog(read(path), title, a.version, previous, today)) for path, title in CHANGELOGS]

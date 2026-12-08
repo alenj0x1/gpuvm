@@ -74,6 +74,7 @@ impl T {
         rec.fake.with(setup);
         let ctx = Ctx::new(rec.clone());
         ctx.poll_ms.store(1, Ordering::Relaxed);
+        ctx.min_answer_ms.store(0, Ordering::Relaxed);
         ctx.identify(&client);
         let t = T { ctx, rec, client };
         assert_eq!(t.sent(), vec![Sent { op: "client.connect".into(), long: false,
@@ -958,7 +959,7 @@ fn request_approval_times_out_and_withdraws() {
     let id = request_id(&sent);
     assert_eq!(r, format!("The person didn't answer in GpuVM in time, so the request ({id}) was withdrawn. Ask again later if you still need it, or tell the user."));
     assert_eq!(sent, [list(),
-        on("t1", "approval.request", json!({ "kind": "other", "title": "x", "reason": "y", "timeoutSec": 30 })),
+        on("t1", "approval.request", json!({ "kind": "other", "title": "x", "reason": "y", "timeoutSec": 60 })),
         on("t1", "approval.get", json!({ "requestId": id })),
         on("t1", "request.revoke", json!({ "requestId": id })),
         list()]);

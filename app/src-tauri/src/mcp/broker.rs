@@ -152,19 +152,6 @@ impl PipeBroker {
     fn runner(&self) -> impl Fn(&str, Value, bool) -> Result<(Reply, Vec<String>)> + '_ {
         move |cmd: &str, args: Value, long: bool| self.exec(cmd, args, long)
     }
-
-    fn revert(&self, args: &Value) -> Result<Reply> {
-        let name = s(args, "name");
-        let point = args["point"].as_str().unwrap_or("");
-        let points = list(self.cmd("Get-GpuVMRestorePoint", json!({ "Name": name }))?.data);
-        let found = points.iter().find(|p| p["id"].as_str() == Some(point))
-            .or_else(|| points.iter().rev().find(|p| p["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(point))))
-            .ok_or_else(|| BrokerError::new("not_found", format!("There is no restore point {point}; points: {}.",
-                points.iter().map(|p| format!("{} ({})", p["id"].as_str().unwrap_or("?"), p["label"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))))?;
-        self.cmd_long("Restore-GpuVMRestorePoint", json!({ "Name": name, "Id": found["id"], "SaveCurrent": true, "ShutdownIfRunning": true,
-            "Approval": s(args, "approval") }))?;
-        Ok(Reply::of(json!({ "point": found["id"] })))
-    }
 }
 
 impl Broker for PipeBroker {
@@ -215,7 +202,7 @@ impl Broker for PipeBroker {
             }
             "restore.create" => self.cmd_long("New-GpuVMRestorePoint", json!({ "Name": name, "Label": s(&args, "label"), "ShutdownIfRunning": true }))
                 .map(|r| Reply::of(json!({ "name": r.data["id"].as_str().or(r.data["label"].as_str()).unwrap_or("saved") }))),
-            "restore.revert" => self.revert(&args),
+            "restore.revert" => revert(&self.runner(), &args),
             "machine.destroy" => {
                 remove_disposable(&self.runner(), name.as_str().unwrap_or(""))?;
                 Ok(Reply::default())
@@ -238,6 +225,19 @@ fn new_name(template: &str) -> String {
     let template: String = template.chars().take(30).collect();
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     format!("{template}-{:06x}", (nanos ^ std::process::id().rotate_left(12)) & 0xff_ffff)
+}
+
+pub fn revert(run: &Run, args: &Value) -> Result<Reply> {
+    let name = s(args, "name");
+    let point = args["point"].as_str().unwrap_or("");
+    let points = list(run("Get-GpuVMRestorePoint", json!({ "Name": name }), false)?.0.data["points"].take());
+    let found = points.iter().find(|p| p["id"].as_str() == Some(point))
+        .or_else(|| points.iter().rev().find(|p| p["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(point))))
+        .ok_or_else(|| BrokerError::new("not_found", format!("There is no restore point {point}; points: {}.",
+            points.iter().map(|p| format!("{} ({})", p["id"].as_str().unwrap_or("?"), p["label"].as_str().unwrap_or(""))).collect::<Vec<_>>().join(", "))))?;
+    run("Restore-GpuVMRestorePoint", json!({ "Name": name, "Id": found["id"], "SaveCurrent": true, "ShutdownIfRunning": true,
+        "Approval": s(args, "approval") }), true)?;
+    Ok(Reply::of(json!({ "point": found["id"] })))
 }
 
 pub fn create_disposable(run: &Run, args: &Value, pause: &dyn Fn(Duration)) -> Result<Reply> {
@@ -438,6 +438,31 @@ mod tests {
     }
 
     const NO_PAUSE: &dyn Fn(Duration) = &|_| {};
+
+    #[test]
+    fn revert_finds_the_point_in_the_services_view() {
+        // What host/src/commands/points.rs `view` answers, as `run` hands over a one-item answer.
+        let view = json!({ "points": [
+            { "id": "p1", "label": "clean", "createdAt": "2026-12-01T10:00:00Z", "sizeGB": 1.2, "missing": false, "current": false },
+            { "id": "p2", "label": "clean", "createdAt": "2026-12-02T10:00:00Z", "sizeGB": 0.4, "missing": false, "current": true },
+        ], "max": 10, "changesGB": 0.1, "restoredFrom": null });
+        let answer = move |cmd: &str, _: &Value| match cmd {
+            "Get-GpuVMRestorePoint" => Ok((Reply::of(view.clone()), vec![])),
+            _ => Ok((Reply::default(), vec![])),
+        };
+        let (calls, run) = script(answer.clone());
+        assert_eq!(revert(&run, &json!({ "name": "work-pc", "point": "p1", "approval": "a1" })).unwrap().data["point"], "p1");
+        assert_eq!(names(&calls), ["Get-GpuVMRestorePoint", "Restore-GpuVMRestorePoint"]);
+        assert_eq!(calls.lock().unwrap()[1].1, json!({ "Name": "work-pc", "Id": "p1", "SaveCurrent": true, "ShutdownIfRunning": true, "Approval": "a1" }));
+        let (calls, run) = script(answer.clone());
+        assert_eq!(revert(&run, &json!({ "name": "work-pc", "point": "CLEAN" })).unwrap().data["point"], "p2", "a label means its newest point");
+        assert_eq!(calls.lock().unwrap()[1].1["Id"], "p2");
+        let (calls, run) = script(answer);
+        let e = revert(&run, &json!({ "name": "work-pc", "point": "nope" })).unwrap_err();
+        assert_eq!(e.code, "not_found");
+        assert!(e.message.contains("p1 (clean), p2 (clean)"), "{}", e.message);
+        assert_eq!(names(&calls), ["Get-GpuVMRestorePoint"]);
+    }
 
     #[test]
     fn create_stops_when_the_machine_cannot_turn_on() {

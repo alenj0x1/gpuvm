@@ -15,6 +15,7 @@ use crate::win::wide;
 const MUTEX: &str = r"Global\GpuVM.GpuPower";
 pub const WAIT: Duration = Duration::from_secs(300);
 pub const UP: Duration = Duration::from_secs(90);
+const OFF_WAIT: Duration = Duration::from_secs(120);
 
 pub fn log(message: &str) {
     let dir = super::paths::program_data_gpuvm();
@@ -76,11 +77,29 @@ pub fn turn_within(name: &str, wait: Duration, warn: &mut dyn FnMut(&str)) -> Tu
     turn_on(MUTEX, wait.min(WAIT), name, warn)
 }
 
-fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
+fn hold(mutex_name: &str, wait: Duration) -> Turn {
     let Some(h) = mutex(mutex_name) else { return Turn { handle: None, held: false } };
-    let start = Instant::now();
     let r = unsafe { WaitForSingleObject(h, wait.as_millis() as u32) };
-    let held = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
+    Turn { handle: Some(h), held: r == WAIT_OBJECT_0 || r == WAIT_ABANDONED }
+}
+
+/// One power-off of a machine at a time, across the service's workers: turning off a disposable machine and its
+/// deletion once it is off otherwise both tear down what it held.
+pub fn off_turn(system_id: &str) -> Turn {
+    let turn = hold(&format!(r"Global\GpuVM.PowerOff.{system_id}"), OFF_WAIT);
+    if turn.handle.is_some() && !turn.held {
+        log(&format!("{system_id}'s power-off went ahead after waiting {} s for another one", OFF_WAIT.as_secs()));
+    }
+    turn
+}
+
+fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
+    let start = Instant::now();
+    let turn = hold(mutex_name, wait);
+    if turn.handle.is_none() {
+        return turn;
+    }
+    let held = turn.held;
     let waited = start.elapsed().as_secs();
     if waited >= 5 {
         log(&format!("{name} waited {waited} s for another GPU machine's power change"));
@@ -89,7 +108,7 @@ fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&s
         log(&format!("{name} went ahead after waiting {} s for another GPU machine's power change", wait.as_secs()));
         warn(&format!("Another machine on the GPU kept changing power for {} s; '{name}' goes ahead anyway.", wait.as_secs()));
     }
-    Turn { handle: Some(h), held }
+    turn
 }
 
 #[cfg(test)]

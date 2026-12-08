@@ -25,6 +25,7 @@ test.describe("the agent's request dock", () => {
     await expect(dock).toContainText("Claude Code");
     await expect(dock).toContainText("En palabras del agente");
     await expect(dock).toContainText("Download the latest release of GpuVM");
+    await expect(dock.locator(".agent-said")).toHaveCSS("box-shadow", "none");
     await expect(dock.getByText(/^\d+ s$/)).toBeVisible();
     await dock.getByRole("button", { name: "Permitir" }).click();
     await app.sent("agent_dock_answer", { id: "r1", allow: true, forTask: false });

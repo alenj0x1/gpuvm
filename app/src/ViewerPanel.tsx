@@ -190,7 +190,6 @@ export function ViewerPanel({ machine, onSwitched, onResize, sample }: {
     try {
       const { emitTo } = await import("@tauri-apps/api/event");
       await emitTo("main", "viewer-switch", { from: vm, to: name });
-      invoke("viewer_panel_close");
     } catch (e) { setError(humanError(e)); }
   };
 
@@ -231,7 +230,7 @@ export function ViewerPanel({ machine, onSwitched, onResize, sample }: {
                       <ActionsWidget size={size} fullScreen={fullScreen} overlay={overlay} onHome={goHome}
                         onFullscreen={() => send(vm, { type: "fullscreen" })}
                         onOverlay={() => { send(vm, { type: "stats", on: !overlay }); setOverlay(!overlay); }}
-                        onDisconnect={() => { invoke("viewer_panel_close"); send(vm, { type: "quit" }); }} />
+                        onDisconnect={() => { invoke("viewer_disconnect", { vm }).catch(() => {}); }} />
                     );
                     case "capture": {
                       const c = captureOf(vm);

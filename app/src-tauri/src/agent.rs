@@ -28,8 +28,12 @@ static HELD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static PAUSED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 // The service's list can still say "paused" for a moment after a resume; watching must not be turned off meanwhile.
 static RESUMED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+// When this app last took each machine for the person or gave it back.
+static CHANGED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 // A poll that started before the pause must not watch these again (it would swallow the person's next click).
 static PAUSING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+// Handed back while pausing; only touched with PAUSING locked, so a hand-back and a pause landing never miss each other.
+static HAND_BACK: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static SETTINGS_STALE: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
@@ -137,6 +141,7 @@ pub fn start(app: AppHandle) {
         let (mut round, mut settings, mut broker) = (0u64, Value::Null, Value::Null);
         loop {
             let viewing = crate::viewer::any_open();
+            let fetched = Instant::now();
             let clients = list(call(&app, "Get-GpuVMAgentClient", json!({})).await);
             let Some(clients) = clients else {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -151,7 +156,7 @@ pub fn start(app: AppHandle) {
                 broker = call(&app, "Get-GpuVMAgentBroker", json!({})).await.ok().and_then(|v| v.get(0).cloned()).unwrap_or(Value::Null);
             }
             round += 1;
-            update(&app, clients, requests, offers, machines, &settings, &broker);
+            update(&app, clients, fetched, requests, offers, machines, &settings, &broker);
             let busy = lock(&CLIENTS).iter().any(|c| c["state"].as_str().is_some_and(|s| s != "idle" && s != "stopped") || holds(c))
                 || lock(&COPIES).as_ref().is_some_and(|c| c.values().any(|x| x.state == "copying" || x.state == "pending"));
             tokio::time::sleep(Duration::from_millis(if viewing && busy { 1000 } else if busy { 2000 } else { 5000 })).await;
@@ -170,7 +175,8 @@ fn offer_request(o: &Value) -> Value {
     })
 }
 
-fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Vec<Value>, machines: Vec<Value>, settings: &Value, broker: &Value) {
+#[allow(clippy::too_many_arguments)]
+fn update(app: &AppHandle, clients: Vec<Value>, fetched: Instant, requests: Vec<Value>, offers: Vec<Value>, machines: Vec<Value>, settings: &Value, broker: &Value) {
     let _ = app.emit("agents-state", json!({ "clients": clients, "requests": requests, "offers": offers, "machines": machines, "settings": settings, "broker": broker, "recordings": recordings() }));
     *lock(&CLIENTS) = clients.clone();
     release_view(app, &clients);
@@ -194,12 +200,12 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
         at.retain(|_, t| t.elapsed() < Duration::from_secs(5));
         at.keys().cloned().collect()
     };
-    let working = to_watch(&clients, &resumed, on_input, |vm| crate::viewer::viewer_is_open(vm.to_string()));
+    let working = to_watch(&clients, &resumed, on_input, |vm| crate::viewer::viewer_running(vm.to_string()));
     sync_flag(&WATCHING, &working, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": on })).is_ok());
-    let now = to_hold(&clients, |vm| crate::viewer::viewer_is_open(vm.to_string()));
+    let now = to_hold(&clients, |vm| crate::viewer::viewer_running(vm.to_string()));
     sync_flag(&HELD, &now, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-mouse", "on": on })).is_ok());
 
-    sync_status(app, &clients);
+    sync_status(app, &clients, fetched);
     crate::status::ensure(app);
     sync_recordings(app, &clients, &machines);
     sync_copies(app, &offers);
@@ -347,12 +353,29 @@ fn pausing(vm: &str) {
 }
 
 fn pause_failed(vm: &str) {
-    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+    let mut pausing = lock(&PAUSING);
+    pausing.as_mut().map(|p| p.remove(vm));
+    lock(&HAND_BACK).as_mut().map(|h| h.remove(vm));
 }
 
-fn paused_for_control(vm: &str, id: String) {
+// True when the person handed the machine back while this take-control was on its way.
+fn paused_for_control(vm: &str, id: String) -> bool {
+    let mut pausing = lock(&PAUSING);
     lock(&STATUS).get_or_insert_with(HashMap::new).insert(vm.to_string(), ("control".into(), id));
-    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+    lock(&CHANGED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
+    pausing.as_mut().map(|p| p.remove(vm));
+    lock(&HAND_BACK).as_mut().is_some_and(|h| h.remove(vm))
+}
+
+// The client to give the machine back from, when the person hands it back. While the take-control is still on its way
+// to the service there is none yet: the hand-back is kept and done as soon as the pause lands.
+fn hand_back_target(vm: &str) -> Option<String> {
+    let pausing = lock(&PAUSING);
+    if pausing.as_ref().is_some_and(|p| p.contains(vm)) {
+        lock(&HAND_BACK).get_or_insert_with(HashSet::new).insert(vm.to_string());
+        return None;
+    }
+    lock(&STATUS).as_ref().and_then(|s| s.get(vm).map(|(_, client)| client.clone()))
 }
 
 async fn pause_for_control(app: &AppHandle, vm: &str, client: &Value) -> Result<(), String> {
@@ -363,9 +386,12 @@ async fn pause_for_control(app: &AppHandle, vm: &str, client: &Value) -> Result<
         pause_failed(vm);
     }
     result?;
-    crate::status::set(app, vm, "agent", Some(json!({ "kind": "control", "client": id, "clientName": client["name"] })));
-    paused_for_control(vm, id);
+    let hand_back = paused_for_control(vm, id.clone());
     crate::live::clear(app, vm);
+    if hand_back && resume(app, &id, vm).await.is_ok() {
+        return Ok(());
+    }
+    crate::status::set(app, vm, "agent", Some(json!({ "kind": "control", "client": id, "clientName": client["name"] })));
     let _ = app.emit("agents-changed", json!({}));
     Ok(())
 }
@@ -560,26 +586,42 @@ pub fn agent_dock_request(app: AppHandle) -> Value {
     request
 }
 
-fn sync_status(app: &AppHandle, clients: &[Value]) {
-    let resumed: HashSet<String> = lock(&RESUMED_AT).as_ref().map(|r| r.keys().cloned().collect()).unwrap_or_default();
+fn sync_status(app: &AppHandle, clients: &[Value], fetched: Instant) {
+    let (gone, shown) = status_changes(clients, fetched);
+    for vm in gone {
+        crate::status::set(app, &vm, "agent", None);
+    }
+    for (vm, state, id, name) in shown {
+        crate::status::set(app, &vm, "agent", Some(json!({ "kind": state, "client": id, "clientName": name })));
+    }
+}
+
+// The notch's agent rows that go and that change, from the service's list fetched at `fetched`. A machine this app took
+// or gave back since then keeps its row as it is: the list is older than that (a take-control right after a hand-back
+// must stay, or the next Return to agent finds nothing to give back).
+fn status_changes(clients: &[Value], fetched: Instant) -> (Vec<String>, Vec<(String, String, String, Value)>) {
+    let newer: HashSet<String> = lock(&CHANGED_AT).as_ref()
+        .map(|c| c.iter().filter(|(_, at)| **at > fetched).map(|(vm, _)| vm.clone()).collect()).unwrap_or_default();
     let now: HashMap<String, (String, String, Value)> = clients.iter()
         .filter(|c| c["state"] == "control" || c["state"] == "paused")
-        .filter(|c| !c["machine"].as_str().is_some_and(|vm| resumed.contains(vm)))
+        .filter(|c| !c["machine"].as_str().is_some_and(|vm| newer.contains(vm)))
         .filter_map(|c| Some((c["machine"].as_str()?.to_string(), (c["state"].as_str()?.to_string(), c["id"].as_str().unwrap_or("").to_string(), c["name"].clone()))))
         .collect();
     let mut last = lock(&STATUS);
     let last = last.get_or_insert_with(HashMap::new);
-    for vm in last.keys().filter(|vm| !now.contains_key(*vm)).cloned().collect::<Vec<_>>() {
-        crate::status::set(app, &vm, "agent", None);
-        last.remove(&vm);
+    let gone: Vec<String> = last.keys().filter(|vm| !now.contains_key(*vm) && !newer.contains(*vm)).cloned().collect();
+    for vm in &gone {
+        last.remove(vm);
     }
+    let mut shown = Vec::new();
     for (vm, (state, id, name)) in now {
         if last.get(&vm) == Some(&(state.clone(), id.clone())) {
             continue;
         }
-        crate::status::set(app, &vm, "agent", Some(json!({ "kind": state, "client": id, "clientName": name })));
-        last.insert(vm, (state, id));
+        last.insert(vm.clone(), (state.clone(), id.clone()));
+        shown.push((vm, state, id, name));
     }
+    (gone, shown)
 }
 
 fn resumable(id: &str) -> Result<(String, String), String> {
@@ -601,7 +643,7 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
     call(app, "Resume-GpuVMAgent", resume_args(client, vm)).await?;
     mark_resumed(vm);
     // At once, not at the next round: a key pressed meanwhile would reach the machine the agent works in.
-    if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_is_open(vm.to_string())
+    if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_running(vm.to_string())
         && crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
         lock(&WATCHING).get_or_insert_with(HashSet::new).insert(vm.to_string());
     }
@@ -613,6 +655,7 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
 fn mark_resumed(vm: &str) {
     lock(&STATUS).as_mut().map(|s| s.remove(vm));
     lock(&RESUMED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
+    lock(&CHANGED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
 }
 
 fn resume_args(client: &str, vm: &str) -> Value {
@@ -665,6 +708,8 @@ pub fn on_input(app: &AppHandle, vm: &str) {
     };
     // The viewer stops watching and shows the machine's cursor again.
     let _ = crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": false }));
+    // Now, not in the task: the viewer's next message may be the hand-back.
+    pausing(vm);
     let started = Instant::now();
     let app = app.clone();
     let vm = vm.to_string();
@@ -678,8 +723,7 @@ pub fn on_viewer(app: &AppHandle, vm: &str, msg: &Value) {
     match msg["type"].as_str().unwrap_or("") {
         // Only this app's own record of a take-control decides which session; nothing else is resumed.
         "agent-resume" => {
-            let held = lock(&STATUS).as_ref().and_then(|s| s.get(vm).cloned());
-            if let Some((_, client)) = held {
+            if let Some(client) = hand_back_target(vm) {
                 let (app, vm) = (app.clone(), vm.to_string());
                 tauri::async_runtime::spawn(async move {
                     let _ = resume(&app, &client, &vm).await;
@@ -828,7 +872,7 @@ fn sync_recordings(app: &AppHandle, clients: &[Value], machines: &[Value]) {
             close_if_ours(&vm, r.ours);
         }
     }
-    recs.retain(|vm, r| r.opening || r.stopping.is_some() || crate::viewer::viewer_is_open(vm.clone()));
+    recs.retain(|vm, r| r.opening || r.stopping.is_some() || crate::viewer::viewer_running(vm.clone()));
     for (vm, rec) in recs.iter_mut().filter(|(_, r)| !r.opening && r.stopping.is_none() && !r.confirmed) {
         if crate::capture::is_recording(vm) {
             rec.confirmed = true;
@@ -856,13 +900,13 @@ fn record_agent_work() -> Value {
 
 async fn start_recording(app: &AppHandle, vm: &str) {
     let mut ours = false;
-    if !crate::viewer::viewer_is_open(vm.to_string()) {
+    if !crate::viewer::viewer_running(vm.to_string()) {
         let vm2 = vm.to_string();
         let app2 = app.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
             let lock = crate::viewer::opening_lock(&vm2);
             let _opening = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if crate::viewer::viewer_is_open(vm2.clone()) {
+            if crate::viewer::viewer_running(vm2.clone()) {
                 return Ok(false);
             }
             let mut conn = crate::backend::connect()?;
@@ -878,12 +922,17 @@ async fn start_recording(app: &AppHandle, vm: &str) {
                 return Err(result["error"].as_str().unwrap_or("Couldn't open the machine.").to_string());
             }
             let launch = crate::viewer::launch_in(&result["data"]).ok_or("The machine didn't say how to open it.")?;
-            crate::viewer::open_background(&app2, &vm2, &launch).map(|()| true)
+            let opened = crate::viewer::start_viewer(&mut conn, &vm2, launch, &request, |launch| crate::viewer::open_background(&app2, &vm2, launch), |_| {});
+            match opened {
+                Ok(()) => Ok(true),
+                Err(crate::viewer::Fail::Off(_)) => Err(String::new()),
+                Err(fail) => Err(fail.message()),
+            }
         }).await.map_err(|e| e.to_string()).and_then(|r| r);
         match opened {
             Err(e) => {
                 // Turned off or deleted while it was opening: nothing went wrong.
-                let closed = e.is_empty() || e.ends_with("is off. Open it from GpuVM to turn it on.") || e.ends_with("no longer exists.")
+                let closed = e.is_empty() || crate::viewer::turned_off(&e)
                     || e.contains("unable to find a virtual machine with name")
                     // Destroyed while opening: its address already belongs to another machine, whose pin refused it
                     // (a real mismatch still shows when the person opens the machine).

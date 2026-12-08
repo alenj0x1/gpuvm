@@ -16,7 +16,9 @@ fn fresh() -> MutexGuard<'static, ()> {
     *lock(&STATUS) = None;
     *lock(&PAUSED_AT) = None;
     *lock(&RESUMED_AT) = None;
+    *lock(&CHANGED_AT) = None;
     *lock(&PAUSING) = None;
+    *lock(&HAND_BACK) = None;
     *lock(&SHOWN_AT) = None;
     *lock(&DOCKED) = None;
     TAKE_ON_INPUT.store(true, Ordering::Relaxed);
@@ -333,6 +335,59 @@ fn taking_control_and_handing_back_round_trip() {
     at(&PAUSED_AT, "m", ago(Duration::from_secs(2)));
     at(&RESUMED_AT, "m", ago(Duration::from_secs(6)));
     assert_eq!(input_outcome("m"), Input::Rewatch, "a stale paused state long after the hand-back isn't an agent working");
+}
+
+#[test]
+fn taking_control_again_right_after_a_hand_back_keeps_the_next_hand_back() {
+    let _g = fresh();
+    let listed = |state: &str| vec![client("c1", "m", state)];
+    let tick = || std::thread::sleep(Duration::from_millis(5));
+    let at = || { tick(); let t = Instant::now(); tick(); t };
+
+    // Ctrl+Alt+Shift+A, then a key a second later takes control again.
+    mark_resumed("m");
+    let between = at();
+    paused_for_control("m", "c1".into());
+    // A round that read the list before that take-control (still working) and applied it after.
+    let _ = status_changes(&listed("working"), between);
+    assert!(person_has("m"), "a list older than the take-control dropped it");
+    // The next round reads control.
+    let _ = status_changes(&listed("control"), at());
+    assert!(person_has("m"), "the take-control right after a hand-back was dropped: the next hand-back finds nothing");
+
+    // The hand-back: a list read before it still says control and doesn't bring the row back.
+    let before = at();
+    mark_resumed("m");
+    let (_, shown) = status_changes(&listed("control"), before);
+    assert!(shown.is_empty() && !person_has("m"));
+    let (gone, shown) = status_changes(&listed("working"), at());
+    assert!(gone.is_empty() && shown.is_empty() && !person_has("m"));
+
+    // A pause the app didn't make (the main window's Pause) is shown, and goes when the list says so.
+    let (_, shown) = status_changes(&[client("c2", "other", "paused")], at());
+    assert_eq!(shown.len(), 1);
+    assert!(person_has("other"));
+    let (gone, _) = status_changes(&[client("c2", "other", "working")], at());
+    assert_eq!(gone, vec!["other".to_string()]);
+}
+
+#[test]
+fn a_hand_back_while_the_take_control_is_on_its_way_gives_the_machine_back_once_it_lands() {
+    let _g = fresh();
+    // A click takes control; Ctrl+Alt+Shift+A comes before the service has paused the agent.
+    pausing("m");
+    assert_eq!(hand_back_target("m"), None, "nothing to give back yet");
+    assert!(paused_for_control("m", "c1".into()), "the pause landed: the hand-back pressed meanwhile gives the machine back");
+    assert!(person_has("m"), "until the service resumes it, the person has it");
+    mark_resumed("m");
+
+    // A take-control that fails gives nothing back, and its hand-back doesn't carry over to the next one.
+    pausing("m");
+    assert_eq!(hand_back_target("m"), None);
+    pause_failed("m");
+    pausing("m");
+    assert!(!paused_for_control("m", "c1".into()));
+    assert_eq!(hand_back_target("m"), Some("c1".to_string()), "a hand-back after the pause landed resumes at once");
 }
 
 #[test]

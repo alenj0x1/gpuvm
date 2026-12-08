@@ -139,6 +139,15 @@ async fn ps_run(webview: tauri::WebviewWindow, state: State<'_, AppState>, cmd: 
     into_data(query(&state, json!({ "id": next_id(&state), "cmd": cmd, "args": args, "consent": code })).await?)
 }
 
+// A job's failure for app.log; not a machine turned off or deleted while it opened (whoever did it ended the opening).
+fn error_to_log(event: &Value) -> Option<&str> {
+    if event["type"] != "result" || event["ok"] != false {
+        return None;
+    }
+    let error = event["error"].as_str().unwrap_or("Unknown error");
+    (!viewer::turned_off(error)).then_some(error)
+}
+
 #[tauri::command]
 async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -> Result<(), String> {
     let mut args = args.unwrap_or(json!({}));
@@ -151,15 +160,15 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
     let mut conn = tauri::async_runtime::spawn_blocking(backend::connect).await.map_err(|e| e.to_string())??;
     std::thread::spawn(move || {
         let emit = |mut event: Value| {
-            if event["type"] == "result" && event["ok"] == false {
-                diag::log_error(request["cmd"].as_str().unwrap_or("job"), event["error"].as_str().unwrap_or("Unknown error"));
+            if let Some(error) = error_to_log(&event) {
+                diag::log_error(request["cmd"].as_str().unwrap_or("job"), error);
             }
             event["jobId"] = json!(job_id);
             let _ = app.emit("job", event);
         };
         let lock = with_viewer.then(|| viewer::opening_lock(&vm_name));
         let _opening = lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
-        if with_viewer && request["args"]["Pair"] != true && viewer::viewer_is_open(vm_name.clone()) {
+        if with_viewer && request["args"]["Pair"] != true && viewer::viewer_running(vm_name.clone()) {
             emit(json!({ "type": "result", "ok": true, "data": null }));
             return;
         }
@@ -189,10 +198,13 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
         match outcome {
             Ok(result) if with_viewer && result["ok"] == true && viewer::launch_in(&result["data"]).is_some() => {
                 let launch = viewer::launch_in(&result["data"]).unwrap_or_default();
-                let outcome = viewer::open_and_wait(&app, &vm_name, &launch);
+                let outcome = viewer::start_viewer(&mut conn, &vm_name, launch, &request, |launch| viewer::open_and_wait(&app, &vm_name, launch), |event| emit(event.clone()));
                 match outcome {
                     Ok(()) => emit(json!({ "type": "result", "ok": true, "data": null })),
-                    Err(error) => emit(json!({ "type": "result", "ok": false, "error": error })),
+                    Err(fail) => {
+                        viewer::publish_state(&vm_name, if fail == viewer::Fail::Closed { "closed" } else { "failed" });
+                        emit(json!({ "type": "result", "ok": false, "error": fail.message() }))
+                    }
                 }
             }
             Ok(result) => {
@@ -620,7 +632,7 @@ pub fn run() {
             status::prewarm(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![ps, job, prompt::admin_prompts, prompt::card_answer, agent::agent_dock_request, agent::agent_dock_answer, agent::agent_dock_resume, status::status_resize, status::status_state, status::status_action, status::set_status_prefs, agent::set_agent_prefs, agent::mcp_exe_path, agent::agent_recordings, agent::pending_agent_view, agent::agent_view_taken, claude::claude_code_state, claude::connect_claude_code, agent::agent_settings_changed, viewer::viewer_send, viewer::viewer_is_open, viewer::viewer_home, viewer::viewer_show, viewer::viewer_list, viewer::viewer_gone, viewer::viewer_reveal, viewer::viewer_covered, overlay::viewer_panel_resize, overlay::viewer_panel_close, overlay::viewer_panel_vm, dropzone::transfer_start, dropzone::transfer_cancel, dropzone::transfer_list, dropzone::viewer_drop_hide, dropzone::viewer_drop_state, clipboard::clipboard_items, clipboard::clipboard_send, clipboard::clipboard_auto, clipboard::clipboard_clear, clipboard::copy_secret, capture::set_capture_prefs, capture::capture_folders, capture::capture_open, capture::capture_reveal, capture::capture_open_folder, capture::capture_state, lock::forget_locked_machine, lock::lock_ps, lock::lock_save_key, repair_service, relaunch_as_admin, service_status, start_service, stop_service, set_service_mode, set_service_startup, set_close_to_tray, set_stop_vms_on_quit, set_language, notices::set_notices_after_quit, diag::log_ui_error, diag::save_diagnostics])
+        .invoke_handler(tauri::generate_handler![ps, job, prompt::admin_prompts, prompt::card_answer, agent::agent_dock_request, agent::agent_dock_answer, agent::agent_dock_resume, status::status_resize, status::status_state, status::status_action, status::set_status_prefs, agent::set_agent_prefs, agent::mcp_exe_path, agent::agent_recordings, agent::pending_agent_view, agent::agent_view_taken, claude::claude_code_state, claude::connect_claude_code, agent::agent_settings_changed, viewer::viewer_send, viewer::viewer_is_open, viewer::viewer_home, viewer::viewer_disconnect, viewer::viewer_show, viewer::viewer_list, viewer::viewer_gone, viewer::viewer_reveal, viewer::viewer_covered, overlay::viewer_panel_resize, overlay::viewer_panel_close, overlay::viewer_panel_vm, dropzone::transfer_start, dropzone::transfer_cancel, dropzone::transfer_list, dropzone::viewer_drop_hide, dropzone::viewer_drop_state, clipboard::clipboard_items, clipboard::clipboard_send, clipboard::clipboard_auto, clipboard::clipboard_clear, clipboard::copy_secret, capture::set_capture_prefs, capture::capture_folders, capture::capture_open, capture::capture_reveal, capture::capture_open_folder, capture::capture_state, lock::forget_locked_machine, lock::lock_ps, lock::lock_save_key, repair_service, relaunch_as_admin, service_status, start_service, stop_service, set_service_mode, set_service_startup, set_close_to_tray, set_stop_vms_on_quit, set_language, notices::set_notices_after_quit, diag::log_ui_error, diag::save_diagnostics])
         .build(tauri::generate_context!())
         .expect("failed to start GpuVM")
         .run(|app, event| {
@@ -683,5 +695,21 @@ mod ps_tests {
         for w in ["agent-dock", "status-notch", "drop-zone", ""] {
             assert!(!ps_allowed(w, "Get-GpuVMOverview"), "{w}");
         }
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::error_to_log;
+    use serde_json::json;
+
+    #[test]
+    fn an_opening_the_machine_was_turned_off_or_deleted_under_logs_no_error() {
+        let failed = |e: &str| json!({ "type": "result", "ok": false, "error": e });
+        assert_eq!(error_to_log(&failed("The VM 'work' is off. Open it from GpuVM to turn it on.")), None);
+        assert_eq!(error_to_log(&failed("The VM 'work' no longer exists.")), None);
+        assert_eq!(error_to_log(&failed("Socket operation timed out (Error 4)")), Some("Socket operation timed out (Error 4)"));
+        assert_eq!(error_to_log(&json!({ "type": "result", "ok": true })), None);
+        assert_eq!(error_to_log(&json!({ "type": "progress", "message": "Waiting for Windows" })), None);
     }
 }

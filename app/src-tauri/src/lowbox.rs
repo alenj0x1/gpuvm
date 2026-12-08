@@ -683,6 +683,33 @@ mod tests {
         std::path::PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32").join(exe)
     }
 
+    // The sandboxes these tests make are named and live on the PC: one test at a time uses them, across test
+    // processes and concurrent runs.
+    struct OneAtATime(windows_sys::Win32::Foundation::HANDLE);
+
+    impl Drop for OneAtATime {
+        fn drop(&mut self) {
+            // SAFETY: releases and closes the mutex this guard owns.
+            unsafe {
+                windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn one_at_a_time() -> OneAtATime {
+        use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        // SAFETY: a named mutex of this session, waited on with a bound; the guard releases it.
+        unsafe {
+            let h = CreateMutexW(std::ptr::null(), 0, super::wide(r"Local\GpuVMLowboxTests").as_ptr());
+            assert!(!h.is_null());
+            let r = WaitForSingleObject(h, 120_000);
+            assert!(r == WAIT_OBJECT_0 || r == WAIT_ABANDONED, "another test kept the sandboxes for 2 minutes");
+            OneAtATime(h)
+        }
+    }
+
     fn test_sandbox() -> String {
         super::sandbox_name("gpuvm-lowbox-test").unwrap()
     }
@@ -718,6 +745,7 @@ mod tests {
     // that viewer's token (the AppContainer and integrity checks included).
     #[test]
     fn a_viewer_cant_touch_another_machines_viewer_folder() {
+        let _one = one_at_a_time();
         use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
         use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
         use windows_sys::Win32::Security::*;
@@ -767,6 +795,7 @@ mod tests {
 
     #[test]
     fn the_sandboxes_on_the_pc_are_found_by_name() {
+        let _one = one_at_a_time();
         let s = super::sandbox_name("gpuvm-lowbox-test-list").unwrap();
         super::prepare(&s).unwrap();
         assert!(super::sandboxes_on_pc().iter().any(|x| x.eq_ignore_ascii_case(&s)));
@@ -780,6 +809,7 @@ mod tests {
     // basic facts and (the user) end the process; nothing reads, writes or runs code in them.
     #[test]
     fn the_viewer_process_is_closed_to_the_users_other_programs() {
+        let _one = one_at_a_time();
         use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
         use windows_sys::Win32::Security::Authorization::*;
         use windows_sys::Win32::Security::*;
@@ -832,6 +862,7 @@ mod tests {
 
     #[test]
     fn child_token_is_an_app_container_with_only_private_network_rights() {
+        let _one = one_at_a_time();
         use windows_sys::Win32::Security::*;
         use windows_sys::Win32::System::Threading::OpenProcessToken;
         let child = idle_child("GpuVMLowboxTest");
@@ -868,6 +899,7 @@ mod tests {
 
     #[test]
     fn child_has_the_mitigations() {
+        let _one = one_at_a_time();
         use windows_sys::Win32::System::Threading::{GetProcessMitigationPolicy, ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy};
         let child = idle_child("GpuVMLowboxMit");
         // SAFETY: queries on the child's handle into 4-byte policy structs (bit fields in one DWORD).
@@ -883,6 +915,7 @@ mod tests {
 
     #[test]
     fn child_is_held_by_its_job() {
+        let _one = one_at_a_time();
         use windows_sys::Win32::System::JobObjects::*;
         let child = idle_child("GpuVMLowboxJob");
         let process = child.handle();
@@ -924,6 +957,7 @@ mod tests {
 
     #[test]
     fn the_pipe_end_is_inheritable_only_while_the_viewer_starts() {
+        let _one = one_at_a_time();
         super::prepare(&test_sandbox()).unwrap();
         let mut pipe = super::ChildPipe::new(false).unwrap();
         let child = super::spawn_low(&test_sandbox(), &system32("cmd.exe"), &["/c".into(), "exit".into()], &[], &[pipe.child]).expect("spawn");
