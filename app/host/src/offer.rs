@@ -117,9 +117,16 @@ struct Owned(Handle);
 unsafe impl Send for Owned {}
 
 fn prepare(job: &OfferJob, ctx: &Ctx) -> Result<(String, Handle), String> {
-    let machine = agent::safe_file_name(&job.machine).unwrap_or_else(|| "machine".into());
+    #[cfg(test)]
+    if ctx.pipe.is_null() {
+        return prepare_in(&tests::downloads(), job);
+    }
     let _as = AsClient::new(ctx.pipe)?;
-    let downloads = downloads_of_client()?;
+    prepare_in(&downloads_of_client()?, job)
+}
+
+fn prepare_in(downloads: &str, job: &OfferJob) -> Result<(String, Handle), String> {
+    let machine = agent::safe_file_name(&job.machine).unwrap_or_else(|| "machine".into());
     let gpuvm = format!("{}\\GpuVM", downloads.trim_end_matches('\\'));
     make_dir(&gpuvm)?;
     let dir = format!("{gpuvm}\\{machine}");
@@ -234,6 +241,18 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    // The person's Downloads folder when the person's pipe is a test's null handle.
+    pub(super) fn downloads() -> String {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let dir = DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("gpuvm-offer-downloads-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        });
+        dir.display().to_string()
+    }
+
     #[test]
     fn a_trickling_guest_is_stopped() {
         assert!(!too_slow(Duration::from_secs(20), 0));
@@ -269,5 +288,79 @@ mod tests {
         assert_eq!(copy(&mut guest(vec![1u8; 3], None), &mut Vec::new(), 4).unwrap_err(), CHANGED);
         assert_eq!(copy(&mut guest(vec![1u8; 3], Some(3)), &mut Vec::new(), 4).unwrap_err(), CHANGED);
         assert!(copy(&mut guest(Vec::new(), None), &mut Vec::new(), agent::MAX_OFFER + 1).is_err(), "over the limit");
+    }
+
+    struct LeaveNoDownloads;
+
+    impl Drop for LeaveNoDownloads {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(downloads());
+        }
+    }
+
+    fn person() -> Ctx {
+        Ctx::new(std::ptr::null_mut(), 300, false)
+    }
+
+    fn resolve_offer(id: &str, accept: bool) -> Result<Value, CmdError> {
+        agent::command("Resolve-GpuVMAgentOffer", &serde_json::json!({ "Id": id, "Accept": accept }), &mut person())
+    }
+
+    fn offer_state(id: &str) -> Value {
+        agent::command("Get-GpuVMAgentOffer", &serde_json::json!({ "Id": id }), &mut person()).unwrap()[0].clone()
+    }
+
+    // The copy runs on its own thread once the person accepts; this waits for it to end.
+    fn copied(id: &str) -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let offer = offer_state(id);
+            if offer["state"] != "copying" {
+                return offer;
+            }
+            assert!(std::time::Instant::now() < deadline, "the copy never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_accepted_file_lands_in_the_person_s_downloads_marked_as_from_the_internet() {
+        let _downloads = LeaveNoDownloads;
+        let agents = agent::tests::TestAgents::new();
+        agents.machine("Work1", "1f2e3d4c-5b6a-4978-8a6b-5c4d3e2f1a0b");
+        let data = b"quarterly numbers\r\nline two".to_vec();
+        let id = agent::tests::offered("1f2e3d4c-5b6a-4978-8a6b-5c4d3e2f1a0b", "report.txt", &data);
+        assert_eq!(resolve_offer(&id, true).unwrap()["state"], "copying");
+        let offer = copied(&id);
+        assert_eq!(offer["state"], "accepted", "{offer}");
+        let expected = format!(r"{}\GpuVM\Work1\report.txt", downloads());
+        assert_eq!(offer["savedTo"], serde_json::json!(expected));
+        assert_eq!(std::fs::read(&expected).unwrap(), data, "exactly the guest's bytes");
+        let zone = std::fs::read_to_string(format!("{expected}:Zone.Identifier")).unwrap();
+        assert!(zone.starts_with("[ZoneTransfer]\r\n") && zone.contains("\r\nZoneId=3\r\n"), "{zone}");
+        assert!(zone.contains("ReferrerUrl=gpuvm://Work1/"), "{zone}");
+
+        let again = agent::tests::offered("1f2e3d4c-5b6a-4978-8a6b-5c4d3e2f1a0b", "report.txt", b"second");
+        resolve_offer(&again, true).unwrap();
+        let beside = format!(r"{}\GpuVM\Work1\report (2).txt", downloads());
+        assert_eq!(copied(&again)["savedTo"], serde_json::json!(beside), "a file of the same name is never overwritten");
+        assert_eq!(std::fs::read(&expected).unwrap(), data);
+        assert!(std::fs::read_to_string(format!("{beside}:Zone.Identifier")).unwrap().contains("ZoneId=3"));
+    }
+
+    #[test]
+    fn a_refused_file_leaves_nothing_in_the_person_s_downloads() {
+        let _downloads = LeaveNoDownloads;
+        let agents = agent::tests::TestAgents::new();
+        agents.machine("Work2", "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d");
+        let id = agent::tests::offered("2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d", "refused.txt", b"not wanted");
+        let refused = resolve_offer(&id, false).unwrap();
+        assert_eq!(refused["state"], "refused");
+        assert!(refused["savedTo"].is_null());
+        let folder = std::path::Path::new(&downloads()).join("GpuVM").join("Work2");
+        assert!(!folder.exists(), "no folder is made for a refused file");
+        assert_eq!(resolve_offer(&id, true).unwrap_err().code, "bad_request", "a refused file can't be accepted later");
+        assert_eq!(offer_state(&id)["state"], "refused");
+        assert!(!folder.exists());
     }
 }

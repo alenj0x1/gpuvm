@@ -34,6 +34,8 @@ const MAX_FRAMES_PER_SEC: u32 = 2000;
 const MAX_EVENTS_PER_SEC: f64 = 10.0;
 const MAX_IN_FLIGHT: usize = 32;
 const MAX_TIMEOUT_SEC: u64 = 600;
+// The shortest time the person gets to answer a request, as the app's slider allows.
+const MIN_APPROVAL_SEC: u64 = 60;
 const MAX_OFFER_BYTES: u64 = 2 << 30;
 const READ_CHUNK: u64 = 8 << 20;
 const OUTBOX: &str = r"Desktop\Outbox\";
@@ -47,6 +49,14 @@ const EVENTS: &[&str] = &["screen", "secure_desktop", "signed_in", "foreground",
 const SYSTEM_METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp", "sys.password"];
 
 fn now_ms() -> u64 {
+    #[cfg(feature = "fake-platform")]
+    {
+        // The fake platform's clock: it moves only when a test moves it.
+        static START: OnceLock<u64> = OnceLock::new();
+        let start = *START.get_or_init(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
+        return start + crate::hcs::fake_platform::now().as_millis() as u64;
+    }
+    #[allow(unreachable_code)]
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -61,10 +71,10 @@ fn bounded(v: &Value, depth: usize) -> Value {
 }
 
 pub fn agents_dir() -> PathBuf {
+    // A test never reads or writes the real agents folder, even one that didn't choose its own.
     #[cfg(test)]
-    if let Some(dir) = tests::TEST_AGENTS.get() {
-        return dir.clone();
-    }
+    return tests::TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agents-test-{}", std::process::id()))).clone();
+    #[cfg(not(test))]
     crate::core::paths::program_data_gpuvm().join("agents")
 }
 
@@ -557,6 +567,7 @@ fn machine_id_of(name: &str) -> Option<Option<String>> {
 fn remove_registration(vm_id: &str) -> Result<bool, String> {
     let dir = agents_dir().join(vm_id);
     lock(&broker().machines).remove(vm_id);
+    end_task_grants(|r| r.vm_id == vm_id);
     if !dir.exists() {
         return Ok(false);
     }
@@ -597,6 +608,7 @@ pub fn sweep_registrations() -> Vec<String> {
             Ok(()) => {
                 log(&format!("agent: removed the registration and secret of VM {name} (it no longer exists)"));
                 lock(&broker().machines).remove(&name.to_lowercase());
+                end_task_grants(|r| r.vm_id.eq_ignore_ascii_case(&name));
                 removed.push(name);
             }
             Err(e) => log(&format!("agent: couldn't remove the registration of VM {name}: {e}")),
@@ -1346,6 +1358,8 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
                         if m.paused.as_ref().is_some_and(|p| p["by"] == "agent" && p["connection"].as_str() == Some(id)) {
                             m.paused = None;
                         }
+                        drop(machines);
+                        end_task_grants(|r| r.connection == id && r.vm_id == reg.vm_id);
                     }
                     Ok(json!({}))
                 }
@@ -1561,7 +1575,7 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
                 data = json!({});
             }
             if cmd == "Set-GpuVMAgentSettings" {
-                for (key, field, min, max) in [("MaxSteps", "maxSteps", 0, 100_000u64), ("MaxMinutes", "maxMinutes", 0, 24 * 60), ("ApprovalTimeoutSec", "approvalTimeoutSec", 10, 24 * 3600)] {
+                for (key, field, min, max) in [("MaxSteps", "maxSteps", 0, 100_000u64), ("MaxMinutes", "maxMinutes", 0, 24 * 60), ("ApprovalTimeoutSec", "approvalTimeoutSec", MIN_APPROVAL_SEC, 24 * 3600)] {
                     if let Some(v) = args.get(key) {
                         let n = v.as_u64().filter(|n| (min..=max).contains(n)).ok_or_else(|| CmdError { code: "bad_request".into(), message: format!("{key} must be {min} to {max}.") })?;
                         data[field] = json!(n);
@@ -1627,6 +1641,14 @@ fn expire(list: &mut Vec<Request>) {
     }
 }
 
+// "Allow for this task" lasts while the session holds the machine: once it lets go, the grant covers nothing more.
+fn end_task_grants(which: impl Fn(&Request) -> bool) {
+    for r in lock(&broker().requests).iter_mut().filter(|r| r.for_task && which(r)) {
+        r.for_task = false;
+        r.used = true;
+    }
+}
+
 fn new_request(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
     let (name, id) = (need(s("Name"), "Name")?, need(s("Connection"), "Connection")?);
@@ -1648,7 +1670,7 @@ fn new_request(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> 
     if holder.as_deref() != Some(id) && !free_for_take {
         return err(if kind == "take" { "taken" } else { "not_taken" }, if kind == "take" { format!("'{}' is in use by another agent session.", reg.name) } else { format!("Take '{}' first.", reg.name) });
     }
-    let timeout = args.get("TimeoutSec").and_then(seconds).unwrap_or(settings().2).clamp(10, 24 * 3600);
+    let timeout = args.get("TimeoutSec").and_then(seconds).unwrap_or(settings().2).clamp(MIN_APPROVAL_SEC, 24 * 3600);
     let mut list = lock(&broker().requests);
     expire(&mut list);
     if list.iter().filter(|r| r.connection == id && r.state == "pending").count() >= 10 {
@@ -2246,7 +2268,7 @@ fn over_limit(c: &Client) -> Option<String> {
 fn settings() -> (u64, u64, u64) {
     let data = read_settings();
     (data["maxSteps"].as_u64().unwrap_or(0).min(100_000), data["maxMinutes"].as_u64().unwrap_or(0).min(24 * 60),
-        data["approvalTimeoutSec"].as_u64().unwrap_or(600).clamp(10, 24 * 3600))
+        data["approvalTimeoutSec"].as_u64().unwrap_or(600).clamp(MIN_APPROVAL_SEC, 24 * 3600))
 }
 
 fn settings_json() -> Value {
@@ -2379,6 +2401,7 @@ fn release_and_cancel(id: &str, code: &str, message: &str) {
             m.paused = None;
         }
     }
+    end_task_grants(|r| r.connection == id);
     let conns: Vec<Arc<Conn>> = lock(&broker().conns).values().cloned().collect();
     for c in conns {
         c.cancel_where(code, message, |p| p.client.as_deref() == Some(id));
@@ -2747,6 +2770,12 @@ pub(crate) struct OfferJob {
 
 impl OfferJob {
     pub fn read(&self, offset: u64, length: u64) -> Result<(Option<u64>, Vec<u8>), String> {
+        #[cfg(test)]
+        if let Some(data) = self.conn.is_none().then(|| tests::TEST_OUTBOX.lock().unwrap_or_else(|e| e.into_inner()).get(&self.path).cloned()).flatten() {
+            let start = (offset as usize).min(data.len());
+            let end = (start + length as usize).min(data.len());
+            return Ok((Some(data.len() as u64), data[start..end].to_vec()));
+        }
         let c = self.conn.as_ref().ok_or("The agent isn't connected.")?;
         let (v, blob) = c.request("files.read", &json!({ "path": self.path, "offset": offset, "length": length }), None, Duration::from_secs(120), None)
             .map_err(|(code, m)| format!("{code}: {m}"))?;
@@ -2800,6 +2829,8 @@ pub(crate) mod tests {
     pub static TEST_AGENTS: OnceLock<PathBuf> = OnceLock::new();
     pub static TEST_CYCLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub static TEST_IDS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+    /// What a test's guest serves from its Outbox, by guest path, while no agent is connected.
+    pub static TEST_OUTBOX: Mutex<std::collections::BTreeMap<String, Vec<u8>>> = Mutex::new(std::collections::BTreeMap::new());
 
     #[test]
     fn a_session_is_at_work_while_it_holds_a_machine_or_acted_lately() {
@@ -3334,5 +3365,272 @@ pub(crate) mod tests {
         let v = bounded(&json!({ "s": long, "deep": {"a": {"b": {"c": {"d": 1}}}} }), 3);
         assert_eq!(v["s"].as_str().unwrap().len(), 300);
         assert!(v["deep"]["a"]["b"].is_null());
+    }
+
+    /// The agents' folder of a test's process (registrations and settings); it goes when dropped.
+    pub(crate) struct TestAgents(PathBuf);
+
+    impl TestAgents {
+        pub(crate) fn new() -> TestAgents {
+            let dir = TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agents-{}", std::process::id()))).clone();
+            std::fs::create_dir_all(&dir).unwrap();
+            TestAgents(dir)
+        }
+
+        /// A machine with GpuVM's agent, as the service knows it after installing the agent.
+        pub(crate) fn machine(&self, name: &str, vm_id: &str) {
+            let folder = self.0.join(vm_id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("agent.json"), json!({ "vmId": vm_id, "name": name, "folder": folder.display().to_string() }).to_string()).unwrap();
+        }
+    }
+
+    impl Drop for TestAgents {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A file the agent on `vm_id` offers from its Outbox, as the person sees it waiting.
+    pub(crate) fn offered(vm_id: &str, file_name: &str, data: &[u8]) -> String {
+        let path = format!("{OUTBOX}{file_name}");
+        TEST_OUTBOX.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), data.to_vec());
+        let (id, now) = (wire::hex(&wire::random::<8>()), now_ms());
+        lock(&broker().offers).push(Offer { id: id.clone(), vm_id: vm_id.into(), path, file_name: file_name.into(), size: Some(data.len() as u64),
+            note: String::new(), state: "pending".into(), created: now, expires: now + 600_000, host_path: None, error: None, client: None, client_name: None });
+        id
+    }
+
+    fn person() -> Ctx {
+        Ctx::new(std::ptr::null_mut(), 300, false)
+    }
+
+    fn session(pid: u32) -> (Ctx, String) {
+        let mut ctx = Ctx::new(std::ptr::null_mut(), pid, false);
+        let c = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut ctx).unwrap();
+        (ctx, c["connection"].as_str().unwrap().to_string())
+    }
+
+    fn ask(agent: &mut Ctx, conn: &str, machine: &str, kind: &str) -> String {
+        let r = command("New-GpuVMAgentRequest", &json!({ "Name": machine, "Connection": conn, "Kind": kind }), agent).unwrap();
+        r["requestId"].as_str().unwrap().to_string()
+    }
+
+    fn shown(id: &str) -> Value {
+        command("Get-GpuVMAgentRequest", &json!({ "Id": id }), &mut person()).unwrap()[0].clone()
+    }
+
+    fn answer(id: &str, allow: bool, for_task: bool) {
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": id, "Allow": allow, "ForTask": for_task }), &mut person()).unwrap();
+    }
+
+    fn take(agent: &mut Ctx, conn: &str, machine: &str) {
+        let approval = ask(agent, conn, machine, "take");
+        answer(&approval, true, false);
+        command("Lock-GpuVMAgent", &json!({ "Name": machine, "Connection": conn, "Approval": approval }), agent).unwrap();
+    }
+
+    #[test]
+    fn allowing_for_this_task_spares_the_person_only_that_session_s_later_requests_of_that_kind_on_that_machine() {
+        let agents = TestAgents::new();
+        agents.machine("Task1", "6a1f0c3e-2b4d-4e5f-8a9b-0c1d2e3f4a5b");
+        agents.machine("Task2", "7b2a1d4f-3c5e-4f6a-9b0c-1d2e3f4a5b6c");
+        let (mut a, conn_a) = session(510);
+        take(&mut a, &conn_a, "Task1");
+        take(&mut a, &conn_a, "Task2");
+
+        let first = ask(&mut a, &conn_a, "Task1", "admin");
+        assert_eq!(shown(&first)["state"], "pending");
+        answer(&first, true, true);
+        let again = ask(&mut a, &conn_a, "Task1", "admin");
+        assert_eq!(shown(&again)["state"], "allowed", "the same kind again is allowed without asking");
+        assert_eq!(shown(&again)["forTask"], true, "and keeps covering the task");
+        assert_ne!(get_clients(Some(&conn_a))[0]["state"], "waiting");
+
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task1", "network"))["state"], "pending", "another kind still asks");
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task2", "admin"))["state"], "pending", "another machine still asks");
+
+        let once = ask(&mut a, &conn_a, "Task1", "revert");
+        answer(&once, true, false);
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task1", "revert"))["state"], "pending", "a plain allow covers that request only");
+
+        let (mut b, conn_b) = session(511);
+        command("Unlock-GpuVMAgent", &json!({ "Name": "Task1", "Connection": conn_a }), &mut a).unwrap();
+        take(&mut b, &conn_b, "Task1");
+        assert_eq!(shown(&ask(&mut b, &conn_b, "Task1", "admin"))["state"], "pending", "another session still asks");
+    }
+
+    #[test]
+    fn a_grant_for_this_task_ends_when_the_session_releases_the_machine_or_ends() {
+        let agents = TestAgents::new();
+        agents.machine("Task3", "8c3b2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d");
+        let (mut a, conn_a) = session(520);
+        take(&mut a, &conn_a, "Task3");
+        let first = ask(&mut a, &conn_a, "Task3", "admin");
+        answer(&first, true, true);
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task3", "admin"))["state"], "allowed");
+        let restore = |approval: &str| {
+            let mut r = json!({ "cmd": "Restore-GpuVMRestorePoint", "args": { "Name": "Task3", "Approval": approval } });
+            match gate(&mut r, 520, false) { Ok(_) => "ok".to_string(), Err(e) => e.code }
+        };
+        let revert = ask(&mut a, &conn_a, "Task3", "revert");
+        answer(&revert, true, true);
+        assert_eq!(restore(&revert), "ok");
+
+        command("Unlock-GpuVMAgent", &json!({ "Name": "Task3", "Connection": conn_a }), &mut a).unwrap();
+        take(&mut a, &conn_a, "Task3");
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task3", "admin"))["state"], "pending", "the same session asks again once it released the machine");
+        assert_eq!(restore(&revert), "needs_approval", "and what the grant allowed before covers nothing more");
+
+        drop(a);
+        let (mut next, conn_next) = session(520);
+        take(&mut next, &conn_next, "Task3");
+        assert_eq!(shown(&ask(&mut next, &conn_next, "Task3", "admin"))["state"], "pending", "a new session from the same program asks again");
+
+        let first = ask(&mut next, &conn_next, "Task3", "network");
+        answer(&first, true, true);
+        assert_eq!(shown(&ask(&mut next, &conn_next, "Task3", "network"))["state"], "allowed");
+        command("Stop-GpuVMAgentClient", &json!({ "Connection": conn_next }), &mut person()).unwrap();
+        let after = command("New-GpuVMAgentRequest", &json!({ "Name": "Task3", "Connection": conn_next, "Kind": "network" }), &mut next);
+        assert_eq!(code(after), "killed", "a session the person stopped gets nothing more, granted or not");
+    }
+
+    fn approval_timeout() -> Value {
+        command("Get-GpuVMAgentSettings", &json!({}), &mut person()).unwrap()["approvalTimeoutSec"].clone()
+    }
+
+    fn lasts_ms(id: &str) -> u64 {
+        let r = shown(id);
+        r["expiresAt"].as_u64().unwrap() - r["createdAt"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn the_time_to_answer_never_goes_below_the_service_s_minimum() {
+        let agents = TestAgents::new();
+        agents.machine("Time1", "9d4c3f6b-5e7a-4b8c-9d2e-3f4a5b6c7d8e");
+        let set = |n: Value| code(command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": n }), &mut person()));
+        assert_eq!(approval_timeout(), 600, "ten minutes until the person picks another");
+        assert_eq!(set(json!(59)), "bad_request");
+        assert_eq!(set(json!(10)), "bad_request");
+        assert_eq!(approval_timeout(), 600, "a refused time isn't saved");
+        assert_eq!(set(json!(60)), "ok");
+        assert_eq!(approval_timeout(), 60, "a minute, as the app's slider starts");
+
+        std::fs::write(agents.0.join("settings.json"), r#"{"approvalTimeoutSec": 10}"#).unwrap();
+        assert_eq!(approval_timeout(), 60, "a time written below the minimum is read as the minimum");
+        let mut a = Ctx::new(std::ptr::null_mut(), 530, false);
+        let connected = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut a).unwrap();
+        assert_eq!(connected["settings"]["approvalTimeoutSec"], 60, "what a connecting agent is told");
+        let conn = connected["connection"].as_str().unwrap().to_string();
+        take(&mut a, &conn, "Time1");
+        assert_eq!(lasts_ms(&ask(&mut a, &conn, "Time1", "other")), 60_000);
+        let short = command("New-GpuVMAgentRequest", &json!({ "Name": "Time1", "Connection": conn, "Kind": "other", "TimeoutSec": 10 }), &mut a).unwrap();
+        assert_eq!(lasts_ms(short["requestId"].as_str().unwrap()), 60_000, "an agent can't ask for less either");
+    }
+
+    #[cfg(feature = "fake-platform")]
+    #[test]
+    fn an_unanswered_request_ends_as_not_answered_when_its_time_runs_out() {
+        use crate::hcs::fake_platform as fake;
+        let agents = TestAgents::new();
+        agents.machine("Time2", "0e5d4a7c-6f8b-4c9d-8e3f-4a5b6c7d8e9f");
+        command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": 60 }), &mut person()).unwrap();
+        let (mut a, conn) = session(540);
+        take(&mut a, &conn, "Time2");
+
+        let unanswered = ask(&mut a, &conn, "Time2", "other");
+        assert_eq!(lasts_ms(&unanswered), 60_000, "the person's time to answer");
+        fake::advance(Duration::from_millis(59_999));
+        assert_eq!(shown(&unanswered)["state"], "pending");
+        assert_eq!(get_clients(Some(&conn))[0]["state"], "waiting");
+        fake::advance(Duration::from_millis(1));
+        assert_eq!(shown(&unanswered)["state"], "expired");
+        assert_ne!(get_clients(Some(&conn))[0]["state"], "waiting", "the session no longer waits for the person");
+        let late = command("Resolve-GpuVMAgentRequest", &json!({ "Id": unanswered, "Allow": true }), &mut person());
+        assert_eq!(code(late), "bad_request", "an answer after the time is refused");
+        assert_eq!(shown(&unanswered)["state"], "expired");
+
+        let withdrawn = ask(&mut a, &conn, "Time2", "other");
+        fake::advance(Duration::from_secs(30));
+        command("Revoke-GpuVMAgentRequest", &json!({ "Id": withdrawn, "Connection": conn }), &mut a).unwrap();
+        assert_eq!(shown(&withdrawn)["state"], "withdrawn");
+        assert_eq!(code(command("Resolve-GpuVMAgentRequest", &json!({ "Id": withdrawn, "Allow": true }), &mut person())), "bad_request");
+        fake::advance(Duration::from_secs(60));
+        assert_eq!(shown(&withdrawn)["state"], "withdrawn", "a withdrawn request stays withdrawn");
+    }
+
+    #[test]
+    fn the_person_gets_at_least_a_minute_to_answer() {
+        let dir = TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agent-minimum-{}", std::process::id()))).clone();
+        let vm = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+        std::fs::create_dir_all(dir.join(vm)).unwrap();
+        std::fs::write(dir.join(vm).join("agent.json"), json!({ "vmId": vm, "name": "Minute1", "folder": dir.join(vm).display().to_string() }).to_string()).unwrap();
+        let mut app = Ctx::new(std::ptr::null_mut(), 300, false);
+        let set = |n: u64, app: &mut Ctx| code(command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": n }), app));
+        let saved = |app: &mut Ctx| command("Get-GpuVMAgentSettings", &json!({}), app).unwrap()["approvalTimeoutSec"].clone();
+        assert_eq!(set(59, &mut app), "bad_request");
+        assert_eq!(set(10, &mut app), "bad_request");
+        assert_eq!(saved(&mut app), 600, "a refused time isn't saved");
+        assert_eq!(set(60, &mut app), "ok");
+        assert_eq!(saved(&mut app), 60);
+        std::fs::write(dir.join("settings.json"), r#"{"approvalTimeoutSec": 10}"#).unwrap();
+        assert_eq!(saved(&mut app), 60, "a time saved below the minimum reads as the minimum");
+
+        let mut mcp = Ctx::new(std::ptr::null_mut(), 610, false);
+        let connected = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut mcp).unwrap();
+        assert_eq!(connected["settings"]["approvalTimeoutSec"], 60);
+        let id = connected["connection"].as_str().unwrap().to_string();
+        let ask = |timeout: Option<u64>, kind: &str, mcp: &mut Ctx| {
+            let mut a = json!({ "Name": "Minute1", "Connection": id, "Kind": kind });
+            if let Some(t) = timeout {
+                a["TimeoutSec"] = json!(t);
+            }
+            command("New-GpuVMAgentRequest", &a, mcp).unwrap()["requestId"].as_str().unwrap().to_string()
+        };
+        let lasts = |rid: &str, app: &mut Ctx| {
+            let r = command("Get-GpuVMAgentRequest", &json!({ "Id": rid }), app).unwrap()[0].clone();
+            r["expiresAt"].as_u64().unwrap() - r["createdAt"].as_u64().unwrap()
+        };
+        let take = ask(Some(1), "take", &mut mcp);
+        assert_eq!(lasts(&take, &mut app), 60_000, "an agent can't ask for less");
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": take, "Allow": true }), &mut app).unwrap();
+        command("Lock-GpuVMAgent", &json!({ "Name": "Minute1", "Connection": id, "Approval": take }), &mut mcp).unwrap();
+        assert_eq!(lasts(&ask(None, "other", &mut mcp), &mut app), 60_000);
+        assert_eq!(lasts(&ask(Some(90), "other", &mut mcp), &mut app), 90_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_grant_for_this_task_ends_when_the_session_releases_the_machine() {
+        let dir = TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agent-grant-{}", std::process::id()))).clone();
+        let vm = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
+        std::fs::create_dir_all(dir.join(vm)).unwrap();
+        std::fs::write(dir.join(vm).join("agent.json"), json!({ "vmId": vm, "name": "Grant1", "folder": dir.join(vm).display().to_string() }).to_string()).unwrap();
+        let mut app = Ctx::new(std::ptr::null_mut(), 300, false);
+        let mut mcp = Ctx::new(std::ptr::null_mut(), 620, false);
+        let id = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut mcp).unwrap()["connection"].as_str().unwrap().to_string();
+        let ask = |kind: &str, mcp: &mut Ctx| {
+            command("New-GpuVMAgentRequest", &json!({ "Name": "Grant1", "Connection": id, "Kind": kind }), mcp).unwrap()["requestId"].as_str().unwrap().to_string()
+        };
+        let state = |rid: &str, app: &mut Ctx| command("Get-GpuVMAgentRequest", &json!({ "Id": rid }), app).unwrap()[0]["state"].clone();
+        let restore = |rid: &str| {
+            let mut r = json!({ "cmd": "Restore-GpuVMRestorePoint", "args": { "Name": "Grant1", "Approval": rid } });
+            match gate(&mut r, 620, false) { Ok(_) => "ok".to_string(), Err(e) => e.code }
+        };
+        let take = ask("take", &mut mcp);
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": take, "Allow": true }), &mut app).unwrap();
+        command("Lock-GpuVMAgent", &json!({ "Name": "Grant1", "Connection": id, "Approval": take, "Task": "first task" }), &mut mcp).unwrap();
+        let first = ask("revert", &mut mcp);
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": first, "Allow": true, "ForTask": true }), &mut app).unwrap();
+        let again = ask("revert", &mut mcp);
+        assert_eq!(state(&again, &mut app), "allowed", "while it holds the machine, the same kind is allowed without asking");
+        assert_eq!(restore(&first), "ok");
+
+        command("Unlock-GpuVMAgent", &json!({ "Name": "Grant1", "Connection": id }), &mut mcp).unwrap();
+        command("Lock-GpuVMAgent", &json!({ "Name": "Grant1", "Connection": id, "Task": "another task" }), &mut mcp).unwrap();
+        assert_eq!(state(&ask("revert", &mut mcp), &mut app), "pending", "after a release, the person is asked again");
+        assert_eq!(restore(&first), "needs_approval", "the old grant covers nothing more");
+        assert_eq!(restore(&again), "needs_approval");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

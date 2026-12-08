@@ -1,5 +1,8 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(all(feature = "fake-platform", not(debug_assertions)))]
+compile_error!("fake-platform replaces Hyper-V with an in-memory fake: it is for tests, never a release build");
+
 mod agent;
 mod agent_log;
 mod agent_pipe;

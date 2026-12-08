@@ -14,6 +14,10 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" or "Socket operation timed out" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer; an agent's open_viewer could also answer that the viewer closed when only the recording's opening had failed. The opening now waits for the machine and its streaming to come back, and opening the machine while the recording's viewer is still starting shows the picture once it is ready instead of never.
 ### Changed
 - The request dock and the **Agents** page show the agent's own words without the vertical line beside them.
+- Turning off a disposable machine could leave an error in the service's log when the app deleted the machine while it was still going off. A machine's power-off and its deletion now take turns.
+- An agent could ask GpuVM to give you less than a minute to answer it, down to 10 seconds, although **Settings → Agents → Time to answer** starts at 1 minute; a time of less than a minute saved by hand counted too. You now always get at least 1 minute, and `Set-GpuVMAgentSettings -ApprovalTimeoutSec` refuses less than 60.
+- **Allow for this task** on an agent's request kept allowing that agent's later requests of the same kind on that machine after it let go of the machine and took it again, even for another task. It now ends when the agent releases the machine, so a new task asks you again.
+- Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer. The opening now waits for the machine and its streaming to come back.
 
 ## [1.6.0] - 2026-12-07
 

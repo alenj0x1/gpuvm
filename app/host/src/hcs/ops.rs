@@ -5,7 +5,13 @@ use serde_json::Value;
 use windows_sys::core::{GUID, PWSTR};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Foundation::{LocalFree, HCS_E_OPERATION_TIMEOUT, HCS_E_SYSTEM_NOT_FOUND};
-use windows_sys::Win32::System::HostComputeSystem::*;
+use windows_sys::Win32::System::HostComputeSystem::{HCS_OPERATION, HCS_SYSTEM};
+
+use super::platform::{
+    HcsCloseComputeSystem, HcsCloseOperation, HcsCreateComputeSystem, HcsCreateEmptyGuestStateFile, HcsCreateEmptyRuntimeStateFile, HcsCreateOperation,
+    HcsEnumerateComputeSystems, HcsGetComputeSystemProperties, HcsGrantVmAccess, HcsModifyComputeSystem, HcsOpenComputeSystem, HcsPauseComputeSystem,
+    HcsResumeComputeSystem, HcsRevokeVmAccess, HcsShutDownComputeSystem, HcsStartComputeSystem, HcsTerminateComputeSystem, HcsWaitForOperationResult,
+};
 
 use crate::win::{wide, wide_path};
 
