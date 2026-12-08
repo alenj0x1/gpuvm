@@ -9,6 +9,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ## [Sin publicar]
 
 ### Corregido
+- Detener el servicio de GpuVM desde **Ajustes** ya no anota «El servicio de GpuVM se está deteniendo/está detenido» como errores en el registro de GpuVM ni en el informe de diagnóstico: es un estado que elegiste, no un error.
 - **Guardar 30 s** en el panel lateral del visor seguía sin poder usarse después de activar **Guardar los últimos 30 s** en **Ajustes → Capturas**: el panel se quedaba con el ajuste que había leído antes. Ahora lo sigue.
 
 ## [1.6.0] - 2026-12-07

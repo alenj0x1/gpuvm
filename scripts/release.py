@@ -8,6 +8,7 @@ It does not push: review, then `git push --follow-tags`.
 """
 
 import argparse
+import importlib.util
 import json
 import datetime as dt
 import re
@@ -16,6 +17,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# The test layers a release needs on its exact commit (tests/layers.py records them).
+LAYERS = ("ui", "host", "app", "real")
 REPO_URL = "https://github.com/alenj0x1/gpuvm"
 CHANGELOGS = [(ROOT / "CHANGELOG.md", "Unreleased"), (ROOT / "CHANGELOG.es.md", "Sin publicar")]
 VERSION_SPOTS = [
@@ -31,6 +34,13 @@ VERSION_SPOTS = [
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True,
                           encoding="utf-8").stdout.strip()
+
+
+def layers_module():
+    spec = importlib.util.spec_from_file_location("layers", ROOT / "tests" / "layers.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def read(path: Path) -> str:
@@ -88,7 +98,7 @@ def main() -> int:
     ap.add_argument("version", nargs="?", help="x.y.z")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--next", action="store_true", help="suggest the next version and exit")
-    ap.add_argument("--skip-e2e", action="store_true", help="release without a passing end-to-end check (not for real releases)")
+    ap.add_argument("--skip-tests", action="store_true", help="release without every test layer passed (not for real releases)")
     a = ap.parse_args()
 
     if a.next:
@@ -100,13 +110,23 @@ def main() -> int:
         sys.exit("There are uncommitted changes: commit them before releasing.")
     if git("tag", "--list", f"v{a.version}"):
         sys.exit(f"Tag v{a.version} already exists.")
-    stamp = ROOT / "tests" / "e2e" / ".last-pass.json"
+    stamp = ROOT / "tests" / ".layers-pass.json"
     head = git("rev-parse", "HEAD")
     record = json.loads(read(stamp)) if stamp.exists() else {}
-    passed = record.get("commit") if record.get("checks", 0) >= 100 else None
-    if passed != head and not a.skip_e2e:
-        sys.exit("No passing end-to-end check for this commit. Build and install it, then run "
-                 "pwsh -File tests/e2e/run.ps1 (or --skip-e2e for a test release).")
+    passed = record.get("layers", {}) if record.get("commit") == head else {}
+    missing = [n for n in LAYERS if not (passed.get(n, {}).get("passed", 0) > 0 and not passed[n].get("failed") and not passed[n].get("flaky"))]
+    marks = layers_module().app_bug_marks()
+    if (missing or marks) and not a.skip_tests:
+        problems = [f"missing layers: {', '.join(missing)}"] if missing else []
+        problems += [f"tests still marked as an app bug: {', '.join(marks)}"] if marks else []
+        sys.exit(f"This commit isn't ready to release ({'; '.join(problems)}). Run python tests/layers.py and "
+                 "tests/real/run.ps1, and fix every marked app bug (or --skip-tests for a test release).")
+    if a.skip_tests and (missing or marks):
+        print("=" * 72)
+        print(f"WARNING: --skip-tests releases without: {', '.join(missing) or 'no layer missing'}"
+              + (f"; {len(marks)} test(s) still marked as an app bug" if marks else ""))
+        print("This build is NOT verified. Never publish it as a real release.")
+        print("=" * 72)
 
     previous, today = current(), dt.date.today().isoformat()
     updated = [(path, *release_changelog(read(path), title, a.version, previous, today)) for path, title in CHANGELOGS]

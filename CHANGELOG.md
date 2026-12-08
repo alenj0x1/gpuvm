@@ -9,6 +9,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ## [Unreleased]
 
 ### Fixed
+- Stopping the GpuVM service from **Settings** no longer writes "The GpuVM service is stopping/stopped" as errors in GpuVM's log and diagnostics report: it is a state you chose, not an error.
 - **Save 30 s** in the viewer's side panel stayed unavailable after you turned on **Save the last 30 s** in **Settings → Captures**: the panel kept the setting it had read before. It now follows it.
 
 ## [1.6.0] - 2026-12-07
