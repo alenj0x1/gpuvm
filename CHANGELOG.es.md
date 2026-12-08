@@ -11,6 +11,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Corregido
 - Apagar una máquina desechable podía dejar un error en el registro del servicio cuando la app la borraba mientras aún se apagaba. Ahora el apagado de una máquina y su borrado se turnan.
 - Un agente podía pedirle a GpuVM que te diera menos de un minuto para responderle, hasta 10 segundos, aunque **Ajustes → Agentes → Tiempo para responder** empieza en 1 minuto; un tiempo de menos de un minuto guardado a mano también contaba. Ahora siempre tienes al menos 1 minuto, y `Set-GpuVMAgentSettings -ApprovalTimeoutSec` rechaza menos de 60.
+- **Permitir en esta tarea** en lo que pide un agente seguía permitiendo sus siguientes pedidos del mismo tipo en esa máquina después de que la soltaba y la volvía a tomar, incluso para otra tarea. Ahora termina cuando el agente suelta la máquina, así que una tarea nueva te vuelve a preguntar.
 
 ## [1.6.0] - 2026-12-07
 

@@ -567,6 +567,7 @@ fn machine_id_of(name: &str) -> Option<Option<String>> {
 fn remove_registration(vm_id: &str) -> Result<bool, String> {
     let dir = agents_dir().join(vm_id);
     lock(&broker().machines).remove(vm_id);
+    end_task_grants(|r| r.vm_id == vm_id);
     if !dir.exists() {
         return Ok(false);
     }
@@ -607,6 +608,7 @@ pub fn sweep_registrations() -> Vec<String> {
             Ok(()) => {
                 log(&format!("agent: removed the registration and secret of VM {name} (it no longer exists)"));
                 lock(&broker().machines).remove(&name.to_lowercase());
+                end_task_grants(|r| r.vm_id.eq_ignore_ascii_case(&name));
                 removed.push(name);
             }
             Err(e) => log(&format!("agent: couldn't remove the registration of VM {name}: {e}")),
@@ -1356,6 +1358,8 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
                         if m.paused.as_ref().is_some_and(|p| p["by"] == "agent" && p["connection"].as_str() == Some(id)) {
                             m.paused = None;
                         }
+                        drop(machines);
+                        end_task_grants(|r| r.connection == id && r.vm_id == reg.vm_id);
                     }
                     Ok(json!({}))
                 }
@@ -1634,6 +1638,14 @@ fn expire(list: &mut Vec<Request>) {
     if list.len() > 500 {
         let drop_n = list.len() - 500;
         list.drain(..drop_n);
+    }
+}
+
+// "Allow for this task" lasts while the session holds the machine: once it lets go, the grant covers nothing more.
+fn end_task_grants(which: impl Fn(&Request) -> bool) {
+    for r in lock(&broker().requests).iter_mut().filter(|r| r.for_task && which(r)) {
+        r.for_task = false;
+        r.used = true;
     }
 }
 
@@ -2389,6 +2401,7 @@ fn release_and_cancel(id: &str, code: &str, message: &str) {
             m.paused = None;
         }
     }
+    end_task_grants(|r| r.connection == id);
     let conns: Vec<Arc<Conn>> = lock(&broker().conns).values().cloned().collect();
     for c in conns {
         c.cancel_where(code, message, |p| p.client.as_deref() == Some(id));
@@ -3573,6 +3586,40 @@ pub(crate) mod tests {
         command("Lock-GpuVMAgent", &json!({ "Name": "Minute1", "Connection": id, "Approval": take }), &mut mcp).unwrap();
         assert_eq!(lasts(&ask(None, "other", &mut mcp), &mut app), 60_000);
         assert_eq!(lasts(&ask(Some(90), "other", &mut mcp), &mut app), 90_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_grant_for_this_task_ends_when_the_session_releases_the_machine() {
+        let dir = TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agent-grant-{}", std::process::id()))).clone();
+        let vm = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
+        std::fs::create_dir_all(dir.join(vm)).unwrap();
+        std::fs::write(dir.join(vm).join("agent.json"), json!({ "vmId": vm, "name": "Grant1", "folder": dir.join(vm).display().to_string() }).to_string()).unwrap();
+        let mut app = Ctx::new(std::ptr::null_mut(), 300, false);
+        let mut mcp = Ctx::new(std::ptr::null_mut(), 620, false);
+        let id = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut mcp).unwrap()["connection"].as_str().unwrap().to_string();
+        let ask = |kind: &str, mcp: &mut Ctx| {
+            command("New-GpuVMAgentRequest", &json!({ "Name": "Grant1", "Connection": id, "Kind": kind }), mcp).unwrap()["requestId"].as_str().unwrap().to_string()
+        };
+        let state = |rid: &str, app: &mut Ctx| command("Get-GpuVMAgentRequest", &json!({ "Id": rid }), app).unwrap()[0]["state"].clone();
+        let restore = |rid: &str| {
+            let mut r = json!({ "cmd": "Restore-GpuVMRestorePoint", "args": { "Name": "Grant1", "Approval": rid } });
+            match gate(&mut r, 620, false) { Ok(_) => "ok".to_string(), Err(e) => e.code }
+        };
+        let take = ask("take", &mut mcp);
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": take, "Allow": true }), &mut app).unwrap();
+        command("Lock-GpuVMAgent", &json!({ "Name": "Grant1", "Connection": id, "Approval": take, "Task": "first task" }), &mut mcp).unwrap();
+        let first = ask("revert", &mut mcp);
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": first, "Allow": true, "ForTask": true }), &mut app).unwrap();
+        let again = ask("revert", &mut mcp);
+        assert_eq!(state(&again, &mut app), "allowed", "while it holds the machine, the same kind is allowed without asking");
+        assert_eq!(restore(&first), "ok");
+
+        command("Unlock-GpuVMAgent", &json!({ "Name": "Grant1", "Connection": id }), &mut mcp).unwrap();
+        command("Lock-GpuVMAgent", &json!({ "Name": "Grant1", "Connection": id, "Task": "another task" }), &mut mcp).unwrap();
+        assert_eq!(state(&ask("revert", &mut mcp), &mut app), "pending", "after a release, the person is asked again");
+        assert_eq!(restore(&first), "needs_approval", "the old grant covers nothing more");
+        assert_eq!(restore(&again), "needs_approval");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
