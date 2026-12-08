@@ -356,7 +356,7 @@ function Test-PictureBack($S) {
         $m = Measure-Flash 'going Home from the picture' { Send-ViewerCombo 'H' } 2500
         $ended = Wait-For { -not (Get-Process -Id $v.Pid -ErrorAction SilentlyContinue) } 15 250
         Pass R55 ($v -and -not $m.Result -and $ended) "$(if ($m.Result) { "not sent: $($m.Result); " })viewer $($v.Pid) ended: $([bool]$ended) after $([int]$sw.Elapsed.TotalSeconds) s"
-        Pass R76 ($m.Ok -and -not $m.Result) $m.Detail
+        Pass R76 ($m.Ok -and -not $m.Result) "$(if ($m.Result) { "not sent: $($m.Result); " })$($m.Detail)"
         $S.Hidden = $true
     }
     finally {
