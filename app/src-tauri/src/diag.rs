@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+const TAIL_LINES: usize = 3000;
 
 fn stamp() -> (String, String) {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -25,7 +27,7 @@ pub fn log_ui_error(webview: tauri::WebviewWindow, message: String) {
     log_error(&format!("ui {}", webview.label()), &message);
 }
 
-fn tail(path: &PathBuf, lines: usize) -> String {
+fn tail(path: &Path, lines: usize) -> String {
     match std::fs::read(path) {
         Ok(bytes) => {
             let text = String::from_utf8_lossy(&bytes);
@@ -42,20 +44,9 @@ pub async fn save_diagnostics() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
         use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
         let dir = crate::capture::known_folder(&FOLDERID_Downloads).ok_or("Couldn't find the Downloads folder.")?;
-        let (now, file_stamp) = stamp();
-        let path = dir.join(format!("GpuVM-report-{file_stamp}.txt"));
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("GpuVM");
         let data = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData")).join("GpuVM");
-        let mut out = format!(
-            "GpuVM {} diagnostics report\nCreated {now}\nWindows build {}\nService: {}\n",
-            env!("CARGO_PKG_VERSION"),
-            windows_build(),
-            crate::service::status().state,
-        );
-        for (title, file) in [("App (app.log)", local.join("app.log")), ("Service (host.log)", data.join("host.log")), ("Power (power.log)", data.join("power.log"))] {
-            out.push_str(&format!("\n===== {title}: {} =====\n{}\n", file.display(), tail(&file, 3000)));
-        }
-        std::fs::write(&path, out).map_err(|e| format!("Couldn't save the report: {e}"))?;
+        let path = write_report(&dir, &local, &data, crate::service::status().state)?;
         let explorer = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("C:\\Windows")).join("explorer.exe");
         use std::os::windows::process::CommandExt;
         let mut arg = std::ffi::OsString::from("/select,\"");
@@ -66,6 +57,21 @@ pub async fn save_diagnostics() -> Result<String, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn write_report(dir: &Path, local: &Path, data: &Path, service: &str) -> Result<PathBuf, String> {
+    let (now, file_stamp) = stamp();
+    let path = dir.join(format!("GpuVM-report-{file_stamp}.txt"));
+    let mut out = format!(
+        "GpuVM {} diagnostics report\nCreated {now}\nWindows build {}\nService: {service}\n",
+        env!("CARGO_PKG_VERSION"),
+        windows_build(),
+    );
+    for (title, file) in [("App (app.log)", local.join("app.log")), ("Service (host.log)", data.join("host.log")), ("Power (power.log)", data.join("power.log"))] {
+        out.push_str(&format!("\n===== {title}: {} =====\n{}\n", file.display(), tail(&file, TAIL_LINES)));
+    }
+    std::fs::write(&path, out).map_err(|e| format!("Couldn't save the report: {e}"))?;
+    Ok(path)
 }
 
 fn windows_build() -> String {

@@ -135,11 +135,22 @@ fn now_ms() -> u64 {
 }
 
 fn current() -> Option<(String, Vec<Value>, String)> {
-    with(|s| {
-        s.items.iter().filter(|(_, l)| !l.is_empty())
-            .find(|(vm, _)| crate::viewer::picture_on_screen(vm))
-            .map(|(vm, l)| (vm.clone(), l.clone(), s.placement.clone()))
-    })
+    with(|s| current_in(&s.items, &s.placement, crate::viewer::picture_on_screen))
+}
+
+fn current_in(items: &HashMap<String, Vec<Value>>, placement: &str, on_screen: impl Fn(&str) -> bool) -> Option<(String, Vec<Value>, String)> {
+    items.iter().filter(|(_, l)| !l.is_empty())
+        .find(|(vm, _)| on_screen(vm))
+        .map(|(vm, l)| (vm.clone(), l.clone(), placement.to_string()))
+}
+
+/// The machine whose notch is shown over its picture: none while the notices are kept to the side panel.
+fn notch_vm(now: Option<&(String, Vec<Value>, String)>) -> Option<String> {
+    now.filter(|(_, _, placement)| placement != "panel").map(|(vm, _, _)| vm.clone())
+}
+
+fn placement_pref(placement: String) -> String {
+    if placement == "panel" { placement } else { "picture".into() }
 }
 
 pub fn ensure(app: &AppHandle) {
@@ -157,8 +168,7 @@ pub fn refresh(app: &AppHandle) {
     let now = current();
     let payload = now.as_ref().map(|(vm, items, placement)| json!({ "vm": vm, "items": items, "placement": placement }));
     let _ = app.emit("status-items", payload.clone().unwrap_or(json!({ "vm": Value::Null, "items": [] })));
-    let in_panel = now.as_ref().is_some_and(|(_, _, p)| p == "panel");
-    let Some((vm, _, _)) = now.filter(|_| !in_panel) else {
+    let Some(vm) = notch_vm(now.as_ref()) else {
         with(|s| s.shown = None);
         if let Some(w) = app.get_webview_window(LABEL) {
             let _ = w.emit("status-notch", json!(null));
@@ -338,7 +348,7 @@ pub fn dock_placement() -> (f64, f64) {
 
 #[tauri::command]
 pub fn set_status_prefs(app: AppHandle, placement: String, x: Option<f64>, y: Option<f64>, dock_x: Option<f64>, dock_y: Option<f64>) {
-    let placement = if placement == "panel" { placement } else { "picture".into() };
+    let placement = placement_pref(placement);
     let f = |v: Option<f64>, d: f64| v.filter(|v| v.is_finite()).unwrap_or(d).clamp(0.0, 1.0);
     let (pos, dock_pos) = ((f(x, 0.5), f(y, 0.93)), (f(dock_x, 0.5), f(dock_y, 0.0)));
     with(|s| { s.pos = pos; s.dock_pos = dock_pos; });
