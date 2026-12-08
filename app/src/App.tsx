@@ -150,13 +150,17 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
       setBlocked(null);
       setReadError(null);
     } catch (e) {
-      // Recognized in the module's own (English) words, before they are translated.
-      const raw = String(e), msg = humanError(e);
+      // Recognized in the module's own (English) words, before they are translated. A service stopped or stopping is
+      // a state the person can choose in Settings, not an error for app.log.
+      const raw = String(e);
       if (/GpuVM service is stopped/.test(raw)) setBlocked("stopped");
       else if (/GpuVM service is stopping/.test(raw)) setBlocked("stopping");
-      else if (/GpuVM service isn't installed/.test(raw)) setBlocked("missing");
-      else if (raw.includes("administrator")) setBlocked("admin");
-      else setReadError(msg);
+      else {
+        const msg = humanError(e);
+        if (/GpuVM service isn't installed/.test(raw)) setBlocked("missing");
+        else if (raw.includes("administrator")) setBlocked("admin");
+        else setReadError(msg);
+      }
       setVms((v) => v ?? []);
     }
   }, []);
