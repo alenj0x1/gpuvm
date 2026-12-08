@@ -447,6 +447,11 @@ function Test-Tray($S) {
 
 function Get-ServiceText { [regex]::Match((Get-Texts (Get-MainElement)), '(Running|En marcha|Stopped|Detenido|Starting|Iniciando|Stopping|Deteniendo|Not installed|No instalado)[^|]*').Value }
 
+# Set to Manual, a stopped service turns the whole window into its own page once the machine list is read again.
+function Get-StoppedPage { [regex]::Match((Get-Texts (Get-MainElement)), 'The GpuVM service is (stopped|stopping)|El servicio de GpuVM (está detenido|se está deteniendo)').Value }
+
+function Find-ServiceStart { Find-One (Get-MainElement) 'Button' '^(Start|Iniciar|Start service|Iniciar servicio)$' }
+
 # How Windows starts the service, read from its registry key: 'auto', 'delayed-auto', 'demand' or 'disabled'.
 function Get-ServiceStart {
     $k = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\GpuVM' -ErrorAction SilentlyContinue
@@ -476,17 +481,22 @@ function Test-ServiceStopStart($S) {
         $err = Set-Pref $S 'service' 'Manual'
         $stop = Wait-For { Find-One (Get-MainElement) 'Button' '^(Stop|Detener)$' } 5
         $stopped = Use-Element $stop
-        $ui = Wait-For { $t = Get-ServiceText; if ($t -match 'Stopped|Detenido') { $t } } 60 1000
+        $ui = Wait-For { $p = Get-StoppedPage; if ($p -match 'stopped|detenido') { $p } else { $t = Get-ServiceText; if ($t -match 'Stopped|Detenido') { $t } } } 60 1000
         $down = Wait-For { (Get-Service GpuVM).Status -eq 'Stopped' } 60 1000
-        $startButton = Wait-For { Find-One (Get-MainElement) 'Button' '^(Start|Iniciar)$' } 5
-        $pressed = Use-Element $startButton
+        # The window may turn into the stopped page between finding Start and pressing it: found and pressed again then.
+        $pressed = [bool](Wait-For { if (-not (Get-StoppedPage -match 'stopping|deteniendo')) { $b = Find-ServiceStart; if ($b -and (Use-Element $b)) { $true } } } 15 1000)
         $up = Wait-For { (Get-Service GpuVM).Status -eq 'Running' } 60 1000
-        $ui2 = Wait-For { $t = Get-ServiceText; if ($t -match 'Running|En marcha') { $t } } 30 1000
+        $tab = $script:Tabs[$script:Prefs['service'][0]]
+        $ui2 = Wait-For {
+            $t = Get-ServiceText
+            if ($t -match 'Running|En marcha') { $t }
+            elseif (-not (Get-StoppedPage)) { $null = Open-Settings $tab; $t = Get-ServiceText; if ($t -match 'Running|En marcha') { $t } }
+        } 30 1000
         Pass R91 (-not $err -and $stopped -and $ui -and $down -and $pressed -and $up -and $ui2) "$(if ($withWindows) { "started with Windows ($start), switched to demand for the check; " })$(if ($err) { "$err; " })Stop: GpuVM says '$ui', Windows $(if ($down) { 'Stopped' } else { (Get-Service GpuVM).Status }); Start: Windows $((Get-Service GpuVM).Status), GpuVM says '$ui2'"
     }
     finally {
         if ((Get-Service GpuVM).Status -ne 'Running') {
-            $b = Find-One (Get-MainElement) 'Button' '^(Start|Iniciar)$'
+            $b = Find-ServiceStart
             if ($b) { $null = Use-Element $b }
             if (-not (Wait-For { (Get-Service GpuVM).Status -eq 'Running' } 40 1000)) { try { Start-Service GpuVM } catch { } }
         }

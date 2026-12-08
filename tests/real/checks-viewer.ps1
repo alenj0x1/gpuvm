@@ -437,7 +437,7 @@ function Test-PersonInput($S) {
         $was = @(Get-Explorers | ForEach-Object Handle)
         Start-Process explorer.exe "/select,`"$drop`""
         $explorer = Wait-For { Get-Explorers | Where-Object { $was -notcontains $_.Handle } | Select-Object -First 1 } 12
-        $zone = $null; $got = $null; $why = ''
+        $zone = $null; $over = $false; $got = $null; $why = ''
         if ($explorer) {
             $sb = [Windows.Forms.Screen]::FromHandle((Get-Viewer).Handle).WorkingArea
             $null = [RealMore]::MoveWindow([IntPtr]$explorer.Handle, $sb.X + 20, $sb.Y + 120, [Math]::Min(560, [int]($sb.Width / 2) - 120), [Math]::Min(520, $sb.Height - 200), $true)
@@ -455,13 +455,20 @@ function Test-PersonInput($S) {
                 for ($i = 1; $i -le 30; $i++) { [RealMore]::Move($sx + ($tx - $sx) * $i / 30, $sy + ($ty - $sy) * $i / 30); Start-Sleep -Milliseconds 25 }
                 $deadline = (Get-Date).AddSeconds(5); $k = 0
                 while (-not $zone -and (Get-Date) -lt $deadline) { $k++; [RealMore]::Move($tx + ($k % 2) * 4, $ty + ($k % 3)); Start-Sleep -Milliseconds 60; $zone = Find-Dock 'Drop to send|Soltar para enviar' }
+                # The drop area shows before Windows' drag loop has seen it: only a move over it hands it the drag, as a hand does.
+                $over = $false; $deadline = (Get-Date).AddSeconds(3)
+                while ($zone -and -not $over -and (Get-Date) -lt $deadline) {
+                    $k++; [RealMore]::Move($tx + ($k % 2) * 4, $ty + ($k % 3)); Start-Sleep -Milliseconds 60
+                    $over = [bool]$zone.Root.FindFirst([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty), 'drop-veil over'))
+                }
+                if ($zone -and -not $over) { for ($i = 0; $i -lt 8; $i++) { $k++; [RealMore]::Move($tx + ($k % 2) * 4, $ty + ($k % 3)); Start-Sleep -Milliseconds 60 } }
                 [RealMore]::Up(); $down = $false
                 $got = Wait-For { $t = Invoke-Tool $S.Mcp 'read_file' @{ machine = $S.Vm; path = "Desktop\Received\real-drop-$tag.txt" } 30; if ((Get-FileBody $t.Text) -match "real-dropped-$tag") { $t.Text } } 40 1000
             }
             else { $why = "at the file: $([RealWin]::Describe([RealWin]::RootAt($sx, $sy))); at the picture: $([RealWin]::Describe([RealWin]::RootAt($tx, $ty)))" }
         }
         else { $why = 'Explorer didn''t open on the file' }
-        Pass R61 ($zone -and $got) "$why$(if (-not $why) { "Drop to send: $([bool]$zone); in the machine: $got" })"
+        Pass R61 ($zone -and $got) "$why$(if (-not $why) { "Drop to send: $([bool]$zone) (taking the drag: $over); in the machine: $got" })"
         Close-Explorer $explorer; $explorer = $null
         Invoke-HandBack $S 'after the drop (R61)'
 
@@ -488,6 +495,8 @@ function Test-PersonInput($S) {
         # Disconnect from the panel's Actions, then the agent opens the picture again.
         $panel = Open-Panel
         $quit = Find-WidgetButton '^(Actions|Acciones)$' '^(Disconnect|Desconectar)$'
+        # Invoking a button scrolls the panel to it: scrolled there first, so the measure sees the viewer close, not the panel move.
+        if ($quit) { Show-Element $quit }
         $closing = Measure-Flash 'the viewer closing' { Use-Element $quit } 4000
         $ended = Wait-For { -not (Get-Process GpuVMViewer -ErrorAction SilentlyContinue | Where-Object { (Get-CimInstance Win32_Process -Filter "ProcessId = $($_.Id)").CommandLine -match [regex]::Escape($S.Vm) }) } 15
         Pass R77 $closing.Ok $closing.Detail
