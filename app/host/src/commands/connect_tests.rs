@@ -73,7 +73,8 @@ fn a_pairing_that_sunshine_stops_answering_waits_for_it_and_pairs_again() {
         tries += 1;
         Err(timed_out.into())
     }, |ctx| wait_sunshine(&silent_sunshine(), 1, "Waiting for Sunshine", None, ctx), &mut ctx);
-    assert!(never.as_ref().unwrap_err().starts_with("Sunshine isn't answering at 127.0.0.1:47990."), "{never:?}");
+    let said = never.as_ref().unwrap_err();
+    assert!(said.starts_with("Sunshine isn't answering at 127.0.0.1:47990 after ") && said.contains(" s. Check C:\\GpuVM\\setup.log"), "{never:?}");
     assert_eq!(tries, 1);
 
     let mut tries = 0;
@@ -137,11 +138,76 @@ fn an_opening_that_fails_again_after_starting_over_returns_that_failure() {
 #[test]
 fn an_opening_whose_machine_is_off_or_deleted_ends_as_its_state() {
     let root = root_with("redo-off", Some("tfix-redo-off"));
-    let run = Run { boot: "638700000000000000".into(), address: "127.0.0.1".into() };
+    let run = Run { boot: "638700000000000000".into(), address: "127.0.0.1".into(), ..Run::default() };
     let off = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> { Err(TIMED_OUT.into()) }, |ctx| meanwhile(&root, "tfix-redo-off", &run, ctx), ctx));
     assert!(off.as_ref().unwrap_err().ends_with("is off. Open it from GpuVM to turn it on."), "{off:?}");
     let gone = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> { Err(TIMED_OUT.into()) }, |ctx| meanwhile(&root, "tfix-redo-gone", &run, ctx), ctx));
     assert!(gone.as_ref().unwrap_err().ends_with("no longer exists."), "{gone:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// A machine without a Windows boot time GpuVM can read is told apart by when its compute system started, which a turn
+// off and on (games mode's Shut down and apply) changes; a restart inside Windows is told by the boot time.
+#[test]
+fn a_restart_is_told_by_the_compute_system_or_by_windows_boot_time() {
+    let only_system = Run { system: "2026-12-07T21:26:20Z".into(), ..Run::default() };
+    assert_eq!(run_changed(&only_system, "2026-12-07T21:27:01Z", None), Some(true));
+    assert_eq!(run_changed(&only_system, "2026-12-07T21:26:20Z", None), Some(false));
+    assert_eq!(run_changed(&only_system, "", None), None, "not running, or HCS didn't say");
+    let both = Run { system: "2026-12-07T21:26:20Z".into(), boot: "100".into(), ..Run::default() };
+    assert_eq!(run_changed(&both, "2026-12-07T21:26:20Z", Some("200")), Some(true), "Windows restarted inside the same compute system");
+    assert_eq!(run_changed(&both, "2026-12-07T21:26:20Z", Some("100")), Some(false));
+    assert_eq!(run_changed(&both, "2026-12-07T21:26:20Z", None), None, "Windows going down or coming up");
+}
+
+fn looks(list: Vec<(Option<bool>, bool)>) -> impl FnMut() -> Look {
+    let mut list = list.into_iter();
+    move || {
+        let (restarted, answering) = list.next().expect("looked once too often");
+        Look { gone: None, restarted, answering }
+    }
+}
+
+// A failure in the first instants of a shutdown sees the same Windows still answering: it is looked at once more
+// a moment later, when Windows going down shows, before the failure counts as its own.
+#[test]
+fn a_failure_on_the_same_run_is_looked_at_again_before_it_counts() {
+    let (settle, tick, bound) = (Duration::from_millis(50), Duration::from_millis(10), Duration::from_secs(5));
+    let shutting = opened(|ctx| judge(looks(vec![(Some(false), true), (None, false), (Some(true), true)]), settle, tick, bound, ctx));
+    assert_eq!(shutting, Meanwhile::Restarted);
+    let own = opened(|ctx| judge(looks(vec![(Some(false), true), (Some(false), true)]), settle, tick, bound, ctx));
+    assert_eq!(own, Meanwhile::Same, "the same run twice, a moment apart: Sunshine's own failure");
+    let silent = opened(|ctx| judge(|| Look { gone: None, restarted: None, answering: false }, settle, tick, Duration::from_millis(30), ctx));
+    assert!(matches!(silent, Meanwhile::Unanswered(_)));
+    let said = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> { Err(TIMED_OUT.into()) }, |_| Meanwhile::Unanswered(300), ctx));
+    assert_eq!(said.unwrap_err(), format!("{TIMED_OUT} (GpuVM waited 300 s for the machine to answer again)"));
+}
+
+// Clients a failed attempt left in Sunshine (it took the PIN, the attempt didn't finish) go after the pairing, in the
+// same opening or the one started over; never the client just paired, another user's, or one listed before pairing
+// began that isn't this user's.
+#[test]
+fn a_pairing_removes_the_clients_its_failed_attempts_left() {
+    let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let (before, others) = (ids(&["MINE", "OTHER-USER", "UNKNOWN"]), ids(&["OTHER-USER"]));
+    let earlier = ids(&["MINE", "OTHER-USER", "UNKNOWN", "LEFT"]);
+    assert_eq!(stale_clients(&before, &before, &earlier, Some("MINE"), &others, Some("NEW")), ids(&["MINE", "LEFT"]));
+    assert_eq!(stale_clients(&before, &before, &earlier, Some("MINE"), &others, Some("LEFT")), ids(&["MINE"]), "never the client just paired");
+    assert_eq!(stale_clients(&before, &before, &before, None, &others, Some("NEW")), ids(&["MINE", "UNKNOWN"]), "without a record, as before");
+    let redone = ids(&["MINE", "OTHER-USER", "UNKNOWN", "LEFT"]);
+    assert_eq!(stale_clients(&redone, &before, &redone, Some("MINE"), &others, Some("NEW")), ids(&["MINE", "LEFT"]), "left by the opening started over");
+    assert_eq!(stale_clients(&before, &before, &ids(&["MINE", "OTHER-USER"]), None, &others, None), ids(&["MINE"]), "one Sunshine already dropped isn't asked again");
+}
+
+// The waits before an opening reads the machine's run (Windows, its sign-in) end when the machine is turned off or
+// deleted; a restart comes back to them.
+#[test]
+fn the_wait_for_windows_to_be_ready_ends_when_the_machine_is_off_or_deleted() {
+    let root = root_with("ready-off", Some("tfix-ready-off"));
+    let (r, _) = waited(|ctx| inside::wait_ready(&root, "tfix-ready-off", ctx, 5, "Waiting for Windows"));
+    assert!(r.as_ref().is_err_and(|e| e.ends_with("is off. Open it from GpuVM to turn it on.")), "{r:?}");
+    let (r, _) = waited(|ctx| inside::wait_ready(&root, "tfix-ready-gone", ctx, 5, "Waiting for Windows"));
+    assert!(r.as_ref().is_err_and(|e| e.ends_with("no longer exists.")), "{r:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

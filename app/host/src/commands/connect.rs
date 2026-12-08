@@ -56,7 +56,8 @@ pub fn still_on(root: &Path, name: &str, allow_off: bool) -> Result<(), String> 
 
 // Wait-SunshineReady: Sunshine's API answers; with a machine, the wait ends when it is deleted or turned off.
 pub fn wait_sunshine(api: &Api, timeout_sec: u64, message: &str, machine: Option<(&Path, &str)>, ctx: &mut Ctx) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(timeout_sec);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(timeout_sec);
     let mut announced = false;
     loop {
         match api.get("/api/clients/list") {
@@ -67,7 +68,7 @@ pub fn wait_sunshine(api: &Api, timeout_sec: u64, message: &str, machine: Option
                     still_on(root, name, false)?;
                 }
                 if Instant::now() > deadline {
-                    return Err(format!("Sunshine isn't answering at {}:{}. Check C:\\GpuVM\\setup.log inside the VM. Last error: {e}", api.address, sunshine::WEB_PORT));
+                    return Err(format!("Sunshine isn't answering at {}:{} after {} s. Check C:\\GpuVM\\setup.log inside the VM. Last error: {e}", api.address, sunshine::WEB_PORT, started.elapsed().as_secs()));
                 }
                 if !announced {
                     ctx.progress(message);
@@ -608,14 +609,35 @@ fn pair_once(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, ho
     paired
 }
 
+// The clients a pairing leaves for removal: this user's earlier one (or, without one, the identities earlier versions
+// shared, never another user's), and those this PC's failed attempts left in Sunshine since the opening began to pair
+// (it took their PIN, the attempt didn't finish). Only what Sunshine listed before the attempt that paired: never the
+// new client, never one it already dropped. `before` (before this pairing), `since` (when the opening, or the one it
+// started over from, began to pair) and `earlier` (before the attempt that paired) hold this PC's clients only.
+fn stale_clients(before: &[String], since: &[String], earlier: &[String], recorded: Option<&str>, others: &[String], new_client: Option<&str>) -> Vec<String> {
+    let mut stale: Vec<String> = match recorded {
+        Some(mine) => vec![mine.to_string()],
+        None => before.iter().filter(|id| !others.contains(id)).cloned().collect(),
+    };
+    stale.retain(|id| before.contains(id));
+    stale.extend(earlier.iter().filter(|id| !since.contains(id) && !others.contains(id) && !stale.contains(id)).cloned().collect::<Vec<_>>());
+    stale.retain(|id| earlier.contains(id) && Some(id.as_str()) != new_client);
+    stale
+}
+
 // Register-MoonlightPairing: Sunshine refuses the PIN when the request it answers isn't this attempt's (one left
 // pending a moment earlier), and on a machine's first open, or when the machine restarts meanwhile, it can drop the
 // connection or stop answering while pairing: once it answers again, the pairing starts over, with a new viewer
 // process and a new PIN.
 #[allow(clippy::too_many_arguments)]
-pub fn pair(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<String, String> {
-    pair_until(|ctx| pair_once(root, name, api, viewer, client, host_address, host_id, ctx),
-        |ctx| wait_sunshine(api, SUNSHINE_BACK_SEC, "Waiting for Sunshine", Some((root, name)), ctx), ctx)
+// The identity, and this PC's clients Sunshine listed before the attempt that paired.
+pub fn pair(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<(String, Vec<String>), String> {
+    let mut earlier = Vec::new();
+    let identity = pair_until(|ctx| {
+        earlier = client_ids(api, client)?;
+        pair_once(root, name, api, viewer, client, host_address, host_id, ctx)
+    }, |ctx| wait_sunshine(api, SUNSHINE_BACK_SEC, "Waiting for Sunshine", Some((root, name)), ctx), ctx)?;
+    Ok((identity, earlier))
 }
 
 fn pair_until(mut attempt: impl FnMut(&mut Ctx) -> Result<String, String>, mut answers_again: impl FnMut(&mut Ctx) -> Result<(), String>, ctx: &mut Ctx) -> Result<String, String> {
@@ -896,11 +918,22 @@ fn request(args: &Args) -> Result<Request, String> {
     Ok(Request { name, resolution, fps, bitrate, codec, app, pair: args.get("Pair").is_some_and(js::truthy), monitor: monitor.filter(|m| !m.is_empty()), memory_gb })
 }
 
-// The machine's run an opening prepares: Windows' boot time, and the address its Sunshine answered at.
+// The machine's run an opening prepares: when its compute system started (a turn off and on changes it), Windows'
+// boot time (a restart inside Windows changes it too), and the address its Sunshine answered at. `pairing_from`, this
+// PC's clients Sunshine listed when the opening began to pair, stays for the opening started over.
 #[derive(Default)]
 struct Run {
+    system: String,
     boot: String,
     address: String,
+    pairing_from: Option<Vec<String>>,
+}
+
+// When the machine's compute system started, as HCS reports it; empty when it isn't running or doesn't say.
+fn system_start(root: &Path, name: &str) -> String {
+    let Ok(m) = machine::load(root, name) else { return String::new() };
+    machine::running(&m).and_then(|s| s.query(&json!({ "PropertyTypes": ["Statistics"] })).ok())
+        .and_then(|v| v["Statistics"]["ContainerStartTime"].as_str().map(str::to_string)).unwrap_or_default()
 }
 
 #[derive(Debug, PartialEq)]
@@ -908,6 +941,7 @@ enum Meanwhile {
     Same,
     Restarted,
     Gone(String),
+    Unanswered(u64),
 }
 
 // A machine that restarts while it opens (a change applied with a restart, such as games mode) fails whatever call was
@@ -921,6 +955,7 @@ fn redo_after_restart<T>(mut open: impl FnMut(bool, &mut Ctx) -> Result<T, Strin
     match meanwhile(ctx) {
         Meanwhile::Same => Err(e),
         Meanwhile::Gone(why) => Err(why),
+        Meanwhile::Unanswered(secs) => Err(format!("{e} (GpuVM waited {secs} s for the machine to answer again)")),
         Meanwhile::Restarted => {
             ctx.progress("The machine restarted while it opened; opening it again");
             open(true, ctx)
@@ -928,36 +963,82 @@ fn redo_after_restart<T>(mut open: impl FnMut(bool, &mut Ctx) -> Result<T, Strin
     }
 }
 
-// After a failed opening: the machine off or deleted, or the run it prepared still on (Sunshine answering, or no
-// Sunshine yet), or Windows started again. A machine going down is waited for until it is off or answers again.
-fn meanwhile(root: &Path, name: &str, run: &Run, ctx: &mut Ctx) -> Meanwhile {
-    if let Err(e) = still_on(root, name, false) {
-        return Meanwhile::Gone(e);
+// What a failed opening's machine looks like now: off or deleted, started again (Some(true)), still the same run
+// (Some(false)) or not telling yet (None: Windows going down or coming up), and whether its Sunshine answers.
+struct Look {
+    gone: Option<String>,
+    restarted: Option<bool>,
+    answering: bool,
+}
+
+// `shutdown /s /t 2 /f` (the agent's sys.power, how a restart for games mode begins) starts within 2 s and closes
+// programs without waiting; Windows then gives services 5 s to stop. A failure caused by that shows as Sunshine gone
+// within 7 s: the same run is looked at once more after this long before the failure counts as its own.
+const SETTLE: Duration = Duration::from_secs(10);
+
+// Whether the machine started again since the run was prepared, from when its compute system started now and Windows'
+// boot time now (None while it can't be read); None when neither tells yet.
+fn run_changed(run: &Run, system: &str, boot: Option<&str>) -> Option<bool> {
+    if !run.system.is_empty() && !system.is_empty() && system != run.system {
+        return Some(true);
     }
-    if run.boot.is_empty() {
-        return Meanwhile::Same;
+    match boot {
+        Some(b) if !run.boot.is_empty() => Some(b != run.boot),
+        _ if run.boot.is_empty() && !run.system.is_empty() && system == run.system => Some(false),
+        _ => None,
     }
-    let api = (!run.address.is_empty()).then(|| load_state(root, name).and_then(|s| sunshine_api(&s, &run.address)).ok()).flatten();
-    let deadline = Instant::now() + Duration::from_secs(SUNSHINE_BACK_SEC);
+}
+
+fn judge(mut look: impl FnMut() -> Look, settle: Duration, tick: Duration, bound: Duration, ctx: &mut Ctx) -> Meanwhile {
+    let started = Instant::now();
+    let mut settled = false;
     let mut announced = false;
     loop {
-        if let Err(e) = still_on(root, name, false) {
+        let now = look();
+        if let Some(e) = now.gone {
             return Meanwhile::Gone(e);
         }
-        if api.as_ref().is_none_or(|a| a.get("/api/clients/list").is_ok()) {
-            if let Some(now) = inside::boot_time(name).ok().filter(|b| !b.is_empty()) {
-                return if now == run.boot { Meanwhile::Same } else { Meanwhile::Restarted };
+        match now.restarted {
+            Some(true) => return Meanwhile::Restarted,
+            Some(false) if now.answering && settled => return Meanwhile::Same,
+            Some(false) if now.answering => {
+                settled = true;
+                std::thread::sleep(settle);
+                continue;
             }
+            _ => {}
         }
-        if Instant::now() > deadline {
-            return Meanwhile::Same;
+        if started.elapsed() > bound {
+            return Meanwhile::Unanswered(started.elapsed().as_secs());
         }
         if !announced {
             ctx.progress("Waiting for the machine to answer again");
             announced = true;
         }
-        std::thread::sleep(Duration::from_secs(3));
+        std::thread::sleep(tick);
     }
+}
+
+// After a failed opening: the machine off or deleted, the run it prepared still on, or the machine started again.
+// A machine going down is waited for until it is off or answers again.
+fn meanwhile(root: &Path, name: &str, run: &Run, ctx: &mut Ctx) -> Meanwhile {
+    if let Err(e) = still_on(root, name, false) {
+        return Meanwhile::Gone(e);
+    }
+    if run.system.is_empty() && run.boot.is_empty() {
+        return Meanwhile::Same;
+    }
+    let api = (!run.address.is_empty()).then(|| load_state(root, name).and_then(|s| sunshine_api(&s, &run.address)).ok()).flatten();
+    let look = || {
+        if let Err(e) = still_on(root, name, false) {
+            return Look { gone: Some(e), restarted: None, answering: false };
+        }
+        let system = system_start(root, name);
+        let answering = api.as_ref().is_none_or(|a| a.get("/api/clients/list").is_ok());
+        let boot = if run.boot.is_empty() || !answering { None } else { inside::boot_time(name).ok().filter(|b| !b.is_empty()) };
+        Look { gone: None, restarted: run_changed(run, &system, boot.as_deref()), answering }
+    };
+    judge(look, SETTLE, Duration::from_secs(3), Duration::from_secs(SUNSHINE_BACK_SEC), ctx)
 }
 
 pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -968,7 +1049,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 }
 
 fn open(r: &Request, root: &Path, again: bool, run: &mut Run, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
-    *run = Run::default();
+    *run = Run { pairing_from: run.pairing_from.take(), ..Run::default() };
     let name = r.name.as_str();
     let root = root.to_path_buf();
     let mut saved = load_state(&root, name)?;
@@ -1080,6 +1161,7 @@ fn open(r: &Request, root: &Path, again: bool, run: &mut Run, ctx: &mut Ctx) -> 
     let worked = (|| -> Result<(), String> {
         boot = if guest { inside::boot_time(name).unwrap_or_default() } else { String::new() };
         run.boot = boot.clone();
+        run.system = system_start(&root, name);
         let mut done = match &saved["guestPrepared"] {
             Value::Object(p) if !boot.is_empty() && ps_string(&p.get("boot").cloned().unwrap_or(Value::Null)) == boot => p.clone(),
             _ => Map::new(),
@@ -1309,21 +1391,18 @@ fn open(r: &Request, root: &Path, again: bool, run: &mut Run, ctx: &mut Ctx) -> 
         let mut old_clients = Vec::new();
         let mut new_client = None;
         if paired_now {
-            identity = Some(pair(&root, name, &api, &viewer, &client_name, &ep.host_address, &host_id, ctx)?);
+            let since = run.pairing_from.get_or_insert_with(|| before.clone()).clone();
+            let (paired, earlier) = pair(&root, name, &api, &viewer, &client_name, &ep.host_address, &host_id, ctx)?;
+            identity = Some(paired);
             match client_ids(&api, &client_name) {
-                Ok(after) => new_client = added_client(&before, after),
+                Ok(after) => new_client = added_client(&earlier, after),
                 Err(e) => ctx.warning(&format!("Couldn't tell which of Sunshine's clients is the new pairing: {e}")),
             }
             // This user's earlier pairing goes; without one, the identities earlier versions shared (kept in plain
             // text) go too, but never another user's.
             let others: Vec<String> = pairing.as_ref().and_then(|p| p["identities"].as_object())
                 .map(|m| m.iter().filter(|(sid, _)| **sid != me).filter_map(|(_, v)| v["client"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-            old_clients = match &recorded_client {
-                Some(mine) => vec![mine.clone()],
-                None => before.iter().filter(|id| !others.contains(id)).cloned().collect(),
-            };
-            // Only what Sunshine listed before this pairing: never the new client, never one it already dropped.
-            old_clients.retain(|id| before.contains(id) && Some(id) != new_client.as_ref());
+            old_clients = stale_clients(&before, &since, &earlier, recorded_client.as_deref(), &others, new_client.as_deref());
         }
         let first_record = !js::truthy(&saved["streaming"]["pairedClient"]);
         if paired_now || first_record || saved["streaming"]["hostId"].as_str() != Some(host_id.as_str()) {

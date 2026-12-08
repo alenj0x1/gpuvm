@@ -530,6 +530,7 @@ pub fn update_if_stale(root: &Path, name: &str, ctx: &mut Ctx) -> Result<bool, S
         if inside::boot_time(name).is_ok_and(|now| !now.is_empty() && now != before) {
             break;
         }
+        super::connect::still_on(root, name, false)?;
         std::thread::sleep(Duration::from_secs(2));
     }
     Ok(true)
