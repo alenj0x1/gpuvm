@@ -71,10 +71,10 @@ fn bounded(v: &Value, depth: usize) -> Value {
 }
 
 pub fn agents_dir() -> PathBuf {
+    // A test never reads or writes the real agents folder, even one that didn't choose its own.
     #[cfg(test)]
-    if let Some(dir) = tests::TEST_AGENTS.get() {
-        return dir.clone();
-    }
+    return tests::TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agents-test-{}", std::process::id()))).clone();
+    #[cfg(not(test))]
     crate::core::paths::program_data_gpuvm().join("agents")
 }
 
