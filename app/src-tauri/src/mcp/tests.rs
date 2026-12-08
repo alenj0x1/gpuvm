@@ -38,6 +38,7 @@ impl H {
         let out: Out = Arc::new(Mutex::new(Box::new(buf.clone())));
         let server = Server::new(fake.clone(), out);
         server.ctx.poll_ms.store(5, std::sync::atomic::Ordering::Relaxed);
+        server.ctx.min_answer_ms.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut h = H { server, fake, buf, next: 0, modern, caps };
         if !modern {
             let r = h.rpc("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": h.caps.clone(),
@@ -790,4 +791,18 @@ fn a_person_s_locked_machine_looks_like_no_machine_to_every_tool() {
     assert!(h.err("take_machine", json!({ "machine": "agent-vault" })).contains("locked with a password"));
     assert!(h.err("release_machine", json!({ "machine": "agent-vault" })).contains("locked with a password"));
     let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn a_request_to_the_person_stays_open_at_least_a_minute_whatever_the_agent_waits() {
+    assert_eq!(Server::new(Arc::new(FakeBroker::new()), Arc::new(Mutex::new(Box::new(Buf::default())))).ctx.min_answer_ms.load(std::sync::atomic::Ordering::Relaxed), 60_000);
+    let mut h = H::new(true);
+    h.ok("take_machine", json!({ "machine": "work-pc" }));
+    h.server.ctx.min_answer_ms.store(400, std::sync::atomic::Ordering::Relaxed);
+    h.fake.with(|s| s.approval_answer = "pending".into());
+    let start = std::time::Instant::now();
+    let late = h.err("request_approval", json!({ "machine": "work-pc", "kind": "other", "title": "x", "reason": "y", "waitSeconds": 0 }));
+    assert!(late.contains("was withdrawn"), "{late}");
+    assert!(start.elapsed() >= std::time::Duration::from_millis(400), "withdrawn after {:?}", start.elapsed());
+    assert_eq!(h.fake.with(|s| s.last_approval["timeoutSec"].clone()), json!(60), "the service is asked to keep it open a minute");
 }

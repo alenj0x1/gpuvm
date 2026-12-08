@@ -15,6 +15,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - An agent's **restore_point_revert** never found the restore point it named, even after the person allowed it, and answered that it didn't exist. It finds it by id or label again.
 - An agent whose request ran out in GpuVM just as its wait for your answer ended was told you hadn't answered yet and to try again later, though the request was already gone. It's now told the request expired without an answer, as when it runs out while the agent waits.
 - Pressing **Settings → Service → Save report** twice in the same second kept only the second report: it was saved over the first. Another report in the same second is now saved as `GpuVM-report-<time> (2).txt`, `(3)`…, never over an earlier one.
+- An agent that asked for your permission with a short wait withdrew the request as soon as its wait ended, so the dock showed it only for a moment. A request now stays open at least a minute, the shortest **Time to answer**.
 
 ## [1.6.0] - 2026-12-07
 
