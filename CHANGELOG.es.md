@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Detener el servicio de GpuVM desde **Ajustes** ya no anota «El servicio de GpuVM se está deteniendo/está detenido» como errores en el registro de GpuVM ni en el informe de diagnóstico: es un estado que elegiste, no un error.
+
 ## [1.6.0] - 2026-12-07
 
 ### Agregado

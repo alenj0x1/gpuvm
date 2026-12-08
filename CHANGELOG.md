@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- Stopping the GpuVM service from **Settings** no longer writes "The GpuVM service is stopping/stopped" as errors in GpuVM's log and diagnostics report: it is a state you chose, not an error.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
