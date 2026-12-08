@@ -16,6 +16,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Un agente cuya solicitud vencía en GpuVM justo cuando terminaba su espera por tu respuesta recibía que aún no habías respondido y que lo intentara más tarde, aunque la solicitud ya no existía. Ahora recibe que la solicitud venció sin respuesta, como cuando vence mientras el agente espera.
 - Pulsar **Ajustes → Servicio → Guardar informe** dos veces en el mismo segundo dejaba solo el segundo informe: se guardaba encima del primero. Otro informe en el mismo segundo ahora se guarda como `GpuVM-report-<hora> (2).txt`, `(3)`…, nunca encima de uno anterior.
 - Un agente que pedía tu permiso con una espera corta retiraba la solicitud apenas terminaba su espera, así que el dock la mostraba solo un momento. Ahora una solicitud queda abierta al menos un minuto, el **Tiempo para responder** más corto.
+- Si le devolvías una máquina a su agente (**Volver al agente** o Ctrl+Alt+Shift+A) y volvías a tomar el control a los pocos segundos, con un clic, una tecla o **Tomar el control**, el siguiente **Volver al agente** a veces no hacía nada: la muesca de estado dejaba de decir **Tomaste el control** unos segundos y el agente seguía esperando con la máquina en pausa. GpuVM confundía tu nueva toma de control con la que acababas de terminar. Ahora devolver la máquina funciona siempre.
 
 ## [1.6.0] - 2026-12-07
 

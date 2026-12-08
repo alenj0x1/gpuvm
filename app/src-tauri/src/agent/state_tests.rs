@@ -16,6 +16,7 @@ fn fresh() -> MutexGuard<'static, ()> {
     *lock(&STATUS) = None;
     *lock(&PAUSED_AT) = None;
     *lock(&RESUMED_AT) = None;
+    *lock(&CHANGED_AT) = None;
     *lock(&PAUSING) = None;
     *lock(&SHOWN_AT) = None;
     *lock(&DOCKED) = None;
@@ -333,6 +334,40 @@ fn taking_control_and_handing_back_round_trip() {
     at(&PAUSED_AT, "m", ago(Duration::from_secs(2)));
     at(&RESUMED_AT, "m", ago(Duration::from_secs(6)));
     assert_eq!(input_outcome("m"), Input::Rewatch, "a stale paused state long after the hand-back isn't an agent working");
+}
+
+#[test]
+fn taking_control_again_right_after_a_hand_back_keeps_the_next_hand_back() {
+    let _g = fresh();
+    let listed = |state: &str| vec![client("c1", "m", state)];
+    let tick = || std::thread::sleep(Duration::from_millis(5));
+    let at = || { tick(); let t = Instant::now(); tick(); t };
+
+    // Ctrl+Alt+Shift+A, then a key a second later takes control again.
+    mark_resumed("m");
+    let between = at();
+    paused_for_control("m", "c1".into());
+    // A round that read the list before that take-control (still working) and applied it after.
+    let _ = status_changes(&listed("working"), between);
+    assert!(person_has("m"), "a list older than the take-control dropped it");
+    // The next round reads control.
+    let _ = status_changes(&listed("control"), at());
+    assert!(person_has("m"), "the take-control right after a hand-back was dropped: the next hand-back finds nothing");
+
+    // The hand-back: a list read before it still says control and doesn't bring the row back.
+    let before = at();
+    mark_resumed("m");
+    let (_, shown) = status_changes(&listed("control"), before);
+    assert!(shown.is_empty() && !person_has("m"));
+    let (gone, shown) = status_changes(&listed("working"), at());
+    assert!(gone.is_empty() && shown.is_empty() && !person_has("m"));
+
+    // A pause the app didn't make (the main window's Pause) is shown, and goes when the list says so.
+    let (_, shown) = status_changes(&[client("c2", "other", "paused")], at());
+    assert_eq!(shown.len(), 1);
+    assert!(person_has("other"));
+    let (gone, _) = status_changes(&[client("c2", "other", "working")], at());
+    assert_eq!(gone, vec!["other".to_string()]);
 }
 
 #[test]

@@ -28,6 +28,8 @@ static HELD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static PAUSED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 // The service's list can still say "paused" for a moment after a resume; watching must not be turned off meanwhile.
 static RESUMED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
+// When this app last took each machine for the person or gave it back.
+static CHANGED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 // A poll that started before the pause must not watch these again (it would swallow the person's next click).
 static PAUSING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static SETTINGS_STALE: AtomicBool = AtomicBool::new(false);
@@ -137,6 +139,7 @@ pub fn start(app: AppHandle) {
         let (mut round, mut settings, mut broker) = (0u64, Value::Null, Value::Null);
         loop {
             let viewing = crate::viewer::any_open();
+            let fetched = Instant::now();
             let clients = list(call(&app, "Get-GpuVMAgentClient", json!({})).await);
             let Some(clients) = clients else {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -151,7 +154,7 @@ pub fn start(app: AppHandle) {
                 broker = call(&app, "Get-GpuVMAgentBroker", json!({})).await.ok().and_then(|v| v.get(0).cloned()).unwrap_or(Value::Null);
             }
             round += 1;
-            update(&app, clients, requests, offers, machines, &settings, &broker);
+            update(&app, clients, fetched, requests, offers, machines, &settings, &broker);
             let busy = lock(&CLIENTS).iter().any(|c| c["state"].as_str().is_some_and(|s| s != "idle" && s != "stopped") || holds(c))
                 || lock(&COPIES).as_ref().is_some_and(|c| c.values().any(|x| x.state == "copying" || x.state == "pending"));
             tokio::time::sleep(Duration::from_millis(if viewing && busy { 1000 } else if busy { 2000 } else { 5000 })).await;
@@ -170,7 +173,8 @@ fn offer_request(o: &Value) -> Value {
     })
 }
 
-fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Vec<Value>, machines: Vec<Value>, settings: &Value, broker: &Value) {
+#[allow(clippy::too_many_arguments)]
+fn update(app: &AppHandle, clients: Vec<Value>, fetched: Instant, requests: Vec<Value>, offers: Vec<Value>, machines: Vec<Value>, settings: &Value, broker: &Value) {
     let _ = app.emit("agents-state", json!({ "clients": clients, "requests": requests, "offers": offers, "machines": machines, "settings": settings, "broker": broker, "recordings": recordings() }));
     *lock(&CLIENTS) = clients.clone();
     release_view(app, &clients);
@@ -199,7 +203,7 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
     let now = to_hold(&clients, |vm| crate::viewer::viewer_is_open(vm.to_string()));
     sync_flag(&HELD, &now, |vm, on| crate::viewer::send_to(vm, &json!({ "type": "agent-mouse", "on": on })).is_ok());
 
-    sync_status(app, &clients);
+    sync_status(app, &clients, fetched);
     crate::status::ensure(app);
     sync_recordings(app, &clients, &machines);
     sync_copies(app, &offers);
@@ -352,6 +356,7 @@ fn pause_failed(vm: &str) {
 
 fn paused_for_control(vm: &str, id: String) {
     lock(&STATUS).get_or_insert_with(HashMap::new).insert(vm.to_string(), ("control".into(), id));
+    lock(&CHANGED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
     lock(&PAUSING).as_mut().map(|p| p.remove(vm));
 }
 
@@ -560,26 +565,42 @@ pub fn agent_dock_request(app: AppHandle) -> Value {
     request
 }
 
-fn sync_status(app: &AppHandle, clients: &[Value]) {
-    let resumed: HashSet<String> = lock(&RESUMED_AT).as_ref().map(|r| r.keys().cloned().collect()).unwrap_or_default();
+fn sync_status(app: &AppHandle, clients: &[Value], fetched: Instant) {
+    let (gone, shown) = status_changes(clients, fetched);
+    for vm in gone {
+        crate::status::set(app, &vm, "agent", None);
+    }
+    for (vm, state, id, name) in shown {
+        crate::status::set(app, &vm, "agent", Some(json!({ "kind": state, "client": id, "clientName": name })));
+    }
+}
+
+// The notch's agent rows that go and that change, from the service's list fetched at `fetched`. A machine this app took
+// or gave back since then keeps its row as it is: the list is older than that (a take-control right after a hand-back
+// must stay, or the next Return to agent finds nothing to give back).
+fn status_changes(clients: &[Value], fetched: Instant) -> (Vec<String>, Vec<(String, String, String, Value)>) {
+    let newer: HashSet<String> = lock(&CHANGED_AT).as_ref()
+        .map(|c| c.iter().filter(|(_, at)| **at > fetched).map(|(vm, _)| vm.clone()).collect()).unwrap_or_default();
     let now: HashMap<String, (String, String, Value)> = clients.iter()
         .filter(|c| c["state"] == "control" || c["state"] == "paused")
-        .filter(|c| !c["machine"].as_str().is_some_and(|vm| resumed.contains(vm)))
+        .filter(|c| !c["machine"].as_str().is_some_and(|vm| newer.contains(vm)))
         .filter_map(|c| Some((c["machine"].as_str()?.to_string(), (c["state"].as_str()?.to_string(), c["id"].as_str().unwrap_or("").to_string(), c["name"].clone()))))
         .collect();
     let mut last = lock(&STATUS);
     let last = last.get_or_insert_with(HashMap::new);
-    for vm in last.keys().filter(|vm| !now.contains_key(*vm)).cloned().collect::<Vec<_>>() {
-        crate::status::set(app, &vm, "agent", None);
-        last.remove(&vm);
+    let gone: Vec<String> = last.keys().filter(|vm| !now.contains_key(*vm) && !newer.contains(*vm)).cloned().collect();
+    for vm in &gone {
+        last.remove(vm);
     }
+    let mut shown = Vec::new();
     for (vm, (state, id, name)) in now {
         if last.get(&vm) == Some(&(state.clone(), id.clone())) {
             continue;
         }
-        crate::status::set(app, &vm, "agent", Some(json!({ "kind": state, "client": id, "clientName": name })));
-        last.insert(vm, (state, id));
+        last.insert(vm.clone(), (state.clone(), id.clone()));
+        shown.push((vm, state, id, name));
     }
+    (gone, shown)
 }
 
 fn resumable(id: &str) -> Result<(String, String), String> {
@@ -613,6 +634,7 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
 fn mark_resumed(vm: &str) {
     lock(&STATUS).as_mut().map(|s| s.remove(vm));
     lock(&RESUMED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
+    lock(&CHANGED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
 }
 
 fn resume_args(client: &str, vm: &str) -> Value {
