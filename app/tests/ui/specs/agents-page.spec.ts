@@ -34,8 +34,8 @@ function agentsWorld(agents: Partial<World["agents"]>): Partial<World> {
   return { agents: { ...defaultWorld().agents, ...agents } };
 }
 
-async function openAgents(page: Page) {
-  await page.locator("aside").first().getByRole("button", { name: "Agentes" }).click();
+async function openAgents(page: Page, label = "Agentes") {
+  await page.locator("aside").first().getByRole("button", { name: label }).click();
   await expect(page).toHaveURL(/#%3Aagents$/);
 }
 
@@ -296,6 +296,20 @@ test.describe("deliveries, recordings and history", () => {
     await rows.nth(2).click();
     await expect(page.locator(".ag-history-detail").nth(1)).toHaveText("Solo miró y usó el mouse y el teclado");
   });
+
+  for (const [lang, agents, title, about] of [
+    ["es", "Agentes", "Historial", "Qué agentes usaron tus máquinas, cuándo y qué hicieron."],
+    ["en", "Agents", "History", "Which agents used your machines, when and what they did."],
+  ] as const) {
+    test(`History says what it lists, over its past sessions (${lang})`, async ({ app, page }) => {
+      await app.open({ prefs: { lang }, world: agentsWorld({ history }) });
+      await openAgents(page, agents);
+      const section = page.locator(".ag-section").filter({ has: page.locator(".ag-history-row") });
+      await expect(section.locator(".ag-history-row")).toHaveCount(3);
+      await expect(section.locator(".ag-head .opt-title")).toHaveText(title);
+      await expect(section.locator(".ag-head .opt-desc")).toHaveText(about);
+    });
+  }
 });
 
 test.describe("a machine's Agent tab", () => {
