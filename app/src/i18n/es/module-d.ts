@@ -11,4 +11,13 @@ export const patterns: [RegExp, string][] = [
   [/^Couldn't delete the disposable machine '(.+?)': (.+)$/, "No se pudo borrar la máquina desechable '$1': $2"],
   [/^Couldn't delete (.+?): (.+)$/, "No se pudo borrar $1: $2"],
   [/^Argument not allowed: (.+)$/, "Argumento no permitido: $1"],
+
+  [/^The Host Compute Service didn't answer \((.+?)\); '(.+?)' isn't deleted now\.$/s, "El Host Compute Service no respondió ($1); '$2' no se borra ahora."],
+  [/^The Host Compute Service didn't answer \((.+?)\); no disposable machine is deleted now\.$/s, "El Host Compute Service no respondió ($1); no se borra ninguna máquina desechable ahora."],
+  [/^There's no machine called '(.+?)'\.$/s, "No hay una máquina llamada '$1'."],
+  [/^'(.+?)' isn't a disposable machine; it isn't deleted this way\.$/s, "'$1' no es una máquina desechable; no se borra de esta forma."],
+  [/^'(.+?)' is running: turn it off first\.$/s, "'$1' está encendida: apágala primero."],
+  [/^'(.+?)' is paused: turn it off first\.$/s, "'$1' está en pausa: apágala primero."],
+  [/^'(.+?)' is saved: turn it off first\.$/s, "'$1' está guardada: apágala primero."],
+  [/^'(.+?)' is (.+?): turn it off first\.$/s, "'$1' no está apagada ($2): apágala primero."],
 ];

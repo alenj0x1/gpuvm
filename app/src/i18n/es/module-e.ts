@@ -23,8 +23,34 @@ export default {
   "no folder": "sin carpeta",
   "no stdin": "sin stdin",
   "no stdout": "sin stdout",
+
+  "GpuVM's data folder isn't protected; restart the GpuVM service.": "La carpeta de datos de GpuVM no está protegida; reinicia el servicio de GpuVM.",
+  "Nothing GpuVM needs is waiting for a restart.": "Nada de lo que GpuVM necesita está esperando un reinicio.",
+  "The GpuVM service isn't running: start GpuVM and try again.": "El servicio de GpuVM no está en marcha: abre GpuVM y vuelve a intentarlo.",
+  "The GpuVM service isn't running.": "El servicio de GpuVM no está en marcha.",
+  "The GpuVM service closed the connection.": "El servicio de GpuVM cerró la conexión.",
+  "out of memory": "sin memoria",
+  "The saved password can't be read.": "No se puede leer la contraseña guardada.",
+  "Couldn't find the Downloads folder.": "No se encontró la carpeta de Descargas.",
+  "This window can't do that.": "Esta ventana no puede hacer eso.",
+  "That notice already went.": "Ese aviso ya se fue.",
+  "This notice has no action.": "Este aviso no tiene acción.",
 } as Record<string, string>;
 
 export const patterns: [RegExp, string][] = [
   [/^(\w+) failed \(error (\d+)\)$/, "$1 falló (error $2)"],
+
+  [/^GpuVM's data folder can't be used safely: (.+?)$/s, "La carpeta de datos de GpuVM no se puede usar de forma segura: $1"],
+  [/^(.+?) failed unexpectedly\.$/s, "$1 falló de forma inesperada."],
+  [/^Windows couldn't turn on Virtual Machine Platform \(DISM error (.+?)\)\.$/s, "Windows no pudo activar la Plataforma de máquina virtual (error de DISM $1)."],
+  [/^Windows didn't start the restart \(error (.+?)\)\.$/s, "Windows no inició el reinicio (error $1)."],
+  [/^(.+?): security read failed \((.+?)\)$/s, "$1: no se pudo leer la seguridad ($2)"],
+  [/^(.+?): entries not merged \((.+?)\)$/s, "$1: no se combinaron las entradas ($2)"],
+  [/^(.+?): security write failed \((.+?)\)$/s, "$1: no se pudo escribir la seguridad ($2)"],
+  [/^(.+?) is a link GpuVM can't remove: (.+?)$/s, "$1 es un enlace que GpuVM no puede quitar: $2"],
+  [/^(.+?) isn't protected and couldn't be moved aside: (.+?)$/s, "$1 no está protegido y no se pudo apartar: $2"],
+  [/^(.+?) keeps being made by another program; GpuVM won't use it\.$/s, "Otro programa sigue creando $1; GpuVM no lo usará."],
+  [/^(.+?) wasn't made by GpuVM and couldn't be moved aside: (.+?)$/s, "$1 no lo creó GpuVM y no se pudo apartar: $2"],
+  [/^(.+?) is a link; GpuVM won't use it\.$/s, "$1 es un enlace; GpuVM no lo usará."],
+  [/^Couldn't save the report: (.+?)$/s, "No se pudo guardar el informe: $1"],
 ];
