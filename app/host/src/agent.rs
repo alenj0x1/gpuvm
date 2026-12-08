@@ -3461,7 +3461,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_grant_for_this_task_ends_with_the_session() {
+    fn a_grant_for_this_task_ends_when_the_session_releases_the_machine_or_ends() {
         let agents = TestAgents::new();
         agents.machine("Task3", "8c3b2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d");
         let (mut a, conn_a) = session(520);
@@ -3469,6 +3469,18 @@ pub(crate) mod tests {
         let first = ask(&mut a, &conn_a, "Task3", "admin");
         answer(&first, true, true);
         assert_eq!(shown(&ask(&mut a, &conn_a, "Task3", "admin"))["state"], "allowed");
+        let restore = |approval: &str| {
+            let mut r = json!({ "cmd": "Restore-GpuVMRestorePoint", "args": { "Name": "Task3", "Approval": approval } });
+            match gate(&mut r, 520, false) { Ok(_) => "ok".to_string(), Err(e) => e.code }
+        };
+        let revert = ask(&mut a, &conn_a, "Task3", "revert");
+        answer(&revert, true, true);
+        assert_eq!(restore(&revert), "ok");
+
+        command("Unlock-GpuVMAgent", &json!({ "Name": "Task3", "Connection": conn_a }), &mut a).unwrap();
+        take(&mut a, &conn_a, "Task3");
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task3", "admin"))["state"], "pending", "the same session asks again once it released the machine");
+        assert_eq!(restore(&revert), "needs_approval", "and what the grant allowed before covers nothing more");
 
         drop(a);
         let (mut next, conn_next) = session(520);
@@ -3498,23 +3510,22 @@ pub(crate) mod tests {
         agents.machine("Time1", "9d4c3f6b-5e7a-4b8c-9d2e-3f4a5b6c7d8e");
         let set = |n: Value| code(command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": n }), &mut person()));
         assert_eq!(approval_timeout(), 600, "ten minutes until the person picks another");
-        assert_eq!(set(json!(9)), "bad_request");
+        assert_eq!(set(json!(59)), "bad_request");
+        assert_eq!(set(json!(10)), "bad_request");
         assert_eq!(approval_timeout(), 600, "a refused time isn't saved");
         assert_eq!(set(json!(60)), "ok");
-        assert_eq!(approval_timeout(), 60);
-        assert_eq!(set(json!(10)), "ok");
-        assert_eq!(approval_timeout(), 10);
+        assert_eq!(approval_timeout(), 60, "a minute, as the app's slider starts");
 
-        std::fs::write(agents.0.join("settings.json"), r#"{"approvalTimeoutSec": 3}"#).unwrap();
-        assert_eq!(approval_timeout(), 10, "a time written below the minimum is read as the minimum");
+        std::fs::write(agents.0.join("settings.json"), r#"{"approvalTimeoutSec": 10}"#).unwrap();
+        assert_eq!(approval_timeout(), 60, "a time written below the minimum is read as the minimum");
         let mut a = Ctx::new(std::ptr::null_mut(), 530, false);
         let connected = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut a).unwrap();
-        assert_eq!(connected["settings"]["approvalTimeoutSec"], 10, "what a connecting agent is told");
+        assert_eq!(connected["settings"]["approvalTimeoutSec"], 60, "what a connecting agent is told");
         let conn = connected["connection"].as_str().unwrap().to_string();
         take(&mut a, &conn, "Time1");
-        assert_eq!(lasts_ms(&ask(&mut a, &conn, "Time1", "other")), 10_000);
-        let short = command("New-GpuVMAgentRequest", &json!({ "Name": "Time1", "Connection": conn, "Kind": "other", "TimeoutSec": 1 }), &mut a).unwrap();
-        assert_eq!(lasts_ms(short["requestId"].as_str().unwrap()), 10_000, "an agent can't ask for less either");
+        assert_eq!(lasts_ms(&ask(&mut a, &conn, "Time1", "other")), 60_000);
+        let short = command("New-GpuVMAgentRequest", &json!({ "Name": "Time1", "Connection": conn, "Kind": "other", "TimeoutSec": 10 }), &mut a).unwrap();
+        assert_eq!(lasts_ms(short["requestId"].as_str().unwrap()), 60_000, "an agent can't ask for less either");
     }
 
     #[cfg(feature = "fake-platform")]
