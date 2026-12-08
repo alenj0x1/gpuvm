@@ -117,9 +117,16 @@ struct Owned(Handle);
 unsafe impl Send for Owned {}
 
 fn prepare(job: &OfferJob, ctx: &Ctx) -> Result<(String, Handle), String> {
-    let machine = agent::safe_file_name(&job.machine).unwrap_or_else(|| "machine".into());
+    #[cfg(test)]
+    if ctx.pipe.is_null() {
+        return prepare_in(&tests::downloads(), job);
+    }
     let _as = AsClient::new(ctx.pipe)?;
-    let downloads = downloads_of_client()?;
+    prepare_in(&downloads_of_client()?, job)
+}
+
+fn prepare_in(downloads: &str, job: &OfferJob) -> Result<(String, Handle), String> {
+    let machine = agent::safe_file_name(&job.machine).unwrap_or_else(|| "machine".into());
     let gpuvm = format!("{}\\GpuVM", downloads.trim_end_matches('\\'));
     make_dir(&gpuvm)?;
     let dir = format!("{gpuvm}\\{machine}");
@@ -233,6 +240,18 @@ pub fn resolve(id: &str, accept: bool, ctx: &Ctx) -> Result<Value, CmdError> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    // The person's Downloads folder when the person's pipe is a test's null handle.
+    pub(super) fn downloads() -> String {
+        static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let dir = DIR.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("gpuvm-offer-downloads-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        });
+        dir.display().to_string()
+    }
 
     #[test]
     fn a_trickling_guest_is_stopped() {

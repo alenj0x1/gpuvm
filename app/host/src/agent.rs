@@ -47,6 +47,14 @@ const EVENTS: &[&str] = &["screen", "secure_desktop", "signed_in", "foreground",
 const SYSTEM_METHODS: &[&str] = &["sys.info", "sys.exec", "sys.read", "sys.write", "sys.power", "sys.net", "sys.kvp", "sys.password"];
 
 fn now_ms() -> u64 {
+    #[cfg(feature = "fake-platform")]
+    {
+        // The fake platform's clock: it moves only when a test moves it.
+        static START: OnceLock<u64> = OnceLock::new();
+        let start = *START.get_or_init(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
+        return start + crate::hcs::fake_platform::now().as_millis() as u64;
+    }
+    #[allow(unreachable_code)]
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
@@ -2747,6 +2755,12 @@ pub(crate) struct OfferJob {
 
 impl OfferJob {
     pub fn read(&self, offset: u64, length: u64) -> Result<(Option<u64>, Vec<u8>), String> {
+        #[cfg(test)]
+        if let Some(data) = self.conn.is_none().then(|| tests::TEST_OUTBOX.lock().unwrap_or_else(|e| e.into_inner()).get(&self.path).cloned()).flatten() {
+            let start = (offset as usize).min(data.len());
+            let end = (start + length as usize).min(data.len());
+            return Ok((Some(data.len() as u64), data[start..end].to_vec()));
+        }
         let c = self.conn.as_ref().ok_or("The agent isn't connected.")?;
         let (v, blob) = c.request("files.read", &json!({ "path": self.path, "offset": offset, "length": length }), None, Duration::from_secs(120), None)
             .map_err(|(code, m)| format!("{code}: {m}"))?;
@@ -2800,6 +2814,8 @@ pub(crate) mod tests {
     pub static TEST_AGENTS: OnceLock<PathBuf> = OnceLock::new();
     pub static TEST_CYCLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
     pub static TEST_IDS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+    /// What a test's guest serves from its Outbox, by guest path, while no agent is connected.
+    pub static TEST_OUTBOX: Mutex<std::collections::BTreeMap<String, Vec<u8>>> = Mutex::new(std::collections::BTreeMap::new());
 
     #[test]
     fn a_session_is_at_work_while_it_holds_a_machine_or_acted_lately() {
