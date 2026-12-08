@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Abrir una máquina, o la grabación que hace el agente de ella, podía fallar con «Sunshine no responde» cuando la máquina se reiniciaba mientras se abría, como cuando **Apagar y aplicar** cambiaba **Juegos** justo después de que arrancara, y la siguiente apertura tardaba un minuto más. Ahora la apertura espera a que la máquina y su streaming vuelvan.
+
 ## [1.6.0] - 2026-12-07
 
 ### Agregado

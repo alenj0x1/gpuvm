@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer. The opening now waits for the machine and its streaming to come back.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
