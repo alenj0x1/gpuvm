@@ -658,6 +658,39 @@ fn a_machine_whose_start_is_under_way_is_not_renamed() {
     drop(starting);
 }
 
+// The app deletes a disposable machine once it is off, in another worker than the one turning it off: each read the
+// machine's record before the other was done.
+#[test]
+fn a_power_off_that_finds_the_machine_deleted_leaves_it_deleted() {
+    let env = env();
+    drop(start(&mut env.machine("d1", true)));
+    let mut turning_off = env.load("d1");
+    let mut deleting = env.load("d1");
+    machine::power_off_to_delete(&mut deleting).unwrap();
+    machine::delete(&deleting).unwrap();
+    let revoked = fake::revoked().len();
+    fake::clear_calls();
+    machine::power_off(&mut turning_off).unwrap();
+    assert!(!env.root.join("d1").exists(), "nothing of the machine is written again");
+    assert_eq!((fake::revoked().len(), fake::count(Api::DeleteEndpoint)), (revoked, 0), "what it held was let go once");
+    invariants(&env.root);
+}
+
+#[test]
+fn a_deletion_after_a_power_off_lets_go_of_nothing_twice() {
+    let env = env();
+    drop(start(&mut env.machine("d1", true)));
+    let mut deleting = env.load("d1");
+    machine::power_off(&mut env.load("d1")).unwrap();
+    let revoked = fake::revoked().len();
+    fake::clear_calls();
+    machine::power_off_to_delete(&mut deleting).unwrap();
+    assert_eq!((fake::revoked().len(), fake::count(Api::DeleteEndpoint)), (revoked, 0), "the port and address were let go by the power-off");
+    machine::delete(&deleting).unwrap();
+    assert!(!env.root.join("d1").exists());
+    invariants(&env.root);
+}
+
 #[test]
 fn set_changes_what_the_next_start_gets() {
     let env = env();
