@@ -477,7 +477,9 @@ function Close-Run($S) {
 
 function Test-Teardown($S) {
     $removed = @(Clear-RealLeftovers)
-    $viewers = @(Get-CimInstance Win32_Process -Filter "Name = 'GpuVMViewer.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match "$([regex]::Escape($S.Vm))|$([regex]::Escape($S.Rp))" })
+    # A viewer's command line names the machine's address, not its name: a viewer started during the run is the run's
+    # (the preflight leaves none of the person's machines on).
+    $viewers = @(Get-CimInstance Win32_Process -Filter "Name = 'GpuVMViewer.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CreationDate -ge $S.Started })
     $mcp = $S.Mcp -and -not $S.Mcp.Process.HasExited
     $rules = @(Get-NetFirewallRule -DisplayName 'gpuvm-real-*' -ErrorAction SilentlyContinue)
     Pass R27 (-not $removed.Count -and -not $viewers.Count -and -not $mcp -and -not $rules.Count) "machines left: $($removed -join ', '); viewers left: $($viewers.Count); MCP server running: $mcp; firewall rules: $($rules.Count)"
