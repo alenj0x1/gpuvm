@@ -1260,8 +1260,30 @@ fn send_raw(viewer: &Viewer, msg: &Value) -> bool {
 }
 
 #[tauri::command]
-pub async fn viewer_send(vm: String, msg: Value) -> Result<(), String> {
-    send_to(&vm, &msg)
+pub async fn viewer_send(app: AppHandle, vm: String, msg: Value) -> Result<(), String> {
+    match send_route(msg["type"].as_str().unwrap_or("")) {
+        SendRoute::Home => leave(&app, &vm, true).await,
+        _ => send_to(&vm, &msg),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum SendRoute {
+    Home,
+    Viewer,
+    Refused,
+}
+
+// A picture hidden by the page goes through Home's own steps: hidden by the viewer alone, GpuVM would still take it for
+// shown and keep its overlays over the desktop.
+fn send_route(kind: &str) -> SendRoute {
+    if kind == "hide" {
+        SendRoute::Home
+    } else if TO_VIEWER.contains(&kind) {
+        SendRoute::Viewer
+    } else {
+        SendRoute::Refused
+    }
 }
 
 pub fn send_to(vm: &str, msg: &Value) -> Result<(), String> {
@@ -1369,19 +1391,57 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), String> {
-    crate::overlay::close(&app);
-    crate::overlay::hide_all(&app, &vm);
-    let viewer = viewers().as_ref().and_then(|v| v.get(&vm).cloned()).ok_or("This machine's viewer isn't open.")?;
+    leave(&app, &vm, keep).await
+}
+
+#[tauri::command]
+pub async fn viewer_disconnect(app: AppHandle, vm: String) -> Result<(), String> {
+    leave(&app, &vm, false).await
+}
+
+// The picture's window hides at its size, then what was over it (hidden first, they would uncover the black band beside
+// the picture), and only then does a disconnected viewer end. Closing the side panel first grew the picture back while
+// the viewer ended: drawn at another size, then gone.
+fn leave_messages(keep: bool) -> Vec<Value> {
+    let mut messages = vec![json!({ "type": "hide" })];
+    if !keep {
+        messages.push(json!({ "type": "quit" }));
+    }
+    messages
+}
+
+async fn leave(app: &AppHandle, vm: &str, keep: bool) -> Result<(), String> {
+    let Some(viewer) = viewers().as_ref().and_then(|v| v.get(vm).cloned()) else {
+        hide_overlays(app, vm);
+        return Err("This machine's viewer isn't open.".into());
+    };
     viewer.visible.store(false, Ordering::Relaxed);
     // Sent Home before its first picture: it isn't revealed late.
     viewer.revealed.store(true, Ordering::Relaxed);
     // Connected behind Home is not the person seeing it: an agent's open_viewer has to bring it back.
-    publish_state(&vm, "hidden");
-    crate::status::refresh(&app);
+    publish_state(vm, "hidden");
+    crate::status::refresh(app);
     announce_cover();
-    let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
-    let sent = send_raw(&viewer, &msg);
-    to_second(&vm, &msg);
+    let mut messages = leave_messages(keep).into_iter();
+    let mut sent = true;
+    if let Some(first) = messages.next() {
+        sent = send_raw(&viewer, &first);
+        to_second(vm, &first);
+    }
+    let (hwnd, pid) = (viewer.hwnd.load(Ordering::Relaxed), viewer.child.pid);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(300);
+        // SAFETY: reads whether a window of the viewer's own process (checked each time) is still shown.
+        while window_of(hwnd, pid) && unsafe { IsWindowVisible(hwnd as _) } != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }).await;
+    hide_overlays(app, vm);
+    for msg in messages {
+        sent &= send_raw(&viewer, &msg);
+        to_second(vm, &msg);
+    }
     // Home is GpuVM's window, not whichever program was under the picture: only when another program's window covers
     // it (usually it is right under the picture and nothing changes). Plain Win32, on the main thread: Tauri's focus
     // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
@@ -1389,7 +1449,7 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     // Checked again a moment later: Windows hands the foreground on only once the picture's window is gone.
     // Never while the picture is still on screen: a full-screen picture that loses the foreground leaves full screen
     // first, a flash of the picture shrinking.
-    let (a, viewer_pid, picture) = (app.clone(), viewer.child.pid, viewer.hwnd.load(Ordering::Relaxed));
+    let (a, viewer_pid, picture) = (app.clone(), pid, hwnd);
     std::thread::spawn(move || {
         for wait in [0, 300, 500, 700] {
             std::thread::sleep(Duration::from_millis(wait));
@@ -1419,48 +1479,35 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
-// Closing the side panel first grew the picture back while the viewer ended: drawn at another size, then gone. The
-// picture's window hides at its size, then what was over it, and only then does the viewer end.
-fn disconnect_messages() -> Vec<Value> {
-    vec![json!({ "type": "hide" }), json!({ "type": "quit" })]
-}
-
-#[tauri::command]
-pub async fn viewer_disconnect(app: AppHandle, vm: String) -> Result<(), String> {
-    let viewer = viewers().as_ref().and_then(|v| v.get(&vm).cloned()).ok_or("This machine's viewer isn't open.")?;
-    viewer.visible.store(false, Ordering::Relaxed);
-    announce_cover();
-    let mut messages = disconnect_messages().into_iter();
-    let mut sent = messages.next().is_some_and(|hide| send_raw(&viewer, &hide));
-    let (hwnd, pid) = (viewer.hwnd.load(Ordering::Relaxed), viewer.child.pid);
-    // The panel hidden first would uncover the black band beside the picture.
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
-        let until = Instant::now() + Duration::from_millis(300);
-        // SAFETY: reads whether a window of the viewer's own process (checked each time) is still shown.
-        while window_of(hwnd, pid) && unsafe { IsWindowVisible(hwnd as _) } != 0 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-    }).await;
-    crate::overlay::hide_all(&app, &vm);
-    {
-        use tauri::Manager;
+// Hidden at once, without the side panel's slide: closing it would grow the picture back first.
+fn hide_overlays(app: &AppHandle, vm: &str) {
+    use tauri::Manager;
+    let open_here = crate::overlay::open_width(app, vm).is_some();
+    crate::overlay::hide_all(app, vm);
+    if open_here {
         if let Some(panel) = app.get_webview_window(crate::overlay::LABEL) {
             let _ = panel.emit("viewer-panel", json!({ "open": false, "vm": vm }));
         }
     }
-    for msg in messages {
-        sent &= send_raw(&viewer, &msg);
-    }
-    if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
 #[cfg(test)]
-mod disconnect_tests {
+mod leave_tests {
+    fn kinds(messages: Vec<serde_json::Value>) -> Vec<String> {
+        messages.iter().map(|m| m["type"].as_str().unwrap_or("").to_string()).collect()
+    }
+
     #[test]
-    fn disconnect_hides_the_picture_at_its_size_before_the_viewer_ends() {
-        let kinds: Vec<String> = super::disconnect_messages().iter().map(|m| m["type"].as_str().unwrap_or("").to_string()).collect();
-        assert_eq!(kinds, ["hide", "quit"]);
+    fn the_picture_hides_at_its_size_before_a_disconnected_viewer_ends() {
+        assert_eq!(kinds(super::leave_messages(true)), ["hide"]);
+        assert_eq!(kinds(super::leave_messages(false)), ["hide", "quit"]);
+    }
+
+    #[test]
+    fn hiding_the_old_picture_when_switching_machines_goes_through_the_app() {
+        assert_eq!(super::send_route("hide"), super::SendRoute::Home);
+        assert_eq!(super::send_route("quit"), super::SendRoute::Viewer);
+        assert_eq!(super::send_route("place"), super::SendRoute::Refused);
     }
 }
 

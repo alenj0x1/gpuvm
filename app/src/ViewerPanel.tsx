@@ -189,7 +189,6 @@ export function ViewerPanel({ machine, onSwitched, onResize, sample }: {
     try {
       const { emitTo } = await import("@tauri-apps/api/event");
       await emitTo("main", "viewer-switch", { from: vm, to: name });
-      invoke("viewer_panel_close");
     } catch (e) { setError(humanError(e)); }
   };
 
