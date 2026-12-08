@@ -35,7 +35,9 @@ disposable can't have restore points (turning it off deletes it), so a second, s
 kept as a normal machine, and deleted with its disk at the end. Everything the run makes is removed in its own
 `finally`, and again by the next run's preflight if a run was killed.
 
-Every check has a fixed id. A run that stops early records each id it didn't reach as FAIL. Each run writes its
+Every check has a fixed id. A run that stops early records each id it didn't reach as FAIL. When Windows resets the PC's
+display driver during a run (System event 4101), the run stops after that step with `GPU RESET` and records the rest as
+not run: the desktop may no longer draw, so nothing measured after it is about GpuVM. Each run writes its
 evidence (screenshots, the guest's GPU probe, the service's answers, the MCP session's log, the app's log lines) to a
 folder under `%TEMP%\gpuvm-real-<time>\run-NN`, with each step's time in `steps.json`. A flash check that fails
 keeps the frames before and after the flash, and the viewer's log of the picture moment is kept before the viewer ends

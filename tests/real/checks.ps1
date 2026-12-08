@@ -132,9 +132,16 @@ function Invoke-Preflight([string]$Template, [double]$MemoryGB) {
 
 # ---------- the run
 
+# When the PC's display driver stopped responding since $Since (Windows resets it): the desktop may not draw any more, so
+# nothing measured after it says anything about GpuVM.
+function Get-GpuReset([datetime]$Since) {
+    $e = Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 4101; StartTime = $Since } -MaxEvents 1 -ErrorAction SilentlyContinue
+    if ($e) { $e.TimeCreated } else { $null }
+}
+
 function Invoke-RealRun([string]$Exe, [string]$Template, [string[]]$Only = @()) {
     $tag = '{0:x6}' -f (Get-Random -Maximum 0xFFFFFF)
-    $S = [pscustomobject]@{ Mcp = $null; Vm = "e2e-gpu-$tag"; Rp = "e2e-rp-$tag"; Tag = $tag; Template = $Template; Out = (Get-RealOut); Exe = $Exe; Hidden = $false; ShownAt = [datetime]::MinValue; Expected = [System.Collections.Generic.List[string]]::new(); Restore = [System.Collections.Generic.List[string]]::new(); Settings = [ordered]@{}; Started = (Get-Date) }
+    $S = [pscustomobject]@{ GpuReset = $null; Mcp = $null; Vm = "e2e-gpu-$tag"; Rp = "e2e-rp-$tag"; Tag = $tag; Template = $Template; Out = (Get-RealOut); Exe = $Exe; Hidden = $false; ShownAt = [datetime]::MinValue; Expected = [System.Collections.Generic.List[string]]::new(); Restore = [System.Collections.Generic.List[string]]::new(); Settings = [ordered]@{}; Started = (Get-Date) }
     $logs = @(
         [pscustomobject]@{ Name = 'host.log'; Path = 'C:\ProgramData\GpuVM\host.log'; From = 0; Seen = 0 }
         [pscustomobject]@{ Name = 'app.log'; Path = (Join-Path $env:LOCALAPPDATA 'GpuVM\app.log'); From = 0; Seen = 0 }
@@ -175,6 +182,12 @@ function Invoke-RealRun([string]$Exe, [string]$Template, [string[]]$Only = @()) 
             $S.Steps.Add([pscustomobject]@{ Step = $name; Seconds = [int]((Get-Date) - $started).TotalSeconds })
             Write-Real ("     {0}: {1:N0} s" -f $name, ((Get-Date) - $started).TotalSeconds)
             if ($name -eq 'agent machine' -and -not $S.Ready) { break }
+            $reset = Get-GpuReset $S.Started
+            if ($reset) {
+                $S.GpuReset = $reset
+                Write-Real ("GPU RESET  the PC's display driver stopped responding at {0:HH:mm:ss} and Windows reset it; the run stops here" -f $reset)
+                break
+            }
         }
     }
     finally {
@@ -187,7 +200,8 @@ function Invoke-RealRun([string]$Exe, [string]$Template, [string[]]$Only = @()) 
     $seen = @((Get-RealResults) | ForEach-Object Id)
     foreach ($id in $script:CheckIds.Keys) {
         if ($seen -contains $id) { continue }
-        if ($Only.Count) { NotRun $id $script:CheckIds[$id] 'not in the chosen steps' } else { Pass $id $false 'not reached' }
+        if ($S.GpuReset) { NotRun $id $script:CheckIds[$id] ("not run: the PC's display driver was reset at {0:HH:mm:ss}" -f $S.GpuReset) }
+        elseif ($Only.Count) { NotRun $id $script:CheckIds[$id] 'not in the chosen steps' } else { Pass $id $false 'not reached' }
     }
 }
 

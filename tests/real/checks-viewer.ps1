@@ -178,13 +178,19 @@ function Save-PcClipboard {
     } catch { $null }
 }
 
-# Puts the copy back and reads which formats the clipboard holds then; $true when they're the same.
+# Puts the copy back; $true when the clipboard then holds every saved format, text the same (Windows adds the formats it
+# converts text to, such as Text and Locale for UnicodeText).
 function Restore-PcClipboard($Saved) {
     try {
-        if ($Saved.Formats.Count) { [Windows.Forms.Clipboard]::SetDataObject($Saved.Data, $true, 5, 200) } else { [Windows.Forms.Clipboard]::Clear() }
+        if (-not $Saved.Formats.Count) { [Windows.Forms.Clipboard]::Clear(); return -not @([Windows.Forms.Clipboard]::GetDataObject().GetFormats($false)).Count }
+        [Windows.Forms.Clipboard]::SetDataObject($Saved.Data, $true, 5, 200)
         $now = [Windows.Forms.Clipboard]::GetDataObject()
-        $has = if ($now) { @($now.GetFormats($false)) } else { @() }
-        (@($Saved.Formats | Sort-Object) -join '|') -eq (@($has | Sort-Object) -join '|')
+        foreach ($f in $Saved.Formats) {
+            if (-not $now.GetDataPresent($f, $false)) { return $false }
+            $was = $Saved.Data.GetData($f, $false)
+            if ($was -is [string] -and $now.GetData($f, $false) -ne $was) { return $false }
+        }
+        $true
     } catch { $false }
 }
 
