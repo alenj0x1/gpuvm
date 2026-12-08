@@ -35,6 +35,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - **open_viewer** revisa primero **waitSeconds**, y una herramienta de entrada (**click**, **act**…) revisa **screenshotAfter** antes de que la entrada llegue a la máquina: un valor incorrecto se responde con un error y no cambia nada.
 - **restore_point_create** indica en su esquema los 60 caracteres que GpuVM permite en una etiqueta, así que un agente conoce el límite antes de llamarla.
 - Después de que un agente retiraba su pedido con **cancel_request**, su siguiente llamada podía decirle también que le habías devuelto la máquina, aunque nunca la tuviste.
+- Si tomabas el control de una máquina con una tecla mientras su agente trabajaba y se la devolvías enseguida con Ctrl+Alt+Shift+A, Windows podía quedarse con Ctrl y Alt presionadas para todos los programas: el siguiente Escape mandaba la imagen detrás de la ventana de GpuVM, y las teclas que escribías después se volvían atajos. Ahora el visor deja que Windows vea soltarse esas teclas.
 
 ## [1.6.0] - 2026-12-07
 
