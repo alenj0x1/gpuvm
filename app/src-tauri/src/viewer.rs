@@ -51,6 +51,8 @@ struct Viewer {
     last_drag: Mutex<Option<Instant>>,
     full_screen: bool,
     replaced: std::sync::atomic::AtomicBool,
+    // Set once the app is done with its end (the process gone, its state and listeners told).
+    ended: std::sync::atomic::AtomicBool,
     // Where the PC's pointer stays while this window is in front (screen pixels: x, y, width, height).
     fence: Mutex<Option<[i32; 4]>>,
 }
@@ -781,7 +783,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
     }
     drop(token);
 
-    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None) });
+    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), ended: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None) });
     if second.is_some() {
         seconds().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
         std::thread::spawn(move || {
@@ -956,9 +958,6 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                     let _ = waiter.send(msg.clone());
                 }
             }
-            if matches!(kind.as_str(), "error" | "stage-failed") && !viewer.first_frame.load(Ordering::Relaxed) {
-                publish_state(&vm, "failed");
-            }
             if matches!(kind.as_str(), "first-frame" | "error" | "app-running" | "stage-failed" | "ended") && !viewer.replaced.load(Ordering::Relaxed) {
                 if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.remove(&vm)) {
                     let _ = waiter.send(msg.clone());
@@ -970,6 +969,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
             if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
                 all.as_mut().map(|v| v.remove(&vm));
             }
+            viewer.ended.store(true, Ordering::Release);
             return;
         }
         set_background(&vm, false);
@@ -985,13 +985,14 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
         }
         announce_cover();
         crate::capture::on_recording(&vm, false);
-        publish_state(&vm, "closed");
+        write_state(&vm, "closed", closes);
         let closed = json!({ "type": "closed" });
         if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.remove(&vm)) {
             let _ = waiter.send(closed.clone());
         }
         let _ = app.emit("viewer", json!({ "vm": vm, "msg": closed }));
         crate::overlay::on_viewer(&app, &vm, &closed);
+        viewer.ended.store(true, Ordering::Release);
     });
     Ok(pid)
 }
@@ -1031,11 +1032,25 @@ pub fn read_viewer_states() -> Value {
 static STATE_FILE: Mutex<()> = Mutex::new(());
 
 pub(crate) fn publish_state(vm: &str, state: &str) {
+    write_state(vm, state, |_| true);
+}
+
+// The state file tells an agent's open_viewer what the person sees, so a viewer's end only closes a picture the person
+// had (shown, or sent Home): a start that fails before its picture is told by whoever started it, after any start
+// over, and the agent's recording (in the background) tells nobody.
+fn closes(now: &str) -> bool {
+    matches!(now, "picture" | "hidden")
+}
+
+fn write_state(vm: &str, state: &str, over: fn(&str) -> bool) {
     let Some(path) = viewer_state_path() else { return };
     let _guard = STATE_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = read_viewer_states();
     if !all.is_object() {
         all = json!({});
+    }
+    if !over(all[vm.to_lowercase()]["state"].as_str().unwrap_or("")) {
+        return;
     }
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     all[vm.to_lowercase()] = json!({ "state": state, "at": at });
@@ -1081,8 +1096,18 @@ pub(crate) fn reset_states() {
     }
 }
 
-pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), String> {
-    publish_state(vm, "opening");
+pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), Fail> {
+    if !background(vm) {
+        publish_state(vm, "opening");
+    }
+    let outcome = outcome_of(&open_and_watch(app, vm, launch).map_err(Fail::Other)?);
+    if outcome.is_err() {
+        let_end(vm);
+    }
+    outcome
+}
+
+fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, String> {
     crate::agent::picture_shown(vm);
     let arguments: Vec<String> = launch["arguments"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
     if arguments.first().map(String::as_str) != Some("stream") {
@@ -1100,7 +1125,7 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
     let already = viewers().as_ref().and_then(|v| v.get(vm).cloned());
     if let Some(existing) = already {
         send_raw(&existing, &json!({ "type": "focus" }));
-        return Ok(());
+        return Ok(json!({ "type": "focused" }));
     }
     let exe = viewer_path().ok_or("GpuVM's viewer isn't installed.")?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1182,20 +1207,64 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), St
                 crate::agent::viewer_replaced(vm);
                 let args = with_embed(app, arguments.clone());
                 if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), args, embed, full_screen, &identity) {
-                    break json!({ "type": "error", "message": e });
+                    break json!({ "type": "not-started", "message": e });
                 }
             }
             Err(_) => break json!({ "type": "timeout" }),
         }
     };
     WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
+    Ok(msg)
+}
+
+/// How a viewer start ended without its picture.
+#[derive(Debug, PartialEq)]
+pub enum Fail {
+    /// The stream didn't get through to the machine: what a restart meanwhile looks like.
+    Stream(String),
+    /// Closed before its picture.
+    Closed,
+    /// Turned off or deleted meanwhile: nothing went wrong.
+    Off(String),
+    Other(String),
+}
+
+impl Fail {
+    pub fn message(&self) -> String {
+        match self {
+            Fail::Stream(e) | Fail::Off(e) | Fail::Other(e) => e.clone(),
+            Fail::Closed => "The viewer closed before showing the picture.".into(),
+        }
+    }
+}
+
+// The viewer's last word on a start. One that ends with reason "error" failed, even with nothing said before.
+fn outcome_of(msg: &Value) -> Result<(), Fail> {
+    let said = |fallback: &str| msg["message"].as_str().unwrap_or(fallback).chars().take(200).collect::<String>();
     match msg["type"].as_str().unwrap_or("") {
         "first-frame" => Ok(()),
-        "error" => Err(msg["message"].as_str().unwrap_or("The viewer couldn't connect.").chars().take(200).collect()),
-        "app-running" => Err("The machine has another session open. Close it and try again.".into()),
-        "stage-failed" => Err(format!("Couldn't connect ({}).", msg["stage"].as_str().unwrap_or("?"))),
-        "closed" | "ended" => Err("The viewer closed before showing the picture.".into()),
+        "error" => Err(Fail::Stream(said("The viewer couldn't connect."))),
+        "stage-failed" => Err(Fail::Stream(format!("Couldn't connect ({}).", msg["stage"].as_str().unwrap_or("?")))),
+        "ended" if msg["reason"] == "error" => Err(Fail::Stream("The viewer couldn't connect.".into())),
+        "app-running" => Err(Fail::Other("The machine has another session open. Close it and try again.".into())),
+        "not-started" => Err(Fail::Other(said("The viewer didn't start."))),
+        "closed" | "ended" => Err(Fail::Closed),
         _ => Ok(()),
+    }
+}
+
+// A viewer that failed before its picture exits by itself: the app is done with its end (ended past 5 s) before the
+// start is over, so neither a start over nor an open queued behind this one takes it for an open viewer.
+fn let_end(vm: &str) {
+    let Some(viewer) = viewers().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    let started = Instant::now();
+    let mut killed = false;
+    while !viewer.ended.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(8) {
+        if !killed && started.elapsed() > Duration::from_secs(5) {
+            viewer.child.kill();
+            killed = true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -1530,13 +1599,150 @@ pub fn set_background(vm: &str, on: bool) {
     if on { s.insert(vm.to_string()); } else { s.remove(vm); }
 }
 
-pub fn open_background(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), String> {
+pub fn open_background(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), Fail> {
     set_background(vm, true);
     let result = open_and_wait(app, vm, launch);
     if result.is_err() {
         set_background(vm, false);
     }
     result
+}
+
+/// Ended while it opened by whoever turned the machine off or deleted it: nothing went wrong.
+pub fn turned_off(error: &str) -> bool {
+    error.ends_with("is off. Open it from GpuVM to turn it on.") || error.ends_with("no longer exists.")
+}
+
+/// The run a viewer start was for: the machine's agent connection, which starts again with every Windows start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Run {
+    /// Not an agent machine, or the service didn't say: a failure counts as it is.
+    Unknown,
+    /// Windows going down or coming up.
+    Down,
+    Up(u64),
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Look {
+    pub gone: Option<String>,
+    pub run: Run,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Meanwhile {
+    Same,
+    Restarted,
+    Gone(String),
+    Unanswered(u64),
+}
+
+// As in the service's opening: a failure from Windows going down (Sunshine stopped within 7 s of a `shutdown`) can come
+// before the agent's connection drops, so the same run is looked at once more after this long before the failure counts.
+const SETTLE: Duration = Duration::from_secs(10);
+const TICK: Duration = Duration::from_secs(3);
+const BACK: Duration = Duration::from_secs(300);
+// Games mode's change is a restart: two in a row (as an agent may ask) still end with the picture.
+const MAX_STARTS: u32 = 3;
+
+// Get-GpuVMAgent's answer about the machine.
+pub(crate) fn read_look(answer: Result<Value, String>, vm: &str) -> Look {
+    let entry = answer.ok().filter(|r| r["ok"] == true).and_then(|r| match r["data"].clone() {
+        Value::Array(all) => all.into_iter().find(|m| m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(vm))),
+        Value::Null => None,
+        one => Some(one),
+    });
+    let Some(m) = entry else { return Look { gone: None, run: Run::Unknown } };
+    match (m["state"].as_str().unwrap_or(""), m["connectedSince"].as_u64()) {
+        ("off", _) => Look { gone: Some(format!("The VM '{vm}' is off. Open it from GpuVM to turn it on.")), run: Run::Down },
+        ("no-agent", _) => Look { gone: Some(format!("The VM '{vm}' no longer exists.")), run: Run::Unknown },
+        (_, Some(since)) => Look { gone: None, run: Run::Up(since) },
+        _ => Look { gone: None, run: Run::Down },
+    }
+}
+
+// After a stream failure: the machine off or deleted, the run the viewer started on still up, or a new run (waited for
+// while Windows goes down and comes up, up to `bound`).
+pub(crate) fn judge(run: Run, look: &dyn Fn() -> Look, settle: Duration, tick: Duration, bound: Duration, progress: &dyn Fn(&str)) -> Meanwhile {
+    if run == Run::Unknown {
+        return Meanwhile::Same;
+    }
+    let started = Instant::now();
+    let mut settled = false;
+    let mut announced = false;
+    loop {
+        let now = look();
+        if let Some(why) = now.gone {
+            return Meanwhile::Gone(why);
+        }
+        match now.run {
+            Run::Up(since) if run != Run::Up(since) => return Meanwhile::Restarted,
+            Run::Up(_) if settled => return Meanwhile::Same,
+            Run::Up(_) => {
+                settled = true;
+                std::thread::sleep(settle);
+                continue;
+            }
+            _ => {}
+        }
+        if started.elapsed() > bound {
+            return Meanwhile::Unanswered(started.elapsed().as_secs());
+        }
+        if !announced {
+            progress("Waiting for the machine to answer again");
+            announced = true;
+        }
+        std::thread::sleep(tick);
+    }
+}
+
+// A viewer start the machine restarted under starts again on the new run; any other failure counts as it is.
+pub(crate) fn redo_after_restart(mut start: impl FnMut(bool) -> Result<(), Fail>, mut meanwhile: impl FnMut() -> Meanwhile, progress: &dyn Fn(&str)) -> Result<(), Fail> {
+    let mut starts = 0;
+    loop {
+        starts += 1;
+        let e = match start(starts > 1) {
+            Err(Fail::Stream(e)) => e,
+            done => return done,
+        };
+        match meanwhile() {
+            Meanwhile::Same => return Err(Fail::Stream(e)),
+            Meanwhile::Gone(why) => return Err(Fail::Off(why)),
+            Meanwhile::Unanswered(secs) => return Err(Fail::Stream(format!("{e} (GpuVM waited {secs} s for the machine to answer again)"))),
+            Meanwhile::Restarted if starts >= MAX_STARTS => return Err(Fail::Stream(e)),
+            Meanwhile::Restarted => progress("The machine restarted while it opened; opening it again"),
+        }
+    }
+}
+
+/// Opens the viewer with the `launch` Connect-GpuVM (`request`) gave. When the machine restarts under it (games mode's
+/// change, an agent's restart), waits for the new run, connects again (the service waits for Windows and Sunshine) and
+/// opens once more; never turning the machine on: Connect runs again only once Windows is back.
+pub(crate) fn start_viewer(conn: &mut crate::backend::Conn, vm: &str, launch: Value, request: &Value, open: impl FnMut(&Value) -> Result<(), Fail>, on_event: impl FnMut(&Value)) -> Result<(), Fail> {
+    let conn = std::cell::RefCell::new(conn);
+    let on_event = std::cell::RefCell::new(on_event);
+    let open = std::cell::RefCell::new(open);
+    let progress = |m: &str| (on_event.borrow_mut())(&json!({ "id": request["id"], "type": "progress", "message": m }));
+    let ask = json!({ "id": format!("{}-run", request["id"].as_str().unwrap_or("viewer")), "cmd": "Get-GpuVMAgent", "args": { "Name": vm } });
+    let look = || read_look(conn.borrow_mut().call(&ask, |_| {}), vm);
+    let run = std::cell::Cell::new(look().run);
+    let mut first = Some(launch);
+    redo_after_restart(|again| {
+        let launch = match first.take() {
+            Some(l) if !again => l,
+            _ => {
+                let result = conn.borrow_mut().call(request, |e| (on_event.borrow_mut())(e)).map_err(Fail::Other)?;
+                if result["ok"] != true {
+                    let e = result["error"].as_str().unwrap_or("Couldn't open the machine.").to_string();
+                    return Err(if turned_off(&e) { Fail::Off(e) } else { Fail::Other(e) });
+                }
+                let l = launch_in(&result["data"]).ok_or_else(|| Fail::Other("The machine didn't say how to open it.".into()))?;
+                run.set(look().run);
+                l
+            }
+        };
+        (open.borrow_mut())(&launch)
+    }, || judge(run.get(), &look, SETTLE, TICK, BACK, &progress), &progress)
 }
 
 pub fn viewer_visible(vm: &str) -> bool {
@@ -1607,4 +1813,156 @@ pub fn viewer_is_open(vm: String) -> bool {
         all.as_mut().map(|v| v.remove(&vm));
     }
     false
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const NO: Duration = Duration::ZERO;
+    const TIMED_OUT: &str = "Socket operation timed out (Error 4)";
+
+    fn up(since: u64) -> Look {
+        Look { gone: None, run: Run::Up(since) }
+    }
+
+    fn down() -> Look {
+        Look { gone: None, run: Run::Down }
+    }
+
+    fn off() -> Look {
+        Look { gone: Some("The VM 'work' is off. Open it from GpuVM to turn it on.".into()), run: Run::Down }
+    }
+
+    // The machine as each look finds it, in order; a look past the last fails the test.
+    fn looks(seq: Vec<Look>) -> impl Fn() -> Look {
+        let seq = RefCell::new(seq.into_iter());
+        move || seq.borrow_mut().next().expect("looked at the machine more than expected")
+    }
+
+    fn redo(results: Vec<Result<(), Fail>>, meanwhile: Vec<Meanwhile>) -> (Result<(), Fail>, Vec<bool>, Vec<String>) {
+        let (starts, said) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let (results, meanwhile) = (RefCell::new(results.into_iter()), RefCell::new(meanwhile.into_iter()));
+        let out = redo_after_restart(
+            |again| {
+                starts.borrow_mut().push(again);
+                results.borrow_mut().next().expect("started more than expected")
+            },
+            || meanwhile.borrow_mut().next().expect("looked at the machine more than expected"),
+            &|m| said.borrow_mut().push(m.to_string()),
+        );
+        (out, starts.into_inner(), said.into_inner())
+    }
+
+    #[test]
+    fn a_viewer_start_the_machine_restarted_under_starts_again_on_the_new_run() {
+        let (out, starts, said) = redo(vec![Err(Fail::Stream(TIMED_OUT.into())), Ok(())], vec![Meanwhile::Restarted]);
+        assert_eq!(out, Ok(()));
+        assert_eq!(starts, vec![false, true]);
+        assert_eq!(said, vec!["The machine restarted while it opened; opening it again"]);
+    }
+
+    #[test]
+    fn two_restarts_in_a_row_still_end_with_the_picture_and_starts_are_bounded() {
+        let timed_out = || Err(Fail::Stream(TIMED_OUT.into()));
+        let (out, starts, _) = redo(vec![timed_out(), timed_out(), Ok(())], vec![Meanwhile::Restarted, Meanwhile::Restarted]);
+        assert_eq!(out, Ok(()));
+        assert_eq!(starts, vec![false, true, true]);
+        let (out, starts, _) = redo(vec![timed_out(), timed_out(), timed_out()], vec![Meanwhile::Restarted, Meanwhile::Restarted, Meanwhile::Restarted]);
+        assert_eq!(out, Err(Fail::Stream(TIMED_OUT.into())));
+        assert_eq!(starts.len(), MAX_STARTS as usize);
+    }
+
+    #[test]
+    fn a_failure_on_the_same_run_counts_as_it_is() {
+        let (out, starts, said) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Same]);
+        assert_eq!(out, Err(Fail::Stream(TIMED_OUT.into())));
+        assert_eq!((starts, said), (vec![false], vec![]));
+        // Closed by the person, or refused by the machine: it isn't looked at.
+        let (out, starts, _) = redo(vec![Err(Fail::Closed)], vec![]);
+        assert_eq!((out, starts), (Err(Fail::Closed), vec![false]));
+        let busy = "The machine has another session open. Close it and try again.";
+        let (out, starts, _) = redo(vec![Err(Fail::Other(busy.into()))], vec![]);
+        assert_eq!((out, starts), (Err(Fail::Other(busy.into())), vec![false]));
+    }
+
+    #[test]
+    fn a_machine_turned_off_or_deleted_meanwhile_ends_quietly() {
+        let why = "The VM 'work' is off. Open it from GpuVM to turn it on.".to_string();
+        let (out, starts, _) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Gone(why.clone())]);
+        assert_eq!((out, starts), (Err(Fail::Off(why.clone())), vec![false]));
+        assert!(turned_off(&why));
+        assert!(turned_off("The VM 'work' no longer exists."));
+        assert!(!turned_off(TIMED_OUT));
+        let said = RefCell::new(0);
+        assert_eq!(judge(Run::Up(1), &looks(vec![down(), off()]), NO, NO, Duration::from_secs(60), &|_| *said.borrow_mut() += 1), Meanwhile::Gone(why));
+    }
+
+    #[test]
+    fn a_machine_that_doesnt_come_back_says_how_long_it_was_waited_for() {
+        let (out, _, _) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Unanswered(301)]);
+        assert_eq!(out, Err(Fail::Stream(format!("{TIMED_OUT} (GpuVM waited 301 s for the machine to answer again)"))));
+        let seen = RefCell::new(Vec::new());
+        let waited = judge(Run::Up(1), &looks(vec![down(), down()]), NO, Duration::from_millis(20), Duration::from_millis(10), &|m| seen.borrow_mut().push(m.to_string()));
+        assert!(matches!(waited, Meanwhile::Unanswered(_)), "{waited:?}");
+        assert_eq!(seen.into_inner(), vec!["Waiting for the machine to answer again"]);
+    }
+
+    #[test]
+    fn a_new_run_is_told_by_the_agents_connection() {
+        let quiet = |_: &str| {};
+        let bound = Duration::from_secs(60);
+        // Windows went down and came back: a new connection.
+        assert_eq!(judge(Run::Up(1), &looks(vec![down(), down(), up(2)]), NO, NO, bound, &quiet), Meanwhile::Restarted);
+        // Started while Windows was coming up: its first connection is the new run.
+        assert_eq!(judge(Run::Down, &looks(vec![up(5)]), NO, NO, bound, &quiet), Meanwhile::Restarted);
+        // Not an agent machine (or the service didn't say): the failure counts as it is, without waiting.
+        assert_eq!(judge(Run::Unknown, &looks(vec![]), NO, NO, bound, &quiet), Meanwhile::Same);
+    }
+
+    #[test]
+    fn the_same_run_is_looked_at_once_more_before_the_failure_counts() {
+        let quiet = |_: &str| {};
+        let bound = Duration::from_secs(60);
+        assert_eq!(judge(Run::Up(1), &looks(vec![up(1), up(1)]), NO, NO, bound, &quiet), Meanwhile::Same);
+        // The stream failed as Windows began to go down, before the agent's connection dropped.
+        assert_eq!(judge(Run::Up(1), &looks(vec![up(1), down(), up(2)]), NO, NO, bound, &quiet), Meanwhile::Restarted);
+    }
+
+    #[test]
+    fn get_gpuvm_agent_answers_read_as_runs() {
+        let answer = |m: Value| Ok(json!({ "type": "result", "ok": true, "data": [{ "name": "other", "state": "ready", "connectedSince": 9 }, m] }));
+        assert_eq!(read_look(answer(json!({ "name": "Work", "state": "ready", "connectedSince": 1700 })), "work"), up(1700));
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "no-display", "connectedSince": 1800 })), "work"), up(1800));
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "starting", "connectedSince": null })), "work"), down());
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "off" })), "work"), off());
+        assert_eq!(read_look(answer(json!({ "name": "work", "state": "no-agent" })), "work"),
+            Look { gone: Some("The VM 'work' no longer exists.".into()), run: Run::Unknown });
+        assert_eq!(read_look(Ok(json!({ "ok": false, "error": "x" })), "work").run, Run::Unknown);
+        assert_eq!(read_look(Err("GpuVM stopped responding.".into()), "work").run, Run::Unknown);
+    }
+
+    #[test]
+    fn a_viewer_that_ends_with_an_error_failed_its_start() {
+        assert_eq!(outcome_of(&json!({ "type": "first-frame" })), Ok(()));
+        assert_eq!(outcome_of(&json!({ "type": "focused" })), Ok(()));
+        assert_eq!(outcome_of(&json!({ "type": "error", "message": TIMED_OUT })), Err(Fail::Stream(TIMED_OUT.into())));
+        assert_eq!(outcome_of(&json!({ "type": "ended", "reason": "error" })), Err(Fail::Stream("The viewer couldn't connect.".into())));
+        assert_eq!(outcome_of(&json!({ "type": "stage-failed", "stage": "RTSP handshake" })), Err(Fail::Stream("Couldn't connect (RTSP handshake).".into())));
+        assert_eq!(outcome_of(&json!({ "type": "ended", "reason": "closed" })), Err(Fail::Closed));
+        assert_eq!(outcome_of(&json!({ "type": "closed" })), Err(Fail::Closed));
+        assert!(matches!(outcome_of(&json!({ "type": "app-running" })), Err(Fail::Other(_))));
+        assert!(matches!(outcome_of(&json!({ "type": "not-started", "message": "The viewer didn't respond." })), Err(Fail::Other(_))));
+    }
+
+    #[test]
+    fn a_viewers_end_closes_only_a_picture_the_person_had() {
+        assert!(closes("picture"));
+        assert!(closes("hidden"));
+        // A start still deciding (or the agent's recording, which writes nothing): its opener tells how it ended.
+        for state in ["preparing", "opening", "failed", "closed", ""] {
+            assert!(!closes(state), "{state}");
+        }
+    }
 }

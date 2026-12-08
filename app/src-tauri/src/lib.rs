@@ -139,6 +139,15 @@ async fn ps_run(webview: tauri::WebviewWindow, state: State<'_, AppState>, cmd: 
     into_data(query(&state, json!({ "id": next_id(&state), "cmd": cmd, "args": args, "consent": code })).await?)
 }
 
+// A job's failure for app.log; not a machine turned off or deleted while it opened (whoever did it ended the opening).
+fn error_to_log(event: &Value) -> Option<&str> {
+    if event["type"] != "result" || event["ok"] != false {
+        return None;
+    }
+    let error = event["error"].as_str().unwrap_or("Unknown error");
+    (!viewer::turned_off(error)).then_some(error)
+}
+
 #[tauri::command]
 async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -> Result<(), String> {
     let mut args = args.unwrap_or(json!({}));
@@ -151,8 +160,8 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
     let mut conn = tauri::async_runtime::spawn_blocking(backend::connect).await.map_err(|e| e.to_string())??;
     std::thread::spawn(move || {
         let emit = |mut event: Value| {
-            if event["type"] == "result" && event["ok"] == false {
-                diag::log_error(request["cmd"].as_str().unwrap_or("job"), event["error"].as_str().unwrap_or("Unknown error"));
+            if let Some(error) = error_to_log(&event) {
+                diag::log_error(request["cmd"].as_str().unwrap_or("job"), error);
             }
             event["jobId"] = json!(job_id);
             let _ = app.emit("job", event);
@@ -189,10 +198,13 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
         match outcome {
             Ok(result) if with_viewer && result["ok"] == true && viewer::launch_in(&result["data"]).is_some() => {
                 let launch = viewer::launch_in(&result["data"]).unwrap_or_default();
-                let outcome = viewer::open_and_wait(&app, &vm_name, &launch);
+                let outcome = viewer::start_viewer(&mut conn, &vm_name, launch, &request, |launch| viewer::open_and_wait(&app, &vm_name, launch), |event| emit(event.clone()));
                 match outcome {
                     Ok(()) => emit(json!({ "type": "result", "ok": true, "data": null })),
-                    Err(error) => emit(json!({ "type": "result", "ok": false, "error": error })),
+                    Err(fail) => {
+                        viewer::publish_state(&vm_name, if fail == viewer::Fail::Closed { "closed" } else { "failed" });
+                        emit(json!({ "type": "result", "ok": false, "error": fail.message() }))
+                    }
                 }
             }
             Ok(result) => {
@@ -683,5 +695,21 @@ mod ps_tests {
         for w in ["agent-dock", "status-notch", "drop-zone", ""] {
             assert!(!ps_allowed(w, "Get-GpuVMOverview"), "{w}");
         }
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::error_to_log;
+    use serde_json::json;
+
+    #[test]
+    fn an_opening_the_machine_was_turned_off_or_deleted_under_logs_no_error() {
+        let failed = |e: &str| json!({ "type": "result", "ok": false, "error": e });
+        assert_eq!(error_to_log(&failed("The VM 'work' is off. Open it from GpuVM to turn it on.")), None);
+        assert_eq!(error_to_log(&failed("The VM 'work' no longer exists.")), None);
+        assert_eq!(error_to_log(&failed("Socket operation timed out (Error 4)")), Some("Socket operation timed out (Error 4)"));
+        assert_eq!(error_to_log(&json!({ "type": "result", "ok": true })), None);
+        assert_eq!(error_to_log(&json!({ "type": "progress", "message": "Waiting for Windows" })), None);
     }
 }
