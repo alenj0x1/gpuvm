@@ -18,6 +18,7 @@ fn fresh() -> MutexGuard<'static, ()> {
     *lock(&RESUMED_AT) = None;
     *lock(&CHANGED_AT) = None;
     *lock(&PAUSING) = None;
+    *lock(&HAND_BACK) = None;
     *lock(&SHOWN_AT) = None;
     *lock(&DOCKED) = None;
     TAKE_ON_INPUT.store(true, Ordering::Relaxed);
@@ -368,6 +369,25 @@ fn taking_control_again_right_after_a_hand_back_keeps_the_next_hand_back() {
     assert!(person_has("other"));
     let (gone, _) = status_changes(&[client("c2", "other", "working")], at());
     assert_eq!(gone, vec!["other".to_string()]);
+}
+
+#[test]
+fn a_hand_back_while_the_take_control_is_on_its_way_gives_the_machine_back_once_it_lands() {
+    let _g = fresh();
+    // A click takes control; Ctrl+Alt+Shift+A comes before the service has paused the agent.
+    pausing("m");
+    assert_eq!(hand_back_target("m"), None, "nothing to give back yet");
+    assert!(paused_for_control("m", "c1".into()), "the pause landed: the hand-back pressed meanwhile gives the machine back");
+    assert!(person_has("m"), "until the service resumes it, the person has it");
+    mark_resumed("m");
+
+    // A take-control that fails gives nothing back, and its hand-back doesn't carry over to the next one.
+    pausing("m");
+    assert_eq!(hand_back_target("m"), None);
+    pause_failed("m");
+    pausing("m");
+    assert!(!paused_for_control("m", "c1".into()));
+    assert_eq!(hand_back_target("m"), Some("c1".to_string()), "a hand-back after the pause landed resumes at once");
 }
 
 #[test]

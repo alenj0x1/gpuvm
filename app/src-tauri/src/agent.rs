@@ -32,6 +32,8 @@ static RESUMED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 static CHANGED_AT: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 // A poll that started before the pause must not watch these again (it would swallow the person's next click).
 static PAUSING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+// Handed back while pausing; only touched with PAUSING locked, so a hand-back and a pause landing never miss each other.
+static HAND_BACK: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static SETTINGS_STALE: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
@@ -351,13 +353,29 @@ fn pausing(vm: &str) {
 }
 
 fn pause_failed(vm: &str) {
-    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+    let mut pausing = lock(&PAUSING);
+    pausing.as_mut().map(|p| p.remove(vm));
+    lock(&HAND_BACK).as_mut().map(|h| h.remove(vm));
 }
 
-fn paused_for_control(vm: &str, id: String) {
+// True when the person handed the machine back while this take-control was on its way.
+fn paused_for_control(vm: &str, id: String) -> bool {
+    let mut pausing = lock(&PAUSING);
     lock(&STATUS).get_or_insert_with(HashMap::new).insert(vm.to_string(), ("control".into(), id));
     lock(&CHANGED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
-    lock(&PAUSING).as_mut().map(|p| p.remove(vm));
+    pausing.as_mut().map(|p| p.remove(vm));
+    lock(&HAND_BACK).as_mut().is_some_and(|h| h.remove(vm))
+}
+
+// The client to give the machine back from, when the person hands it back. While the take-control is still on its way
+// to the service there is none yet: the hand-back is kept and done as soon as the pause lands.
+fn hand_back_target(vm: &str) -> Option<String> {
+    let pausing = lock(&PAUSING);
+    if pausing.as_ref().is_some_and(|p| p.contains(vm)) {
+        lock(&HAND_BACK).get_or_insert_with(HashSet::new).insert(vm.to_string());
+        return None;
+    }
+    lock(&STATUS).as_ref().and_then(|s| s.get(vm).map(|(_, client)| client.clone()))
 }
 
 async fn pause_for_control(app: &AppHandle, vm: &str, client: &Value) -> Result<(), String> {
@@ -368,9 +386,12 @@ async fn pause_for_control(app: &AppHandle, vm: &str, client: &Value) -> Result<
         pause_failed(vm);
     }
     result?;
-    crate::status::set(app, vm, "agent", Some(json!({ "kind": "control", "client": id, "clientName": client["name"] })));
-    paused_for_control(vm, id);
+    let hand_back = paused_for_control(vm, id.clone());
     crate::live::clear(app, vm);
+    if hand_back && resume(app, &id, vm).await.is_ok() {
+        return Ok(());
+    }
+    crate::status::set(app, vm, "agent", Some(json!({ "kind": "control", "client": id, "clientName": client["name"] })));
     let _ = app.emit("agents-changed", json!({}));
     Ok(())
 }
@@ -687,6 +708,8 @@ pub fn on_input(app: &AppHandle, vm: &str) {
     };
     // The viewer stops watching and shows the machine's cursor again.
     let _ = crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": false }));
+    // Now, not in the task: the viewer's next message may be the hand-back.
+    pausing(vm);
     let started = Instant::now();
     let app = app.clone();
     let vm = vm.to_string();
@@ -700,8 +723,7 @@ pub fn on_viewer(app: &AppHandle, vm: &str, msg: &Value) {
     match msg["type"].as_str().unwrap_or("") {
         // Only this app's own record of a take-control decides which session; nothing else is resumed.
         "agent-resume" => {
-            let held = lock(&STATUS).as_ref().and_then(|s| s.get(vm).cloned());
-            if let Some((_, client)) = held {
+            if let Some(client) = hand_back_target(vm) {
                 let (app, vm) = (app.clone(), vm.to_string());
                 tauri::async_runtime::spawn(async move {
                     let _ = resume(&app, &client, &vm).await;
