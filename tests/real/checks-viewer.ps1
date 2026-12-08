@@ -422,7 +422,7 @@ function Test-PersonInput($S) {
         $kb = [RealWin]::Foreground()
         [RealMore]::Press(0x1B)
         $gone = Wait-For { -not (Get-AdminPromptCount $S) } 10 1000
-        Invoke-HandBack $S 'after the prompt'''s Escape (R60)'
+        Invoke-HandBack $S 'after Escape on the prompt (R60)'
         $consent = Wait-For { $t = (Invoke-Guest $S '"CONSENT=" + @(Get-Process consent -ErrorAction SilentlyContinue).Count' 60).Text; if ((Get-Line $t 'CONSENT') -eq '0') { $t } } 15 1000
         Pass R60 ($prompted -and -not $card -and $changed -and $clicked -and $gone -and $consent) ("{6}listed: {0}; GpuVM's card while the picture shows: {1}; picture changed: {2}; keyboard with {3}; answered by Escape: {4}; no consent.exe: {5}" -f [bool]$prompted, [bool]$card, $(if ($changed) { '{0:P0}' -f $changed } else { 'no' }), $kb, [bool]$gone, [bool]$consent, $(if (-not $prompted) { "hand-back before: $handedAfter; the agent's run: $($run.Text); " }))
         if ($a) { $a.Dispose() }
