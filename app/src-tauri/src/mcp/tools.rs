@@ -1419,6 +1419,7 @@ impl Tool<'_> {
             state = self.broker("approval.get", machine, json!({ "requestId": id }))?.data["state"].as_str().unwrap_or("pending").to_string();
             Ok(state != "pending")
         })?;
+        let expired = || Err("The request expired without an answer.".to_string());
         match state.as_str() {
             "allowed" => Ok(id),
             "denied" => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
@@ -1428,11 +1429,12 @@ impl Tool<'_> {
                     Err(_) => match self.broker("approval.get", machine, json!({ "requestId": id }))?.data["state"].as_str() {
                         Some("allowed") => Ok(id),
                         Some("denied") => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
+                        Some("expired") => expired(),
                         _ => Err(format!("The person hasn't answered in GpuVM yet (request {id}); try again later.")),
                     },
                 }
             }
-            _ => Err("The request expired without an answer.".into()),
+            _ => expired(),
         }
     }
 

@@ -583,6 +583,19 @@ fn review_three_fixes() {
 }
 
 #[test]
+fn a_request_that_runs_out_as_the_agent_withdraws_it_says_it_expired() {
+    let mut h = H::new(false);
+    h.ok("take_machine", json!({ "machine": "work-pc" }));
+    h.fake.with(|s| {
+        s.approval_answer = "pending".into();
+        s.expire_on_revoke = true;
+    });
+    let r = h.err("request_approval", json!({ "machine": "work-pc", "kind": "other", "title": "x", "reason": "y", "waitSeconds": 0 }));
+    assert_eq!(r, "The request expired without an answer.");
+    assert!(h.fake.with(|s| s.calls.iter().any(|c| c == "request.revoke") && s.approvals.values().all(|(_, st)| st == "expired")));
+}
+
+#[test]
 fn closing_stdin_ends_waits_at_once() {
     let mut h = H::new(false);
     let m = h.machine();

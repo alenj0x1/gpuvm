@@ -10,6 +10,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ### Fixed
 - An agent's **restore_point_revert** never found the restore point it named, even after the person allowed it, and answered that it didn't exist. It finds it by id or label again.
+- An agent whose request ran out in GpuVM just as its wait for your answer ended was told you hadn't answered yet and to try again later, though the request was already gone. It's now told the request expired without an answer, as when it runs out while the agent waits.
 
 ## [1.6.0] - 2026-12-07
 
