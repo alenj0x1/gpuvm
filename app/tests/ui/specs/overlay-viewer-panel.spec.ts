@@ -47,11 +47,11 @@ test.describe("the viewer's side panel", () => {
     await expect(machines).toHaveText("Sin otras máquinas");
   });
 
-  test("Switch hands the picture to the other machine and closes the panel", async ({ app, page }) => {
+  // The main window hides the old picture with its panel, as Disconnect does: the panel doesn't close itself first.
+  test("Switch hands the picture to the other machine", async ({ app, page }) => {
     await app.open({ ...open, world: both });
     await widget(page, "Máquinas").getByRole("button", { name: "Cambiar" }).click();
     await expect.poll(emitted(app)).toEqual([{ target: { kind: "AnyLabel", label: "main" }, event: "viewer-switch", payload: { from: VM, to: "win11-pruebas" } }]);
-    await app.sent("viewer_panel_close");
   });
 
   test("Clock shows the time", async ({ app, page }) => {
@@ -137,8 +137,7 @@ test.describe("the viewer's side panel", () => {
     await app.sent("viewer_send", { vm: VM, msg: { type: "stats", on: true } });
     await expect(actions.getByRole("button", { name: "Datos sobre la imagen" })).toHaveAttribute("aria-pressed", "true");
     await actions.getByRole("button", { name: "Desconectar" }).click();
-    await app.sent("viewer_panel_close");
-    await app.sent("viewer_send", { vm: VM, msg: { type: "quit" } });
+    await app.sent("viewer_disconnect", { vm: VM });
   });
 
   test("Home, and Ctrl+Alt+Shift+H, send the main window back Home", async ({ app, page }) => {

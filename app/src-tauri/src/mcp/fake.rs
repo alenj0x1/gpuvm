@@ -41,6 +41,8 @@ pub struct State {
     pub last_create: Value,
     pub timeouts: Vec<Option<u64>>,
     pub answer_late: bool,
+    /// The service's own clock runs out the pending request just before the agent withdraws it.
+    pub expire_on_revoke: bool,
     pub send_changed: bool,
     pub next_no_display: bool,
     /// Machines with a password lock, locked now, and whether agents use them (only those are listed, as locked).
@@ -216,7 +218,11 @@ impl Broker for FakeBroker {
         }
         if op == "request.revoke" {
             let id = s(&args, "requestId").to_string();
+            let expire = st.expire_on_revoke;
             if let Some((_, state)) = st.approvals.get_mut(&id) {
+                if expire && state == "pending" {
+                    *state = "expired".into();
+                }
                 if state != "pending" {
                     return Err(err("bad_request", "Already answered."));
                 }

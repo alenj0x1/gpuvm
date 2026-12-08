@@ -219,8 +219,100 @@ fn bring_forward(hwnd: isize, pid: u32) {
         return;
     }
     raise_without_focus(hwnd, false);
-    // SAFETY: a window of the viewer's own process, checked just above.
-    unsafe { SetForegroundWindow(hwnd as _) };
+    if may_take_keyboard(pid) {
+        // SAFETY: a window of the viewer's own process, checked just above.
+        unsafe { SetForegroundWindow(hwnd as _) };
+    }
+}
+
+// The picture gets the keyboard only from GpuVM or from itself: an agent opening it while the person types in another
+// program brings it in front and leaves them the keyboard.
+fn keyboard_to_picture(front: u32, own: u32, viewer: u32) -> bool {
+    front == 0 || front == own || front == viewer
+}
+
+// The viewer raises and activates its window on show, reveal and focus; with "activate": false it shows it without
+// taking the keyboard and leaves the placing to the app.
+fn keyboard_flag(mut msg: Value, keyboard: bool) -> Value {
+    if !keyboard && matches!(msg["type"].as_str(), Some("show" | "reveal" | "focus")) {
+        msg["activate"] = json!(false);
+    }
+    msg
+}
+
+#[derive(Debug, PartialEq)]
+enum Placement {
+    // Inside GpuVM's window: GpuVM's main window comes in front of the person's program, the picture right above it,
+    // the overlays above the picture.
+    AboveMain,
+    // Full screen, or a window of its own: the picture on top, the overlays above it.
+    OnTop,
+}
+
+// Told not to take the keyboard, the viewer doesn't raise its window either: the app places it, without activating it.
+fn placement(keyboard: bool, embed: bool, full: bool) -> Option<Placement> {
+    match (keyboard, embed && !full) {
+        (true, _) => None,
+        (false, true) => Some(Placement::AboveMain),
+        (false, false) => Some(Placement::OnTop),
+    }
+}
+
+// The viewer shows its window a moment after the message: placed once it is visible.
+fn place_shown(app: &AppHandle, viewer: &Arc<Viewer>, keyboard: bool, full_soon: bool) {
+    if keyboard {
+        return;
+    }
+    let (app, viewer) = (app.clone(), viewer.clone());
+    std::thread::spawn(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(1500);
+        let hwnd = loop {
+            let h = viewer.hwnd.load(Ordering::Relaxed);
+            // SAFETY: reads whether a window of the viewer's own process (checked first) is shown.
+            if window_of(h, viewer.child.pid) && unsafe { IsWindowVisible(h as _) } != 0 {
+                break h;
+            }
+            if Instant::now() >= until || !viewer.visible.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let full = full_soon || viewer.full_now.load(Ordering::Relaxed);
+        match placement(false, viewer.embed, full) {
+            Some(Placement::AboveMain) => {
+                crate::raise_main_quietly(&app);
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || raise_embedded(&a));
+                guard_embedded(app);
+            }
+            Some(Placement::OnTop) => {
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    use tauri::Manager;
+                    raise_without_focus(hwnd, false);
+                    for label in [crate::status::LABEL, "agent-dock", "agent-live", crate::overlay::LABEL] {
+                        if let Some(w) = a.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false)) {
+                            crate::overlay::raise_over(&w, hwnd);
+                        }
+                    }
+                });
+            }
+            None => {}
+        }
+    });
+}
+
+fn for_picture(msg: Value, viewer_pid: u32) -> Value {
+    keyboard_flag(msg, may_take_keyboard(viewer_pid))
+}
+
+fn may_take_keyboard(viewer_pid: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut front = 0u32;
+    // SAFETY: reads which process owns the foreground window; none leaves the id at 0.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+    keyboard_to_picture(front, std::process::id(), viewer_pid)
 }
 
 // HWND_TOP is ignored for a program that isn't in front; the topmost round trip isn't.
@@ -265,6 +357,9 @@ fn allow_foreground(pid: u32) {
     extern "system" {
         fn AllowSetForegroundWindow(pid: u32) -> i32;
     }
+    if !may_take_keyboard(pid) {
+        return;
+    }
     // SAFETY: plain Win32 call with a process id.
     unsafe { AllowSetForegroundWindow(pid) };
 }
@@ -287,6 +382,7 @@ fn seconds() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 
 fn to_second(vm: &str, msg: &Value) {
     let Some(viewer) = seconds().as_ref().and_then(|v| v.get(vm).cloned()) else { return };
+    let msg = &for_picture(msg.clone(), viewer.child.pid);
     if msg["type"] == "quit" {
         viewer.replaced.store(true, Ordering::Relaxed);
     }
@@ -801,7 +897,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 }
                 // Full screen on its monitor, taking the mouse, once it has a picture.
                 if msg["type"] == "first-frame" && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                    send_raw(&viewer, &json!({ "type": "reveal", "fullscreen": true }));
+                    send_raw(&viewer, &for_picture(json!({ "type": "reveal", "fullscreen": true }), viewer.child.pid));
                     let late = viewer.clone();
                     std::thread::spawn(move || {
                         for wait in [300, 700, 1500] {
@@ -930,11 +1026,11 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
                 }
             }
             if kind == "first-frame" && viewer.embed && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                let late = viewer.clone();
+                let (late, app) = (viewer.clone(), app.clone());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(2000));
                     if !late.revealed.load(Ordering::Relaxed) {
-                        reveal(&late);
+                        reveal(&app, &late);
                     }
                 });
             }
@@ -1124,7 +1220,7 @@ fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, St
     }
     let already = viewers().as_ref().and_then(|v| v.get(vm).cloned());
     if let Some(existing) = already {
-        send_raw(&existing, &json!({ "type": "focus" }));
+        send_raw(&existing, &for_picture(json!({ "type": "focus" }), existing.child.pid));
         return Ok(json!({ "type": "focused" }));
     }
     let exe = viewer_path().ok_or("GpuVM's viewer isn't installed.")?;
@@ -1329,8 +1425,30 @@ fn send_raw(viewer: &Viewer, msg: &Value) -> bool {
 }
 
 #[tauri::command]
-pub async fn viewer_send(vm: String, msg: Value) -> Result<(), String> {
-    send_to(&vm, &msg)
+pub async fn viewer_send(app: AppHandle, vm: String, msg: Value) -> Result<(), String> {
+    match send_route(msg["type"].as_str().unwrap_or("")) {
+        SendRoute::Home => leave(&app, &vm, true).await,
+        _ => send_to(&vm, &msg),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum SendRoute {
+    Home,
+    Viewer,
+    Refused,
+}
+
+// A picture hidden by the page goes through Home's own steps: hidden by the viewer alone, GpuVM would still take it for
+// shown and keep its overlays over the desktop.
+fn send_route(kind: &str) -> SendRoute {
+    if kind == "hide" {
+        SendRoute::Home
+    } else if TO_VIEWER.contains(&kind) {
+        SendRoute::Viewer
+    } else {
+        SendRoute::Refused
+    }
 }
 
 pub fn send_to(vm: &str, msg: &Value) -> Result<(), String> {
@@ -1342,6 +1460,7 @@ pub fn send_to(vm: &str, msg: &Value) -> Result<(), String> {
     if kind == "fullscreen" {
         allow_raise(&viewer);
     }
+    let msg = &for_picture(msg.clone(), viewer.child.pid);
     if send_raw(&viewer, msg) { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
@@ -1405,13 +1524,15 @@ fn take_raise(viewer: &Viewer) -> bool {
     viewer.raise_until.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|until| Instant::now() < until)
 }
 
-fn reveal(viewer: &Viewer) {
+fn reveal(app: &AppHandle, viewer: &Arc<Viewer>) {
     allow_raise(viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     announce_cover();
     viewer.revealed.store(true, Ordering::Relaxed);
     allow_foreground(viewer.child.pid);
-    send_raw(viewer, &json!({ "type": "reveal", "fullscreen": viewer.full_screen }));
+    let keyboard = may_take_keyboard(viewer.child.pid);
+    send_raw(viewer, &keyboard_flag(json!({ "type": "reveal", "fullscreen": viewer.full_screen }), keyboard));
+    place_shown(app, viewer, keyboard, viewer.full_screen);
 }
 
 #[tauri::command]
@@ -1420,7 +1541,7 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
     set_background(&vm, false);
     crate::agent::picture_shown(&vm);
     if !viewer.visible.load(Ordering::Relaxed) {
-        reveal(&viewer);
+        reveal(&app, &viewer);
         to_second(&vm, &json!({ "type": "show" }));
         if let Some(second) = seconds().as_ref().and_then(|v| v.get(&vm).cloned()) {
             let hwnd = second.hwnd.load(Ordering::Relaxed);
@@ -1438,19 +1559,57 @@ pub async fn viewer_reveal(app: AppHandle, vm: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), String> {
-    crate::overlay::close(&app);
-    crate::overlay::hide_all(&app, &vm);
-    let viewer = viewers().as_ref().and_then(|v| v.get(&vm).cloned()).ok_or("This machine's viewer isn't open.")?;
+    leave(&app, &vm, keep).await
+}
+
+#[tauri::command]
+pub async fn viewer_disconnect(app: AppHandle, vm: String) -> Result<(), String> {
+    leave(&app, &vm, false).await
+}
+
+// The picture's window hides at its size, then what was over it (hidden first, they would uncover the black band beside
+// the picture), and only then does a disconnected viewer end. Closing the side panel first grew the picture back while
+// the viewer ended: drawn at another size, then gone.
+fn leave_messages(keep: bool) -> Vec<Value> {
+    let mut messages = vec![json!({ "type": "hide" })];
+    if !keep {
+        messages.push(json!({ "type": "quit" }));
+    }
+    messages
+}
+
+async fn leave(app: &AppHandle, vm: &str, keep: bool) -> Result<(), String> {
+    let Some(viewer) = viewers().as_ref().and_then(|v| v.get(vm).cloned()) else {
+        hide_overlays(app, vm);
+        return Err("This machine's viewer isn't open.".into());
+    };
     viewer.visible.store(false, Ordering::Relaxed);
     // Sent Home before its first picture: it isn't revealed late.
     viewer.revealed.store(true, Ordering::Relaxed);
     // Connected behind Home is not the person seeing it: an agent's open_viewer has to bring it back.
-    publish_state(&vm, "hidden");
-    crate::status::refresh(&app);
+    publish_state(vm, "hidden");
+    crate::status::refresh(app);
     announce_cover();
-    let msg = if keep { json!({ "type": "hide" }) } else { json!({ "type": "quit" }) };
-    let sent = send_raw(&viewer, &msg);
-    to_second(&vm, &msg);
+    let mut messages = leave_messages(keep).into_iter();
+    let mut sent = true;
+    if let Some(first) = messages.next() {
+        sent = send_raw(&viewer, &first);
+        to_second(vm, &first);
+    }
+    let (hwnd, pid) = (viewer.hwnd.load(Ordering::Relaxed), viewer.child.pid);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(300);
+        // SAFETY: reads whether a window of the viewer's own process (checked each time) is still shown.
+        while window_of(hwnd, pid) && unsafe { IsWindowVisible(hwnd as _) } != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }).await;
+    hide_overlays(app, vm);
+    for msg in messages {
+        sent &= send_raw(&viewer, &msg);
+        to_second(vm, &msg);
+    }
     // Home is GpuVM's window, not whichever program was under the picture: only when another program's window covers
     // it (usually it is right under the picture and nothing changes). Plain Win32, on the main thread: Tauri's focus
     // also moves WebView2's focus (with the panel's window closing, that once froze the page), and activating the
@@ -1458,7 +1617,7 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     // Checked again a moment later: Windows hands the foreground on only once the picture's window is gone.
     // Never while the picture is still on screen: a full-screen picture that loses the foreground leaves full screen
     // first, a flash of the picture shrinking.
-    let (a, viewer_pid, picture) = (app.clone(), viewer.child.pid, viewer.hwnd.load(Ordering::Relaxed));
+    let (a, viewer_pid, picture) = (app.clone(), pid, hwnd);
     std::thread::spawn(move || {
         for wait in [0, 300, 500, 700] {
             std::thread::sleep(Duration::from_millis(wait));
@@ -1488,6 +1647,38 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
+// Hidden at once, without the side panel's slide: closing it would grow the picture back first.
+fn hide_overlays(app: &AppHandle, vm: &str) {
+    use tauri::Manager;
+    let open_here = crate::overlay::open_width(app, vm).is_some();
+    crate::overlay::hide_all(app, vm);
+    if open_here {
+        if let Some(panel) = app.get_webview_window(crate::overlay::LABEL) {
+            let _ = panel.emit("viewer-panel", json!({ "open": false, "vm": vm }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod leave_tests {
+    fn kinds(messages: Vec<serde_json::Value>) -> Vec<String> {
+        messages.iter().map(|m| m["type"].as_str().unwrap_or("").to_string()).collect()
+    }
+
+    #[test]
+    fn the_picture_hides_at_its_size_before_a_disconnected_viewer_ends() {
+        assert_eq!(kinds(super::leave_messages(true)), ["hide"]);
+        assert_eq!(kinds(super::leave_messages(false)), ["hide", "quit"]);
+    }
+
+    #[test]
+    fn hiding_the_old_picture_when_switching_machines_goes_through_the_app() {
+        assert_eq!(super::send_route("hide"), super::SendRoute::Home);
+        assert_eq!(super::send_route("quit"), super::SendRoute::Viewer);
+        assert_eq!(super::send_route("place"), super::SendRoute::Refused);
+    }
+}
+
 // A visible, ordinary window of another program (not this app, not the viewer, not a topmost or tool window such as the
 // taskbar) above GpuVM's main window and overlapping it.
 fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
@@ -1497,6 +1688,38 @@ fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
         ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) == 0 && pid != std::process::id() && pid != viewer_pid
             && r.left < m.right && r.right > m.left && r.top < m.bottom && r.bottom > m.top
     })
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    #[test]
+    fn the_picture_takes_the_keyboard_only_from_gpuvm_or_itself() {
+        let (own, viewer, notepad) = (100, 200, 300);
+        assert!(super::keyboard_to_picture(own, own, viewer));
+        assert!(super::keyboard_to_picture(viewer, own, viewer));
+        assert!(super::keyboard_to_picture(0, own, viewer));
+        assert!(!super::keyboard_to_picture(notepad, own, viewer));
+    }
+
+    #[test]
+    fn the_viewer_is_told_not_to_take_the_keyboard_only_when_it_must_not() {
+        use serde_json::json;
+        for kind in ["show", "reveal", "focus"] {
+            assert_eq!(super::keyboard_flag(json!({ "type": kind }), false), json!({ "type": kind, "activate": false }));
+            assert_eq!(super::keyboard_flag(json!({ "type": kind }), true), json!({ "type": kind }));
+        }
+        assert_eq!(super::keyboard_flag(json!({ "type": "quit" }), false), json!({ "type": "quit" }));
+    }
+
+    #[test]
+    fn a_picture_that_leaves_the_keyboard_is_placed_by_the_app_above_gpuvm() {
+        use super::Placement::*;
+        assert_eq!(super::placement(true, true, false), None);
+        assert_eq!(super::placement(true, false, true), None);
+        assert_eq!(super::placement(false, true, false), Some(AboveMain));
+        assert_eq!(super::placement(false, true, true), Some(OnTop));
+        assert_eq!(super::placement(false, false, false), Some(OnTop));
+    }
 }
 
 #[cfg(test)]
@@ -1538,9 +1761,11 @@ pub async fn viewer_show(app: AppHandle, vm: String) -> Result<(), String> {
     allow_raise(&viewer);
     viewer.visible.store(true, Ordering::Relaxed);
     viewer.revealed.store(true, Ordering::Relaxed);
-    if !send_raw(&viewer, &json!({ "type": "show" })) {
+    let keyboard = may_take_keyboard(viewer.child.pid);
+    if !send_raw(&viewer, &keyboard_flag(json!({ "type": "show" }), keyboard)) {
         return Err("The viewer didn't respond.".into());
     }
+    place_shown(&app, &viewer, keyboard, false);
     let hwnd = viewer.hwnd.load(Ordering::Relaxed);
     if viewer.full_now.load(Ordering::Relaxed) && hwnd != 0 && take_raise(&viewer) {
         bring_forward(hwnd, viewer.child.pid);

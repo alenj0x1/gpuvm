@@ -38,6 +38,7 @@ impl H {
         let out: Out = Arc::new(Mutex::new(Box::new(buf.clone())));
         let server = Server::new(fake.clone(), out);
         server.ctx.poll_ms.store(5, std::sync::atomic::Ordering::Relaxed);
+        server.ctx.min_answer_ms.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut h = H { server, fake, buf, next: 0, modern, caps };
         if !modern {
             let r = h.rpc("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": h.caps.clone(),
@@ -520,10 +521,10 @@ fn approvals_off_by_default_and_legacy_elicitation() {
         let id = h.send("tools/call", json!({ "name": "run", "arguments": { "machine": m, "command": "whoami" } }));
         let end = Instant::now() + Duration::from_secs(10);
         let ask = loop {
-            if let Some(a) = h.lines().into_iter().rev().find(|v| v["method"] == "elicitation/create") {
-                if h.lines().iter().filter(|v| v["method"] == "elicitation/create").count() == if expect_ok { 1 } else { 2 } {
-                    break a;
-                }
+            // One read: the question counted must be the one answered.
+            let asks: Vec<Value> = h.lines().into_iter().filter(|v| v["method"] == "elicitation/create").collect();
+            if asks.len() == if expect_ok { 1 } else { 2 } {
+                break asks.last().unwrap().clone();
             }
             assert!(Instant::now() < end);
             std::thread::sleep(Duration::from_millis(2));
@@ -583,15 +584,41 @@ fn review_three_fixes() {
 }
 
 #[test]
+fn a_request_that_runs_out_as_the_agent_withdraws_it_says_it_expired() {
+    let mut h = H::new(false);
+    h.ok("take_machine", json!({ "machine": "work-pc" }));
+    h.fake.with(|s| {
+        s.approval_answer = "pending".into();
+        s.expire_on_revoke = true;
+    });
+    let r = h.err("request_approval", json!({ "machine": "work-pc", "kind": "other", "title": "x", "reason": "y", "waitSeconds": 0 }));
+    assert_eq!(r, "The request expired without an answer.");
+    assert!(h.fake.with(|s| s.calls.iter().any(|c| c == "request.revoke") && s.approvals.values().all(|(_, st)| st == "expired")));
+}
+
+#[test]
 fn closing_stdin_ends_waits_at_once() {
     let mut h = H::new(false);
     let m = h.machine();
     let started = Instant::now();
     h.send("tools/call", json!({ "name": "request_human", "arguments": { "machine": m, "message": "x", "waitSeconds": 1800 } }));
-    std::thread::sleep(Duration::from_millis(50));
+    let asked = Instant::now() + Duration::from_secs(10);
+    while h.fake.with(|s| s.machines.iter().all(|x| x.human_request.is_none())) && Instant::now() < asked {
+        std::thread::yield_now();
+    }
     h.server.finish();
     assert!(started.elapsed() < Duration::from_secs(5), "finish waited {:?}", started.elapsed());
     assert!(h.fake.with(|s| s.connections.is_empty()), "the session was closed");
+}
+
+#[test]
+fn a_call_still_running_after_the_session_closed_opens_no_connection() {
+    let mut h = H::new(false);
+    h.server.finish();
+    assert!(h.fake.with(|s| s.connections.is_empty()));
+    let r = h.tool("list_machines", json!({}));
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(h.fake.with(|s| s.connections.is_empty()), "a connection was opened after the session closed");
 }
 
 #[test]
@@ -764,4 +791,18 @@ fn a_person_s_locked_machine_looks_like_no_machine_to_every_tool() {
     assert!(h.err("take_machine", json!({ "machine": "agent-vault" })).contains("locked with a password"));
     assert!(h.err("release_machine", json!({ "machine": "agent-vault" })).contains("locked with a password"));
     let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn a_request_to_the_person_stays_open_at_least_a_minute_whatever_the_agent_waits() {
+    assert_eq!(Server::new(Arc::new(FakeBroker::new()), Arc::new(Mutex::new(Box::new(Buf::default())))).ctx.min_answer_ms.load(std::sync::atomic::Ordering::Relaxed), 60_000);
+    let mut h = H::new(true);
+    h.ok("take_machine", json!({ "machine": "work-pc" }));
+    h.server.ctx.min_answer_ms.store(400, std::sync::atomic::Ordering::Relaxed);
+    h.fake.with(|s| s.approval_answer = "pending".into());
+    let start = std::time::Instant::now();
+    let late = h.err("request_approval", json!({ "machine": "work-pc", "kind": "other", "title": "x", "reason": "y", "waitSeconds": 0 }));
+    assert!(late.contains("was withdrawn"), "{late}");
+    assert!(start.elapsed() >= std::time::Duration::from_millis(400), "withdrawn after {:?}", start.elapsed());
+    assert_eq!(h.fake.with(|s| s.last_approval["timeoutSec"].clone()), json!(60), "the service is asked to keep it open a minute");
 }

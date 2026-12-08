@@ -21,7 +21,7 @@ import { CreateDialog } from "./CreateDialog";
 import { TitleBar } from "./TitleBar";
 import { ViewerStage, ZOOM_MS, type ViewerPhase } from "./ViewerStage";
 import { closeGoneViewers, leaveViewer, showViewer } from "./viewerStore";
-import { Toasts, humanError, stateText, useToasts, useScrollFade } from "./ui";
+import { Toasts, humanError, logError, stateText, useToasts, useScrollFade } from "./ui";
 import { t, translateModule } from "./i18n";
 import { AgentsView } from "./Agents";
 import { waitingText } from "./jobWords";
@@ -418,10 +418,10 @@ export function App({ embedded = false }: { embedded?: boolean } = {}) {
     let cancelled = false;
     import("@tauri-apps/api/event").then(({ listen }) => listen<{ from: string; to: string }>("viewer-switch", (e) => {
       const { from, to } = e.payload;
-      import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "hide" } }).catch(() => {}));
+      import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "hide" } }).catch((err) => logError(`Hiding ${from} to switch to ${to}: ${humanError(err)}`)));
       setViewing({ vm: from, phase: "leaving" });
       window.setTimeout(() => startJob(to, "Connect-GpuVM", { Name: to }, () => {
-        import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "quit" } }).catch(() => {}));
+        import("@tauri-apps/api/core").then(({ invoke }) => invoke("viewer_send", { vm: from, msg: { type: "quit" } }).catch((err) => logError(`Closing ${from} after switching to ${to}: ${humanError(err)}`)));
       }), ZOOM_MS);
     })).then((fn) => { if (cancelled) fn(); else off = fn; });
     return () => { cancelled = true; off?.(); };

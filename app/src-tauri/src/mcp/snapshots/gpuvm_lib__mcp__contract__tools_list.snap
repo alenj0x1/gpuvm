@@ -1,0 +1,1227 @@
+---
+source: src/mcp/contract.rs
+expression: listed
+---
+{
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List templates"
+      },
+      "description": "List the templates (ready Windows images with the GpuVM agent) and size profiles a disposable machine can be created from.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_templates"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Create disposable machine"
+      },
+      "description": "Create a disposable Windows machine from a template, start it and take it (it is deleted when it shuts down). Waits until the agent inside is ready. Takes a minute or two. Only processors, memory and the GPU can be chosen (4 GB by default, no GPU).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "maximum": 16,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "gpu": {
+            "description": "Share this PC's GPU with the machine for faster graphics (default false). Without it the machine can't reach the PC's graphics driver; ask for it only when the task needs GPU acceleration.",
+            "type": "boolean"
+          },
+          "memoryGB": {
+            "maximum": 64,
+            "minimum": 2,
+            "type": "integer"
+          },
+          "name": {
+            "description": "Optional name (letters, digits, -).",
+            "type": "string"
+          },
+          "task": {
+            "description": "What you are going to do with it, in a few words (shown to the person in GpuVM).",
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "type": "object"
+      },
+      "name": "create_disposable"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List machines"
+      },
+      "description": "List GpuVM machines with their state, whether an agent can use them, who has them and whether the person paused the agent.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "name": "list_machines"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Take machine"
+      },
+      "description": "Take a machine for this connection (one connection per machine), starting it if needed, and wait until its agent is ready.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "task": {
+            "description": "What you are going to do with it, in a few words (shown to the person in GpuVM).",
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "Default 180.",
+            "maximum": 900,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "take_machine"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Release machine"
+      },
+      "description": "Release a machine you took so the person or another agent can use it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "release_machine"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Screenshot"
+      },
+      "description": "Capture the machine's screen as an image. Use the returned image's pixels for every action. `zoom` = [x, y, width, height] in the pixels of a previous screenshot shows that part at higher detail (zoom images are for looking; actions still use the latest full screenshot unless you pass its id).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "delayMs": {
+            "description": "Wait this many ms before capturing (up to 10000), e.g. while a window opens. Use it instead of a `run` of Start-Sleep.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "format": {
+            "enum": [
+              "webp",
+              "png"
+            ],
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "maxHeight": {
+            "description": "Default 800.",
+            "maximum": 2576,
+            "minimum": 64,
+            "type": "integer"
+          },
+          "maxWidth": {
+            "description": "Default 1280.",
+            "maximum": 2576,
+            "minimum": 64,
+            "type": "integer"
+          },
+          "screenshot": {
+            "description": "Screenshot id whose pixels the coordinates refer to (default: the latest full screenshot of this machine).",
+            "type": "integer"
+          },
+          "zoom": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "screenshot"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Click"
+      },
+      "description": "Click at (x, y) in screenshot pixels.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "button": {
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "type": "string"
+          },
+          "count": {
+            "maximum": 3,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "delayMs": {
+            "description": "Wait this many ms after acting before answering and before screenshotAfter (up to 10000), e.g. while a window opens.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "modifiers": {
+            "description": "e.g. 'ctrl' or 'shift+alt'.",
+            "type": "string"
+          },
+          "screenshot": {
+            "description": "Screenshot id whose pixels the coordinates refer to (default: the latest full screenshot of this machine).",
+            "type": "integer"
+          },
+          "screenshotAfter": {
+            "description": "Return a fresh screenshot after the action (saves a call).",
+            "type": "boolean"
+          },
+          "x": {
+            "description": "X in screenshot pixels.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "y": {
+            "description": "Y in screenshot pixels.",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "machine",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "name": "click"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Type text"
+      },
+      "description": "Type text into the focused window (as keystrokes, any characters).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "delayMs": {
+            "description": "Wait this many ms after acting before answering and before screenshotAfter (up to 10000), e.g. while a window opens.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "screenshotAfter": {
+            "description": "Return a fresh screenshot after the action (saves a call).",
+            "type": "boolean"
+          },
+          "text": {
+            "maxLength": 5000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "type"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Press keys"
+      },
+      "description": "Press a key or combination, e.g. 'enter', 'ctrl+s', 'alt+f4', 'win+r', 'ctrl+shift+end'.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "delayMs": {
+            "description": "Wait this many ms after acting before answering and before screenshotAfter (up to 10000), e.g. while a window opens.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "keys": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "repeat": {
+            "maximum": 50,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "screenshotAfter": {
+            "description": "Return a fresh screenshot after the action (saves a call).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "keys"
+        ],
+        "type": "object"
+      },
+      "name": "key"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Scroll"
+      },
+      "description": "Scroll at (x, y): dy > 0 scrolls down, dx > 0 right, in wheel notches.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "delayMs": {
+            "description": "Wait this many ms after acting before answering and before screenshotAfter (up to 10000), e.g. while a window opens.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dx": {
+            "maximum": 50,
+            "minimum": -50,
+            "type": "integer"
+          },
+          "dy": {
+            "maximum": 50,
+            "minimum": -50,
+            "type": "integer"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "screenshot": {
+            "description": "Screenshot id whose pixels the coordinates refer to (default: the latest full screenshot of this machine).",
+            "type": "integer"
+          },
+          "screenshotAfter": {
+            "description": "Return a fresh screenshot after the action (saves a call).",
+            "type": "boolean"
+          },
+          "x": {
+            "description": "X in screenshot pixels.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "y": {
+            "description": "Y in screenshot pixels.",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "machine",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "name": "scroll"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Drag"
+      },
+      "description": "Drag from (x, y) to (toX, toY), or along `path`, or along several `strokes` (each pressed and released on its own: to draw), in screenshot pixels. Moves in between are added so lines come out smooth.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "button": {
+            "enum": [
+              "left",
+              "right",
+              "middle"
+            ],
+            "type": "string"
+          },
+          "delayMs": {
+            "description": "Wait this many ms after acting before answering and before screenshotAfter (up to 10000), e.g. while a window opens.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "durationMs": {
+            "description": "Time for the whole path or all strokes (default: 1500 desktop pixels a second).",
+            "maximum": 60000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "path": {
+            "description": "Points [[x, y], ...] in screenshot pixels, pressed at the first and released at the last.",
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 4000,
+            "minItems": 1,
+            "type": "array"
+          },
+          "screenshot": {
+            "description": "Screenshot id whose pixels the coordinates refer to (default: the latest full screenshot of this machine).",
+            "type": "integer"
+          },
+          "screenshotAfter": {
+            "description": "Return a fresh screenshot after the action (saves a call).",
+            "type": "boolean"
+          },
+          "strokes": {
+            "description": "Several paths.",
+            "items": {
+              "description": "Points [[x, y], ...] in screenshot pixels, pressed at the first and released at the last.",
+              "items": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "maxItems": 4000,
+              "minItems": 1,
+              "type": "array"
+            },
+            "maxItems": 200,
+            "type": "array"
+          },
+          "toX": {
+            "description": "End X.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "toY": {
+            "description": "End Y.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "x": {
+            "description": "Start X.",
+            "minimum": 0,
+            "type": "number"
+          },
+          "y": {
+            "description": "Start Y.",
+            "minimum": 0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "drag"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Act"
+      },
+      "description": "Run several input actions in order, stopping at the first error (coordinates in screenshot pixels).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "description": "One action: {type:'click',x,y,button?,count?,modifiers?} | {type:'move',x,y} | {type:'drag',x,y,toX,toY or path or strokes,button?,durationMs?} | {type:'scroll',x,y,dx?,dy?} | {type:'type',text} | {type:'key',keys,repeat?} | {type:'wait',ms}",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "click",
+                    "move",
+                    "drag",
+                    "scroll",
+                    "type",
+                    "key",
+                    "wait"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "type": "array"
+          },
+          "delayMs": {
+            "description": "Wait this many ms after acting before answering and before screenshotAfter (up to 10000), e.g. while a window opens.",
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "screenshot": {
+            "description": "Screenshot id whose pixels the coordinates refer to (default: the latest full screenshot of this machine).",
+            "type": "integer"
+          },
+          "screenshotAfter": {
+            "description": "Return a fresh screenshot after the action (saves a call).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine",
+          "actions"
+        ],
+        "type": "object"
+      },
+      "name": "act"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "UI tree"
+      },
+      "description": "List the controls of the window in front (UI Automation): id, role, name, box and centre in the pixels of the latest screenshot. Faster and more exact than reading the picture for standard controls.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "interactiveOnly": {
+            "description": "Default true.",
+            "type": "boolean"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "maxNodes": {
+            "description": "Default 150.",
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "ui_tree"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "UI invoke"
+      },
+      "description": "Act on a control from ui_tree by id: invoke (press), toggle, select, expand, or setValue (with value).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "invoke",
+              "toggle",
+              "select",
+              "expand",
+              "setValue"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "description": "The number ui_tree shows first on the control's line.",
+            "type": [
+              "integer",
+              "string"
+            ]
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "ui_invoke"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Run command"
+      },
+      "description": "Run a command in the machine as the standard user `agent` (never administrator) and return its exit code and output. By default `command` is a PowerShell command line; with shell 'none' it is a program and `args` its arguments. With background: true it answers at once with a run id, so you can take screenshots and act while it runs; get its output with run_result.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "background": {
+            "description": "Start it and answer at once with a run id (default false).",
+            "type": "boolean"
+          },
+          "command": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "shell": {
+            "enum": [
+              "powershell",
+              "cmd",
+              "none"
+            ],
+            "type": "string"
+          },
+          "stdin": {
+            "type": "string"
+          },
+          "timeoutSeconds": {
+            "description": "Default 60.",
+            "maximum": 580,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "command"
+        ],
+        "type": "object"
+      },
+      "name": "run"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Command result"
+      },
+      "description": "The exit code and output of a command started with run background: true. Says it is still running unless it ended; waitSeconds waits for the end.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "Default 0 (answer at once).",
+            "maximum": 580,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "runId"
+        ],
+        "type": "object"
+      },
+      "name": "run_result"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Read file"
+      },
+      "description": "Read a file in the agent's home folder in the machine (a path relative to it, like Desktop\\Received\\x.txt, or a full one): text comes back as text, images as an image.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "read_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Write file"
+      },
+      "description": "Write a file in the agent's home folder in the machine (a path relative to it, like Desktop\\Outbox\\report.md, or a full one; replaces it if it exists).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "encoding": {
+            "description": "Default utf8.",
+            "enum": [
+              "utf8",
+              "base64"
+            ],
+            "type": "string"
+          },
+          "intent": {
+            "description": "Optional. What this step does for the task, in a few words, e.g. 'Drawing the moon', 'Installing Blender', 'Saving the report'. Shown to the person over the machine while it runs; write it in the language the person writes to you.",
+            "maxLength": 120,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "content"
+        ],
+        "type": "object"
+      },
+      "name": "write_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Send file to machine"
+      },
+      "description": "Copy a file or folder from this PC into the machine's Desktop\\Received folder. The person must allow it in GpuVM first (this waits for their answer).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "hostPath": {
+            "description": "Full path of a file or folder on this PC.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why you need it in the machine, shown to the person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "hostPath"
+        ],
+        "type": "object"
+      },
+      "name": "send_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Offer file"
+      },
+      "description": "Offer a file from the machine's Desktop\\Outbox folder to the person; it reaches this PC only if they approve it in GpuVM. Optionally wait for their answer.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "note": {
+            "description": "What it is and why, shown to the person.",
+            "type": "string"
+          },
+          "path": {
+            "description": "A file directly in Desktop\\Outbox, e.g. Desktop\\Outbox\\report.md.",
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "Default 0 (don't wait).",
+            "maximum": 900,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "note"
+        ],
+        "type": "object"
+      },
+      "name": "offer_file"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Offer status"
+      },
+      "description": "Whether the person approved or declined an offered file, and where it is on this PC if approved.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "offerId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "offerId"
+        ],
+        "type": "object"
+      },
+      "name": "offer_status"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Create restore point"
+      },
+      "description": "Save a restore point of a normal (not disposable) machine you took, to go back to later. The machine restarts for it.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 60,
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "restore_point_create"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Revert to restore point"
+      },
+      "description": "Return a normal machine you took to a restore point (by id or label). The person must allow it in GpuVM first (this waits for them); how it is now is kept as a new restore point. The machine restarts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "point": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why, shown to the person.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "point"
+        ],
+        "type": "object"
+      },
+      "name": "restore_point_revert"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Destroy disposable machine"
+      },
+      "description": "Shut down and delete a disposable machine you created; everything in it is lost. Other machines can't be destroyed by an agent.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "description": "Destroy even if an offered file is still waiting for the person (it is lost).",
+            "type": "boolean"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "destroy"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Open viewer"
+      },
+      "description": "Open the machine in GpuVM's viewer on this PC so the person can watch and take over. Answers once the person sees the picture (or says why not); the first open of a new machine takes longer.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "How long to wait for the picture. Default 120.",
+            "maximum": 300,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "open_viewer"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Wait for the person"
+      },
+      "description": "Wait until the person hands the machine back after taking control (or after a request_human). Use it instead of asking or retrying when a call says the person has the machine.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "Default 120.",
+            "maximum": 900,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "wait_for_person"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Ask for approval"
+      },
+      "description": "Ask the person, in GpuVM (not in this chat), to allow something high-risk in a machine you took: administrator rights, network access, or something else. Waits for their answer. Restore point reverts ask on their own.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "admin",
+              "network",
+              "other"
+            ],
+            "type": "string"
+          },
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why, in one or two sentences.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Short title, e.g. 'Install GpuVM as administrator'.",
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "Default: the person's approval timeout. The person always gets at least 60 seconds.",
+            "maximum": 1800,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "kind",
+          "title",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "name": "request_approval"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Ask the person"
+      },
+      "description": "Pause and ask the person to do something only a human may do in the machine (a UAC prompt, the lock screen, a password, a payment, a CAPTCHA). The agent stays paused until they press \"Return to agent\"; optionally wait for that.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          },
+          "message": {
+            "description": "What you need them to do, in one or two sentences.",
+            "type": "string"
+          },
+          "waitSeconds": {
+            "description": "Default 0 (return at once).",
+            "maximum": 1800,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "message"
+        ],
+        "type": "object"
+      },
+      "name": "request_human"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Withdraw request to the person"
+      },
+      "description": "Withdraw your pending request_human on a machine when you give up waiting: the pause it caused ends and the machine is yours again (to write a report or destroy it). It can't end a pause the person started themselves.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "machine": {
+            "description": "Machine name (from list_machines or create_disposable).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "type": "object"
+      },
+      "name": "cancel_request"
+    }
+  ]
+}

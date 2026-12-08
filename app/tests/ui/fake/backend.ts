@@ -34,7 +34,7 @@ const APP_NAMES: Record<string, string> = Object.fromEntries(Object.entries(cata
 const APP_DEFAULTS: Record<string, unknown> = {
   log_ui_error: null, pending_agent_view: null, agent_view_taken: null, viewer_is_open: false, viewer_reveal: null, viewer_send: null,
   viewer_list: [], viewer_gone: null, viewer_show: null, viewer_home: null, viewer_covered: { covered: false }, viewer_panel_vm: null,
-  viewer_panel_resize: 340, viewer_panel_close: null, viewer_drop_state: null, viewer_drop_hide: null, capture_state: { last: null, recordingSince: null },
+  viewer_panel_resize: 340, viewer_panel_close: null, viewer_disconnect: null,viewer_drop_state: null, viewer_drop_hide: null, capture_state: { last: null, recordingSince: null },
   capture_folders: { shots: null, videos: null }, capture_open: null, capture_reveal: null, capture_open_folder: null, agent_recordings: [],
   agent_settings_changed: null, agent_dock_request: null, agent_dock_answer: null, agent_dock_resume: null, status_state: null, status_resize: null,
   status_action: null, card_answer: null, clipboard_items: [], clipboard_auto: null, clipboard_send: null, clipboard_clear: null,

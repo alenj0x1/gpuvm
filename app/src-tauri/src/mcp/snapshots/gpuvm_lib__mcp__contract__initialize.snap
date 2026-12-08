@@ -1,0 +1,18 @@
+---
+source: src/mcp/contract.rs
+expression: init
+---
+{
+  "capabilities": {
+    "tools": {
+      "listChanged": false
+    }
+  },
+  "instructions": "GpuVM runs Windows virtual machines on this PC for you to use while the person watches and can take over. Flow: list_templates → create_disposable (or list_machines → take_machine) → screenshot → click/type/key/act → screenshot again to check. Coordinates are pixels of the screenshot you looked at (each screenshot has an id; actions use the latest one unless you pass `screenshot`). Prefer ui_tree + ui_invoke for standard controls and `run` for commands. UAC prompts, the lock screen, passwords and payments are human-only: use request_human. Files go in with send_file/write_file and leave only through offer_file, which the person approves in GpuVM. open_viewer answers once the person sees the picture. If a call says the person took control, call wait_for_person (don't ask in the chat or retry): it answers when they hand the machine back. Give each action a short `intent` (\"Drawing the moon\", \"Installing Blender\"): the person sees it live over the machine.",
+  "protocolVersion": "2025-11-25",
+  "serverInfo": {
+    "name": "gpuvm",
+    "title": "GpuVM",
+    "version": "[version]"
+  }
+}

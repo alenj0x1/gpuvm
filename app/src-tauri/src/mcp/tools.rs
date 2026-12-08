@@ -53,10 +53,15 @@ pub struct Ctx {
     screen_changed: Mutex<HashMap<String, u64>>,
     shot_epoch: Mutex<HashMap<u32, u64>>,
     pub poll_ms: std::sync::atomic::AtomicU64,
+    /// How long a request to the person stays open at least, whatever wait the agent asked for.
+    pub min_answer_ms: std::sync::atomic::AtomicU64,
     control_seen: Mutex<HashMap<String, Option<String>>>,
     runs: Arc<Runs>,
     pub input: InputQueue,
 }
+
+/// The service's own minimum time for the person to answer a request.
+pub const MIN_ANSWER_SECS: u64 = 60;
 
 pub const INPUT_TOOLS: &[&str] = &["click", "type", "key", "scroll", "drag", "act"];
 const MAX_DELAY_MS: i64 = 10_000;
@@ -139,6 +144,7 @@ impl Ctx {
             screen_changed: Mutex::new(HashMap::new()),
             shot_epoch: Mutex::new(HashMap::new()),
             poll_ms: std::sync::atomic::AtomicU64::new(1000),
+            min_answer_ms: std::sync::atomic::AtomicU64::new(MIN_ANSWER_SECS * 1000),
             control_seen: Mutex::new(HashMap::new()),
             runs: Arc::new(Runs::default()),
             input: InputQueue::default(),
@@ -158,6 +164,10 @@ impl Ctx {
         let mut guard = self.connection.lock().unwrap();
         if let Some(c) = guard.as_ref() {
             return Ok(c.clone());
+        }
+        // Checked under the lock disconnect() takes: a call still running after the session closed opens nothing.
+        if self.shutting_down.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("The session with GpuVM is closing.".into());
         }
         let client = self.client.lock().unwrap().clone().unwrap_or_default();
         let reply = self.broker.call("client.connect", json!({ "client": {
@@ -407,7 +417,7 @@ pub fn definitions() -> Vec<Value> {
             schema(json!({ "machine": m(), "offerId": { "type": "string" } }), &["machine", "offerId"]),
             ann("Offer status", true, false, true, false)),
         tool("restore_point_create", "Save a restore point of a normal (not disposable) machine you took, to go back to later. The machine restarts for it.",
-            schema(json!({ "machine": m(), "label": { "type": "string" } }), &["machine"]),
+            schema(json!({ "machine": m(), "label": { "type": "string", "maxLength": 60 } }), &["machine"]),
             ann("Create restore point", false, false, false, false)),
         tool("restore_point_revert", "Return a normal machine you took to a restore point (by id or label). The person must allow it in GpuVM first (this waits for them); how it is now is kept as a new restore point. The machine restarts.",
             schema(json!({ "machine": m(), "point": { "type": "string" }, "reason": { "type": "string", "description": "Why, shown to the person." } }), &["machine", "point"]),
@@ -425,7 +435,7 @@ pub fn definitions() -> Vec<Value> {
             schema(json!({ "machine": m(), "kind": { "type": "string", "enum": ["admin", "network", "other"] },
                 "title": { "type": "string", "description": "Short title, e.g. 'Install GpuVM as administrator'." },
                 "reason": { "type": "string", "description": "Why, in one or two sentences." },
-                "waitSeconds": { "type": "integer", "minimum": 0, "maximum": 1800, "description": "Default: the person's approval timeout." } }), &["machine", "kind", "title", "reason"]),
+                "waitSeconds": { "type": "integer", "minimum": 0, "maximum": 1800, "description": "Default: the person's approval timeout. The person always gets at least 60 seconds." } }), &["machine", "kind", "title", "reason"]),
             ann("Ask for approval", false, false, false, false)),
         tool("request_human", "Pause and ask the person to do something only a human may do in the machine (a UAC prompt, the lock screen, a password, a payment, a CAPTCHA). The agent stays paused until they press \"Return to agent\"; optionally wait for that.",
             schema(json!({ "machine": m(), "message": { "type": "string", "description": "What you need them to do, in one or two sentences." },
@@ -731,8 +741,12 @@ impl Tool<'_> {
         Ok(m)
     }
 
-    fn wait(&self, seconds: u64, mut done: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
-        let end = Instant::now() + Duration::from_secs(seconds);
+    fn wait(&self, seconds: u64, done: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
+        self.wait_for(Duration::from_secs(seconds), done)
+    }
+
+    fn wait_for(&self, span: Duration, mut done: impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
+        let end = Instant::now() + span;
         loop {
             if done()? {
                 return Ok(true);
@@ -1076,6 +1090,7 @@ impl Tool<'_> {
             vec![a]
         };
         opt_int(self.args, "delayMs", 0, MAX_DELAY_MS)?;
+        let after = opt_bool(self.args, "screenshotAfter")? == Some(true);
         let needs_shot = actions.iter().any(|a| matches!(a["type"].as_str(), Some("click" | "move" | "drag" | "scroll")));
         let shot = if needs_shot { Some(self.reference(machine)?) } else { None };
         let converted = actions.iter().enumerate()
@@ -1094,7 +1109,7 @@ impl Tool<'_> {
             summary += &format!(" (coordinates from screenshot {})", s.id);
         }
         self.delay()?;
-        if opt_bool(self.args, "screenshotAfter")? == Some(true) {
+        if after {
             let last = self.ctx.latest_shot(machine, None);
             let (mw, mh) = last.as_ref().map(|s| (Some(s.sent.0.max(s.sent.1)), Some(s.sent.0.max(s.sent.1)))).unwrap_or((None, None));
             let (shot, image) = self.capture(machine, mw, mh, None, None, "webp")?;
@@ -1400,7 +1415,7 @@ impl Tool<'_> {
 
     fn approval_with(&self, machine: &str, kind: &str, title: &str, reason: &str, wait: u64, extra: Value) -> Result<String, String> {
         let mut args = json!({ "kind": kind, "title": cap_to(title.to_string(), 120),
-            "reason": cap_to(reason.to_string(), 500), "timeoutSec": wait.max(30) });
+            "reason": cap_to(reason.to_string(), 500), "timeoutSec": wait.max(MIN_ANSWER_SECS) });
         if let (Some(a), Value::Object(e)) = (args.as_object_mut(), extra) {
             a.extend(e);
             if kind == "send" {
@@ -1410,10 +1425,12 @@ impl Tool<'_> {
         let r = self.broker("approval.request", machine, args)?;
         let id = r.data["requestId"].as_str().ok_or("GpuVM didn't return a request id.")?.to_string();
         let mut state = String::from("pending");
-        self.wait(wait, || {
+        let least = Duration::from_millis(self.ctx.min_answer_ms.load(std::sync::atomic::Ordering::Relaxed));
+        self.wait_for(Duration::from_secs(wait).max(least), || {
             state = self.broker("approval.get", machine, json!({ "requestId": id }))?.data["state"].as_str().unwrap_or("pending").to_string();
             Ok(state != "pending")
         })?;
+        let expired = || Err("The request expired without an answer.".to_string());
         match state.as_str() {
             "allowed" => Ok(id),
             "denied" => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
@@ -1423,11 +1440,12 @@ impl Tool<'_> {
                     Err(_) => match self.broker("approval.get", machine, json!({ "requestId": id }))?.data["state"].as_str() {
                         Some("allowed") => Ok(id),
                         Some("denied") => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
+                        Some("expired") => expired(),
                         _ => Err(format!("The person hasn't answered in GpuVM yet (request {id}); try again later.")),
                     },
                 }
             }
-            _ => Err("The request expired without an answer.".into()),
+            _ => expired(),
         }
     }
 
@@ -1503,6 +1521,7 @@ impl Tool<'_> {
         let machine = self.machine()?;
         // Only a machine this connection took: the viewer can start or resume a machine.
         self.mine(machine)?;
+        let wait = opt_int(self.args, "waitSeconds", 0, 300)?.unwrap_or(120) as u64;
         let key = machine.to_lowercase();
         let state_of = || -> (String, u64) {
             let all = crate::viewer::read_viewer_states();
@@ -1515,7 +1534,6 @@ impl Tool<'_> {
         if before.0 == "picture" {
             return Ok(text(format!("GpuVM's viewer already shows {machine} to the person.")));
         }
-        let wait = opt_int(self.args, "waitSeconds", 0, 300)?.unwrap_or(120) as u64;
         let mut last = String::new();
         let done = self.wait(wait, || {
             let (state, at) = state_of();
@@ -1595,6 +1613,7 @@ impl Tool<'_> {
                 if r.data["resumed"] == false {
                     Ok(text(format!("Withdrew your request on {machine}; it is still paused for another reason.")))
                 } else {
+                    self.note_control(machine, None);
                     Ok(text(format!("Withdrew your request; {machine} is yours again. Take a fresh screenshot before acting: the person may have done part of it.")))
                 }
             }

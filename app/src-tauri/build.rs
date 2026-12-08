@@ -2,7 +2,7 @@ fn main() {
     let windows = tauri_build::WindowsAttributes::new().app_manifest(include_str!("manifests/invoker.manifest"));
     let commands = tauri_build::AppManifest::new().commands(&[
         "ps", "job", "admin_prompts", "card_answer",
-        "viewer_send", "viewer_is_open", "viewer_home", "viewer_show", "viewer_list", "viewer_reveal", "viewer_covered",
+        "viewer_send", "viewer_is_open", "viewer_home", "viewer_disconnect", "viewer_show", "viewer_list", "viewer_reveal", "viewer_covered",
         "viewer_panel_resize", "viewer_panel_close", "viewer_panel_vm",
         "transfer_start", "transfer_cancel", "transfer_list", "viewer_drop_hide", "viewer_drop_state",
         "clipboard_items", "clipboard_send", "clipboard_auto", "clipboard_clear", "copy_secret",
