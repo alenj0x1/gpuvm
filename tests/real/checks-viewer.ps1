@@ -525,6 +525,10 @@ function Test-PausedPicture($S) {
             Save-Bitmap (& $grab) 'resumed-picture'
             $x = Get-AgentShot $S; Start-Sleep -Milliseconds 800; $y = Get-AgentShot $S
             $cover += "; the machine's own screenshots changed $('{0:P2}' -f (Get-SampleChange $x.Bitmap $y.Bitmap)); state $((Get-Machines | Where-Object name -eq $S.Vm).state)"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $late = Wait-For { $c = Get-SampleChange (& $grab) ($(Start-Sleep -Milliseconds 800; & $grab)); if ($c -gt 0.002) { $c } } 30 500
+            $cover += "; the picture $(if ($late) { "moved again $([int]$sw.Elapsed.TotalSeconds + 15) s after Resume" } else { 'was still 45 s after Resume' })"
+            Set-Content -LiteralPath (Join-Path $S.Out 'viewer-paused-picture.log') -Value (Get-ViewerLog $S.Vm)
         }
         Pass R64 (-not $err -and -not $err2 -and $moving -gt 0.002 -and $still -ge 0 -and $still -le 0.0005 -and $again) ("console in the machine: {4}; moving before: {0:P2}; paused: {1:P2}; resumed: {2}{3}{5}" -f $moving, $still, $(if ($again) { '{0:P2}' -f $again } else { 'still' }), $(if ($err -or $err2) { "; $err $err2" }), $console, $cover)
     }
