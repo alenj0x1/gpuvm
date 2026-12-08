@@ -124,7 +124,8 @@ node tools/screenshots/shoot.mjs  # screenshots for the README, docs and website
 npm --prefix app run tauri build  # installer in app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # the service's tests
 cargo test --manifest-path app/src-tauri/Cargo.toml  # the app's tests
-pwsh -File tests/e2e/run.ps1     # end-to-end suite of the installed app (required to release)
+python tests/layers.py            # fast test layers: the UI on sample data, the service on a fake Hyper-V, the MCP contract
+pwsh -File tests/real/run.ps1     # real layer: the installed app on real machines (elevated; a release needs every layer)
 npm --prefix docs run dev         # documentation site
 node scripts/site/changelog.mjs   # website (site/): what's new, from the changelogs
 npm --prefix app run build:embed  # website: the app's live components (site/assets/embed.js)

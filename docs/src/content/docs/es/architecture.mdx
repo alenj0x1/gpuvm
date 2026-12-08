@@ -21,7 +21,7 @@ import { adminPrompt, architecture, hcs, viewer } from '../../../diagrams';
 | `streaming/components.json` | Versiones, URLs y SHA-256 de los componentes de streaming y de ViGEmBus. |
 | `viewer/` | Compilación del visor de GpuVM, del repositorio aparte [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) (no se versiona aquí); el instalador la incluye. |
 | `labs/` | [Laboratorios](/docs/es/labs/). |
-| `tests/e2e/` | Suite de punta a punta que maneja la app instalada. |
+| `tests/` | Las capas de pruebas: `layers.py` corre la interfaz con datos de ejemplo (`app/tests/ui`), el servicio con un Hyper-V falso y el contrato MCP de la app; `real/` corre la app instalada con máquinas reales. |
 
 ## Los comandos del servicio
 
@@ -191,10 +191,18 @@ Una máquina con [bloqueo con contraseña](/docs/es/lock/) guarda su carpeta (di
 ## Pruebas
 
 ```powershell
-cargo test --manifest-path app/host/Cargo.toml        # el servicio: comandos, perfiles, máquinas, entradas de los scripts del invitado
-cargo test --manifest-path app/src-tauri/Cargo.toml   # la app, la consola y el servidor MCP
-npm --prefix app run build                             # la interfaz
-pwsh -File tests/e2e/run.ps1                           # la app instalada, de punta a punta
+python tests/layers.py                 # las tres capas rápidas: ui, host y app
+python tests/layers.py --repeat 10     # cada una diez veces seguidas
+pwsh -File tests/real/run.ps1          # la app instalada con máquinas reales (como administrador)
 ```
 
-Las pruebas unitarias cubren perfiles, `unattend.xml`, la copia del driver, el uso compartido de la GPU, las máquinas desechables, las plantillas, los catálogos, la verificación de componentes, las credenciales de streaming, el emparejamiento y `sunshine.conf`, y no necesitan administrador. La suite de punta a punta maneja la app instalada como una persona y un agente, y llama a `gpuvm.com` para preparar y limpiar.
+| Capa | Qué corre | Qué reemplaza |
+|---|---|---|
+| `ui` | La interfaz de producción en Edge con Playwright (`app/tests/ui`) | El servicio, con uno falso que guarda en memoria las máquinas de todo un PC |
+| `host` | Las pruebas del servicio con `--features fake-platform` (`app/host`) | El Host Compute Service de Hyper-V, las redes y los discos, en memoria |
+| `app` | Las pruebas del crate de la app (`app/src-tauri`): agentes, el contrato MCP, el estado del visor | El servicio, con un intermediario falso |
+| `real` | `tests/real/run.ps1`: la GPU compartida, el visor, el mouse y el teclado reales, las notificaciones y el aviso de administrador de Windows, los puntos de restauración, la red | Nada: una máquina con GPU y una pequeña que se conserva, borradas al final |
+
+Una capa cuenta solo si pasó sin fallos y sin pruebas intermitentes, en un commit sin cambios sin guardar (`tests/.layers-pass.json`). `scripts/release.py` rechaza un commit al que le falte alguna capa o que aún tenga una prueba marcada como error conocido de la app.
+
+Las capas rápidas no necesitan administrador y dejan el PC usable mientras corren. La capa real maneja la app instalada como una persona y un agente, nunca toca las máquinas de la persona (se detiene antes de empezar si hay una encendida) y guarda las pruebas de cada corrida (capturas, las respuestas del servicio, los registros) en una carpeta dentro de `%TEMP%`.

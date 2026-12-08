@@ -56,3 +56,5 @@ app/guest-glbridge-obj/
 app/tests/ui/.build/
 app/test-results/
 app/playwright-report/
+tests/real/.installed.json
+tests/real/.last-run.json
