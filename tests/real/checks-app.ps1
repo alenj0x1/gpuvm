@@ -1,7 +1,7 @@
 # The app around the picture: its pages and settings, the title bar, the Library, the tray, the time an agent's
 # request waits for an answer, the service started and stopped from Settings, and what is left on screen.
 
-$script:CheckIds['R71'] = 'overlays: with the notices placed at the top, the agent''s notch shows in the top third of the picture'
+$script:CheckIds['R71'] = 'overlays: the agent''s notch shows on the picture where the person placed the notices'
 $script:CheckIds['R72'] = 'no flash: each page of the app opens within 3 s without a white or black flash or a captioned window'
 $script:CheckIds['R73'] = 'no flash: switching the theme and back'
 $script:CheckIds['R74'] = 'no flash: a request''s dock appearing over the picture'
@@ -208,11 +208,15 @@ function Restore-TimeToAnswer($S) {
     else { Write-Real "     the time to answer couldn't be put back to $($S.Slider.Seconds) s (now $(Get-AgentTimeout) s)" }
 }
 
-function Get-PieceOffset {
+# Where Settings > Appearance shows the notices piece, as a fraction of the room it can move in (0 top, 1 bottom).
+function Get-PieceFraction {
     $p = Find-One (Get-MainElement) '' '^(Status notices|Avisos de estado)$' '\bpl-piece\b'
     if (-not $p) { return $null }
     $s = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($p)
-    if ($s -and $s.Current.ClassName -match '\bpl-stage\b') { [int]($p.Current.BoundingRectangle.Y - $s.Current.BoundingRectangle.Y) } else { $null }
+    if (-not $s -or $s.Current.ClassName -notmatch '\bpl-stage\b') { return $null }
+    $pr = $p.Current.BoundingRectangle; $sr = $s.Current.BoundingRectangle
+    if ($sr.Height -le $pr.Height) { return $null }
+    [Math]::Round(($pr.Y - $sr.Y) / ($sr.Height - $pr.Height), 3)
 }
 
 # With no agent holding the machine, a click on the picture holds the mouse for games (the machine's "capture" mouse);
@@ -231,7 +235,7 @@ function Test-GameMouse($S) {
 
 function Test-TimeToAnswer($S) {
     $S | Add-Member -NotePropertyName Slider -NotePropertyValue $null -Force
-    $s2 = $null; $released = $false; $moved = $false; $recommended = '^(Recommended places|Lugares recomendados)$'
+    $s2 = $null; $released = $false
     if (-not (Wait-PersonQuiet 5 60)) {
         foreach ($id in 'R53', 'R71', 'R74', 'R96', 'R97') { NotRun $id $script:CheckIds[$id] 'the mouse or keyboard was in use for a minute' }
         return
@@ -247,36 +251,25 @@ function Test-TimeToAnswer($S) {
         }
         $min = Wait-For { (Get-AgentTimeout) -eq 60 } 20 1000
 
-        $notices = Read-Pref 'notices'
-        $atRecommended = $notices -and -not (Find-One (Get-MainElement) 'Button' $recommended)
-        $top = $null
-        if ($atRecommended) {
+        # The notices stay where the person placed them: the agent's notch must show at that place on the picture.
+        if (Read-Pref 'notices') {
             $null = Set-Pref $S 'notices' 'Notices over the picture'
-            $from = Wait-For { Get-PieceOffset } 3
-            $piece = Find-One (Get-MainElement) '' '^(Status notices|Avisos de estado)$' '\bpl-piece\b'
-            if ($piece -and $null -ne $from) {
-                Show-Element $piece
-                $null = Show-Main
-                $r = $piece.Current.BoundingRectangle
-                $x = [int]($r.X + $r.Width / 2); $y = [int]($r.Y + $r.Height / 2)
-                if ([RealWin]::RootAt($x, $y) -eq (Get-App).Main) { [RealMore]::Drag($x, $y, $x, $y - $from - 6); Start-Sleep -Milliseconds 700; $moved = $true }
-                $top = Get-PieceOffset
-            }
+            $piece = Wait-For { Find-One (Get-MainElement) '' '^(Status notices|Avisos de estado)$' '\bpl-piece\b' } 3
+            if ($piece) { Show-Element $piece }
+            $want = Wait-For { Get-PieceFraction } 3
             $o = Invoke-Tool $S.Mcp 'open_viewer' @{ machine = $S.Vm; waitSeconds = 120 } 140
-            $intent = "Notch on top $($S.Tag)"
+            $intent = "Notch in place $($S.Tag)"
             $id = Start-Tool $S.Mcp 'run' @{ machine = $S.Vm; command = 'Start-Sleep -Seconds 6'; intent = $intent }
             $n = Wait-Notch ([regex]::Escape($intent)) 8
             $v = Get-Viewer
-            $ok = $moved -and $null -ne $top -and $top -le 2 -and $n -and $v -and ($n.Y + $n.H / 2) -lt ($v.Y + $v.H / 3)
-            Pass R71 ([bool]$ok) "piece offset $from -> $top px; open_viewer: $($o.Text); $(if ($n -and $v) { "notch y $($n.Y)+$($n.H), picture y $($v.Y)+$($v.H)" } else { "notch: $([bool]$n), viewer: $([bool]$v)" })"
+            $got = if ($n -and $v -and $v.H -gt $n.H) { [Math]::Round(($n.Y - $v.Y) / ($v.H - $n.H), 3) }
+            # The notch moves aside by the dock's height when they would overlap, a few hundredths of the picture.
+            $ok = $null -ne $want -and $null -ne $got -and [Math]::Abs($got - $want) -le 0.08
+            Pass R71 $ok "the person's place: $want of the height; the agent's notch: $got; open_viewer: $($o.Text); $(if ($n -and $v) { "notch y $($n.Y)+$($n.H), picture y $($v.Y)+$($v.H)" } else { "notch: $([bool]$n), viewer: $([bool]$v)" })"
             $null = Read-Tool $S.Mcp $id 20
-            if ($moved -and (Open-Settings $script:Tabs.Look)) {
-                $null = Use-Element (Find-One (Get-MainElement) 'Button' $recommended)
-                $moved = -not (Wait-For { -not (Find-One (Get-MainElement) 'Button' $recommended) } 3)
-                if (-not $moved) { $S.Restore.Add('notices back at the recommended places') }
-            }
+            $null = Restore-Pref $S 'notices'
         }
-        else { NotRun R71 $script:CheckIds['R71'] "the notices are where the person put them ($(if ($notices) { Get-Label $notices } else { 'not readable' })); a drag can't put them back exactly" }
+        else { Pass R71 $false 'Settings > Appearance: where the notices show isn''t readable' }
 
         # A second agent asks for the machine the run's agent lends it; nobody answers.
         $o = Invoke-Tool $S.Mcp 'open_viewer' @{ machine = $S.Vm; waitSeconds = 120 } 140
@@ -305,7 +298,6 @@ function Test-TimeToAnswer($S) {
             $back = Read-Tool $S.Mcp $id 60
             if ($back.Text -notmatch 'You have') { Write-Real "     the run's agent didn't get the machine back: $($back.Text)" }
         }
-        if ($moved -and (Open-Settings $script:Tabs.Look)) { $null = Use-Element (Find-One (Get-MainElement) 'Button' $recommended) }
         $null = Restore-Pref $S 'notices'
         Restore-TimeToAnswer $S
     }
@@ -455,24 +447,42 @@ function Test-Tray($S) {
 
 function Get-ServiceText { [regex]::Match((Get-Texts (Get-MainElement)), '(Running|En marcha|Stopped|Detenido|Starting|Iniciando|Stopping|Deteniendo|Not installed|No instalado)[^|]*').Value }
 
+# How Windows starts the service, read from its registry key: 'auto', 'delayed-auto', 'demand' or 'disabled'.
+function Get-ServiceStart {
+    $k = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\GpuVM' -ErrorAction SilentlyContinue
+    if (-not $k) { return $null }
+    switch ([int]$k.Start) { 2 { if ($k.DelayedAutostart -eq 1) { 'delayed-auto' } else { 'auto' } } 3 { 'demand' } 4 { 'disabled' } default { $null } }
+}
+
+function Set-ServiceStart([string]$Mode) {
+    $null = & sc.exe config GpuVM start= $Mode
+    (Get-ServiceStart) -eq $Mode
+}
+
 function Test-ServiceStopStart($S) {
     $on = @(Get-Machines | Where-Object { [string]$_.state -ne 'Off' } | ForEach-Object name)
     if ($on.Count) { Pass R91 $false "machines still on: $($on -join ', ')"; return }
     $was = Read-Pref 'service'
     if (-not $was) { Pass R91 $false 'Settings > Service: the mode isn''t readable'; return }
-    if ($was -match 'Windows') { NotRun R91 $script:CheckIds['R91'] 'the service starts with Windows: switching it to Manual needs administrator permission'; return }
+    # With Windows, choosing Manual in GpuVM asks for administrator permission: the run, already elevated, changes
+    # how Windows starts the service itself, GpuVM follows it, and the person's start mode is put back after.
+    $start = Get-ServiceStart
+    $withWindows = $start -match 'auto'
     $stopped = $false
     try {
+        if ($withWindows -and -not ((Set-ServiceStart 'demand') -and (Wait-For { (Read-Pref 'service') -match 'With GpuVM|Con GpuVM' } 10 1000))) {
+            Pass R91 $false "the service still starts with Windows after switching it to demand ($(Get-ServiceStart))"; return
+        }
         $err = Set-Pref $S 'service' 'Manual'
         $stop = Wait-For { Find-One (Get-MainElement) 'Button' '^(Stop|Detener)$' } 5
         $stopped = Use-Element $stop
         $ui = Wait-For { $t = Get-ServiceText; if ($t -match 'Stopped|Detenido') { $t } } 60 1000
         $down = Wait-For { (Get-Service GpuVM).Status -eq 'Stopped' } 60 1000
-        $start = Wait-For { Find-One (Get-MainElement) 'Button' '^(Start|Iniciar)$' } 5
-        $pressed = Use-Element $start
+        $startButton = Wait-For { Find-One (Get-MainElement) 'Button' '^(Start|Iniciar)$' } 5
+        $pressed = Use-Element $startButton
         $up = Wait-For { (Get-Service GpuVM).Status -eq 'Running' } 60 1000
         $ui2 = Wait-For { $t = Get-ServiceText; if ($t -match 'Running|En marcha') { $t } } 30 1000
-        Pass R91 (-not $err -and $stopped -and $ui -and $down -and $pressed -and $up -and $ui2) "$(if ($err) { "$err; " })Stop: GpuVM says '$ui', Windows $(if ($down) { 'Stopped' } else { (Get-Service GpuVM).Status }); Start: Windows $((Get-Service GpuVM).Status), GpuVM says '$ui2'"
+        Pass R91 (-not $err -and $stopped -and $ui -and $down -and $pressed -and $up -and $ui2) "$(if ($withWindows) { "started with Windows ($start), switched to demand for the check; " })$(if ($err) { "$err; " })Stop: GpuVM says '$ui', Windows $(if ($down) { 'Stopped' } else { (Get-Service GpuVM).Status }); Start: Windows $((Get-Service GpuVM).Status), GpuVM says '$ui2'"
     }
     finally {
         if ((Get-Service GpuVM).Status -ne 'Running') {
@@ -481,6 +491,11 @@ function Test-ServiceStopStart($S) {
             if (-not (Wait-For { (Get-Service GpuVM).Status -eq 'Running' } 40 1000)) { try { Start-Service GpuVM } catch { } }
         }
         $null = Restore-Pref $S 'service'
+        if ($withWindows) {
+            $back = (Set-ServiceStart $start) -and (Wait-For { (Read-Pref 'service') -match 'With Windows|Con Windows' } 10 1000)
+            if ($back) { $S.Restore.Add("the service starts with Windows again ($start)") }
+            else { Write-Real "     the service couldn't be set back to start with Windows ($start); now: $(Get-ServiceStart)" }
+        }
         $null = Open-Side '^(Home|Inicio)$'
     }
 }

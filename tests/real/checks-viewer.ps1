@@ -157,6 +157,31 @@ function Open-Panel {
     Wait-For { $p = Get-Panel; if ($p -and (Get-PanelWidget '^(Actions|Acciones)$')) { $p } } 8
 }
 
+# A copy of every format on the PC's clipboard; $null when one can't be read back.
+function Save-PcClipboard {
+    try {
+        $src = [Windows.Forms.Clipboard]::GetDataObject()
+        $formats = if ($src) { @($src.GetFormats($false)) } else { @() }
+        $copy = [Windows.Forms.DataObject]::new()
+        foreach ($f in $formats) {
+            $d = $src.GetData($f, $false)
+            if ($null -eq $d) { return $null }
+            $copy.SetData($f, $false, $d)
+        }
+        [pscustomobject]@{ Data = $copy; Formats = $formats }
+    } catch { $null }
+}
+
+# Puts the copy back and reads which formats the clipboard holds then; $true when they're the same.
+function Restore-PcClipboard($Saved) {
+    try {
+        if ($Saved.Formats.Count) { [Windows.Forms.Clipboard]::SetDataObject($Saved.Data, $true, 5, 200) } else { [Windows.Forms.Clipboard]::Clear() }
+        $now = [Windows.Forms.Clipboard]::GetDataObject()
+        $has = if ($now) { @($now.GetFormats($false)) } else { @() }
+        (@($Saved.Formats | Sort-Object) -join '|') -eq (@($has | Sort-Object) -join '|')
+    } catch { $false }
+}
+
 # ---------- the person's moment with the picture: every check that needs their real mouse and keyboard on it
 
 $script:PictureIds = 'R16', 'R17', 'R18', 'R46', 'R47', 'R48', 'R49', 'R50', 'R51', 'R54', 'R57', 'R58', 'R59', 'R60', 'R61', 'R62', 'R63', 'R65', 'R66', 'R67', 'R68', 'R69', 'R70', 'R75', 'R77'
@@ -177,11 +202,7 @@ function Test-PersonInput($S) {
     $null = Invoke-Guest $S ([string]::Format([cultureinfo]::InvariantCulture, 'Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace G -Name W -MemberDefinition ''[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool r);''; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $h = (Get-Process notepad | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1).MainWindowHandle; [G.W]::MoveWindow($h, [int]($b.Width * {0}), [int]($b.Height * {1}), [int]($b.Width * {2}), [int]($b.Height * {3}), $true)', $nx[0], $ny[0], ($nx[1] - $nx[0]), ($ny[1] - $ny[0]))) 30
     Set-FocusPoint $fx $fy
     $clipText = "real-clip-$tag"
-    $clipWas = $null; $clipOk = $true
-    try {
-        $clipWas = [Windows.Forms.Clipboard]::GetText()
-        $clipOk = [Windows.Forms.Clipboard]::ContainsText() -or -not [Windows.Forms.Clipboard]::GetDataObject().GetFormats().Count
-    } catch { $clipOk = $false }
+    $clipWas = Save-PcClipboard; $clipOk = $null -ne $clipWas
     $drop = Join-Path ([IO.Path]::GetTempPath()) "real-drop-$tag.txt"
     [IO.File]::WriteAllText($drop, "real-dropped-$tag")
     $explorer = $null; $down = $false
@@ -446,7 +467,7 @@ function Test-PersonInput($S) {
             $on = Wait-For { $t = (Invoke-Guest $S 'Get-Clipboard -Raw' 30).Text; if ($t -match [regex]::Escape($clipText)) { $t } } 15 1000
             Pass R62 ($listed -and $pasted -and $on) "listed: $([bool]$listed); Paste: $(if ($paste) { $paste.Current.Name } else { 'no button' }); on the machine's clipboard: $([bool]$on)"
         }
-        else { NotRun R62 $script:CheckIds['R62'] 'the PC''s clipboard holds something other than text, which can''t be put back as it was' }
+        else { NotRun R62 $script:CheckIds['R62'] 'something on the PC''s clipboard can''t be read back, so it couldn''t be put back as it was' }
         Close-GuestApps $S
 
         # The viewer's log of the person's moment goes with its sandbox: kept before the viewer ends.
@@ -475,7 +496,7 @@ function Test-PersonInput($S) {
         if ($down) { [RealMore]::Up() }
         Close-Explorer $explorer
         if (Get-Panel) { $null = Close-Panel }
-        if ($clipOk) { try { if ($clipWas) { Set-Clipboard -Value $clipWas } else { [Windows.Forms.Clipboard]::Clear() } } catch { } }
+        if ($clipOk -and -not (Restore-PcClipboard $clipWas)) { Write-Real "     the PC's clipboard couldn't be put back as it was ($($clipWas.Formats -join ', '))" }
         Remove-Item -LiteralPath $drop -Force -ErrorAction SilentlyContinue
         if (Test-Paused $S) { $null = Send-HandBack $S }
         Set-FocusPoint

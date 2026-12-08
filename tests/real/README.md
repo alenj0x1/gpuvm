@@ -71,7 +71,7 @@ keeps the frames before and after the flash, and the viewer's log of the picture
 | R46–R55 | The person's picture: a click gives it the keyboard; Ctrl+Alt+Shift+P (screenshot), R (an H.264 video), X (full screen and back), C (frees the mouse held for games), G (the side panel at the picture's right edge), B (a clip of the last 30 s when on, "turn it on" when off), H with "Disconnect it" (the viewer ends); Actions' full screen (the panel follows) and Disconnect (open_viewer brings it back in front) | Real keys read by the real viewer, real files in Pictures and Videos, the pointer's real clip |
 | R56 | A machine without a GPU shows its picture, in 4:2:0 decoded by this PC's GPU | The real encoder on the guest's CPU |
 | R57–R64 | Hovering never takes control; the person's typing reaches Notepad; a key while the agent works takes control and doesn't reach the machine; an administrator prompt with the picture on screen is answered in it (Escape, no consent.exe left); a file dragged from Explorer arrives; the Clipboard and Capture widgets; a paused machine's picture stands still and moves again once resumed | Real mouse and keyboard, the guest's secure desktop, Windows' drag and drop and clipboard |
-| R65–R71 | What is drawn over the picture: the agent's, the control and the recording notches (dark, no pale box), only the agent's cursor where it clicked, the notch staying put when the panel opens, Take control reachable after the panel closes, the notch at the top when the notices are placed there | Pixels on the real screen and real window stacking |
+| R65–R71 | What is drawn over the picture: the agent's, the control and the recording notches (dark, no pale box), only the agent's cursor where it clicked, the notch staying put when the panel opens, Take control reachable after the panel closes, the agent's notch where the person placed the notices | Pixels on the real screen and real window stacking |
 | R72–R79 | No white or black flash and no captioned window: pages opening (within 3 s), the theme switching, a dock appearing, the panel closing, going Home, the viewer closing, the agent destroying its machine (nothing of it left); at the end no captioned window and GpuVM responds | DWM and WebView2 drawing real windows, filmed |
 | R80–R85 | Games mode in the machine's Windows: applied with a restart, NVIDIA's nvapi kept as nvapi64_orig.dll and NGXCore pointing to HostDriverStore, OpenGL and Vulkan files kept (64 and 32 bit), OpenGL drawing on the NVIDIA GPU, pairing off, processors awake, games.json and the updater's firewall rule following NVIDIA updates (no restart); Off puts NVIDIA's files back and leaves nothing | The real driver files the GPU partition brings, read in the guest (and as SYSTEM through GpuVM's host) |
 | R86–R87 | The machine's copy of Windows got its own password when it was made, it isn't in the registry as plain text, and the machine still signs in by itself | The guest's real accounts and registry |
@@ -80,9 +80,8 @@ keeps the frames before and after the flash, and the viewer's log of the picture
 
 Real input (the person's mouse and keyboard) is used in five short moments, each after the run's wait for five quiet
 seconds: the picture moment (R16–R18, R46–R70 except R53, R56, R64 and R71: clicks, keys, hovering, a drag from Explorer),
-the Deny on the administrator card (R21), the Settings moment (the Time to answer slider's keys; when the notices are
-at their recommended places, the drag that puts them at the top; with no agent holding the machine, a click on the
-picture that holds the mouse for games and Ctrl+Alt+Shift+C that frees it), the picture back (Ctrl+Alt+Shift+B and H),
+the Deny on the administrator card (R21), the Settings moment (the Time to answer slider's keys; with no agent
+holding the machine, a click on the picture that holds the mouse for games and Ctrl+Alt+Shift+C that frees it), the picture back (Ctrl+Alt+Shift+B and H),
 and the tray (clicks on its icon and menu). Everything else that needs the app's buttons goes through UI Automation: the
 docks' Allow, the panel's widgets, Settings' radio buttons, the machine page's Games options (the console refuses
 games mode: it is the person's to change), the title bar, the Library; the console's delete confirmation (a Win32
@@ -90,11 +89,12 @@ dialog that .NET's UI Automation can't invoke) gets its Yes through the dialog's
 
 The person's settings a check needs changed are read first and put back at the end of that check, and again in the
 run's `finally` if a check stopped: the last 30 s, going Home from a machine, closing the window, machines on quit,
-administrator prompts after quitting, the theme, the notices' placement, the service's start mode and the time to
-answer. The run prints which it put back. Two things it never changes: a service that starts with Windows (switching
-it to Manual needs administrator permission, so R91 is NOTRUN) and notices the person placed themselves (a drag can't
-put them back exactly, so R71 is NOTRUN; "Recommended places" in Settings > Appearance makes it runnable). The PC's
-clipboard is put back as it was; when it holds something other than text, R62 is NOTRUN.
+administrator prompts after quitting, the theme, whether the notices show over the picture, the service's mode
+and the time to answer. The run prints which it put back. Where the person placed the notices is never moved: R71
+checks the agent's notch shows at that place. A service that starts with Windows is switched to start on demand by
+the elevated run itself (from GpuVM it would ask for administrator permission) and set back to how it started, delayed
+or not. The PC's clipboard is copied with every format it holds and put back as it was; when a format can't be read
+back, R62 is NOTRUN.
 
 ## How long it takes
 
