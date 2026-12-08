@@ -606,6 +606,7 @@ pub fn power_off_to_delete(m: &mut Machine) -> Result<(), String> {
 
 // The disk is never mounted after a power-off: the guest's agent turns automatic repair off again at its next boot.
 fn power_off_then(m: &mut Machine) -> Result<(), String> {
+    let _turn = crate::core::power::off_turn(&m.system_id());
     let mut result = Ok(());
     if let Ok(sys) = ops::System::open(&m.system_id()) {
         if let Err(e) = sys.terminate() {
@@ -620,6 +621,17 @@ fn power_off_then(m: &mut Machine) -> Result<(), String> {
             return result;
         }
         wait_gone(&m.system_id());
+    }
+    // Another power-off may have run while this one waited for its turn: the record says what is still held.
+    match fs::read_to_string(m.dir.join(RECORD)) {
+        Ok(text) => {
+            if let Some(saved) = serde_json::from_str::<Value>(&text).ok().and_then(|v| Machine::from_json(&m.dir, &v).ok()) {
+                m.endpoint = saved.endpoint;
+            }
+        }
+        // Deleted meanwhile: its deletion turned it off and let go of all it held.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return result,
+        Err(_) => {}
     }
     if let Some(id) = m.endpoint.take() {
         net::free_port(&id);

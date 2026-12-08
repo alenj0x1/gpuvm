@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- Turning off a disposable machine could leave an error in the service's log when the app deleted the machine while it was still going off. A machine's power-off and its deletion now take turns.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added
