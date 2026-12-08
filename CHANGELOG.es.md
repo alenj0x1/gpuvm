@@ -8,10 +8,18 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ## [Sin publicar]
 
+### Corregido
+- Detener el servicio de GpuVM desde **Ajustes** ya no anota «El servicio de GpuVM se está deteniendo/está detenido» como errores en el registro de GpuVM ni en el informe de diagnóstico: es un estado que elegiste, no un error.
+- **Guardar 30 s** en el panel lateral del visor seguía sin poder usarse después de activar **Guardar los últimos 30 s** en **Ajustes → Capturas**: el panel se quedaba con el ajuste que había leído antes. Ahora lo sigue.
+- Abrir una máquina, o la grabación que hace el agente de ella, podía fallar con «Sunshine no responde» o «Socket operation timed out» cuando la máquina se reiniciaba mientras se abría, como cuando **Apagar y aplicar** cambiaba **Juegos** justo después de que arrancara, y la siguiente apertura tardaba un minuto más; además, open_viewer de un agente podía responder que el visor se cerró cuando solo había fallado la apertura de la grabación. Ahora la apertura espera a que la máquina y su streaming vuelvan, y abrir la máquina mientras el visor de la grabación aún arranca muestra la imagen cuando está lista, en vez de nunca.
 ### Cambiado
+- El dock de solicitudes y la página **Agentes** muestran las palabras del agente sin la línea vertical a su lado.
+- Apagar una máquina desechable podía dejar un error en el registro del servicio cuando la app la borraba mientras aún se apagaba. Ahora el apagado de una máquina y su borrado se turnan.
+- Un agente podía pedirle a GpuVM que te diera menos de un minuto para responderle, hasta 10 segundos, aunque **Ajustes → Agentes → Tiempo para responder** empieza en 1 minuto; un tiempo de menos de un minuto guardado a mano también contaba. Ahora siempre tienes al menos 1 minuto, y `Set-GpuVMAgentSettings -ApprovalTimeoutSec` rechaza menos de 60.
+- **Permitir en esta tarea** en lo que pide un agente seguía permitiendo sus siguientes pedidos del mismo tipo en esa máquina después de que la soltaba y la volvía a tomar, incluso para otra tarea. Ahora termina cuando el agente suelta la máquina, así que una tarea nueva te vuelve a preguntar.
+- Abrir una máquina, o la grabación que hace el agente de ella, podía fallar con «Sunshine no responde» cuando la máquina se reiniciaba mientras se abría, como cuando **Apagar y aplicar** cambiaba **Juegos** justo después de que arrancara, y la siguiente apertura tardaba un minuto más. Ahora la apertura espera a que la máquina y su streaming vuelvan.
 - **Ajustes → Servicio → Guardar informe** es más rápido con registros largos: lee solo el final de cada registro, las 3000 líneas que guarda el informe, en lugar del archivo entero. El informe es el mismo.
 
-### Corregido
 - **restore_point_revert** de un agente nunca encontraba el punto de restauración que nombraba, aun después de que la persona lo permitiera, y respondía que no existía. Ahora lo encuentra por su id o su nombre.
 - Un agente cuya solicitud vencía en GpuVM justo cuando terminaba su espera por tu respuesta recibía que aún no habías respondido y que lo intentara más tarde, aunque la solicitud ya no existía. Ahora recibe que la solicitud venció sin respuesta, como cuando vence mientras el agente espera.
 - Pulsar **Ajustes → Servicio → Guardar informe** dos veces en el mismo segundo dejaba solo el segundo informe: se guardaba encima del primero. Otro informe en el mismo segundo ahora se guarda como `GpuVM-report-<hora> (2).txt`, `(3)`…, nunca encima de uno anterior.

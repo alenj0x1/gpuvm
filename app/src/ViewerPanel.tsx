@@ -140,9 +140,10 @@ export function ViewerPanel({ machine, onSwitched, onResize, sample }: {
     const target = e.currentTarget;
     target.setPointerCapture(e.pointerId);
     const startX = e.screenX, startW = inTauri ? window.innerWidth : target.parentElement!.getBoundingClientRect().width;
-    let frame = 0, last = startW;
+    let frame = 0, last = startW, moved = false;
     const move = (ev: PointerEvent) => {
       last = Math.round(startW - (ev.screenX - startX));
+      moved ||= last !== startW;
       if (!inTauri) { onResize?.(Math.min(560, Math.max(300, last))); return; }
       if (!frame) frame = requestAnimationFrame(() => { frame = 0; invoke<number>("viewer_panel_resize", { width: last }); });
     };
@@ -150,7 +151,7 @@ export function ViewerPanel({ machine, onSwitched, onResize, sample }: {
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
-      if (!inTauri) return;
+      if (!inTauri || !moved) return;
       invoke<number>("viewer_panel_resize", { width: last }).then((w) => { try { localStorage.setItem(WIDTH_KEY, String(w ?? last)); } catch {} });
     };
     target.addEventListener("pointermove", move);

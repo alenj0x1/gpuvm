@@ -585,7 +585,7 @@ function SharedDisks({ tabs, startJob, progress, notify, onOpenVm }: Pick<Props,
             </div>
             <div className="profile-actions">
               <button className="btn compact" disabled={!!working} onClick={() => importFolder(d.name)} title={t("Copy a folder from this PC to the disk")}>
-                {working ? <IconLoader2 size={15} className="spin" /> : <IconFolderDown size={15} />}{working ?? t("Import folder")}
+                {working ? <IconLoader2 size={15} className="spin" /> : <IconFolderDown size={15} />}{working === null ? t("Import folder") : translateModule(working)}
               </button>
               {d.vm && <button className="btn ghost compact" onClick={() => onOpenVm(d.vm!)}>{t("View machine")}</button>}
               {!d.vm && !working && (confirm === d.name

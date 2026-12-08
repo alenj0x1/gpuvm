@@ -13,10 +13,15 @@ use std::net::Ipv4Addr;
 use serde_json::{json, Value};
 use windows_sys::core::{GUID, PWSTR};
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
-use windows_sys::Win32::NetworkManagement::IpHelper::*;
+use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_TABLE2};
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows_sys::Win32::System::Com::CoCreateGuid;
-use windows_sys::Win32::System::HostComputeNetwork::*;
+
+use super::platform::{
+    private_temp, revoke_address, sleep, wfp, windows_powershell, FlushIpNetTable2, FreeMibTable, GetAdaptersAddresses, GetIpForwardTable2, HcnCloseEndpoint,
+    HcnCloseNetwork, HcnCreateEndpoint, HcnCreateNetwork, HcnDeleteEndpoint, HcnDeleteNetwork, HcnEnumerateEndpoints, HcnEnumerateNetworks, HcnOpenEndpoint,
+    HcnOpenNetwork, HcnQueryEndpointProperties, HcnQueryNetworkProperties, Instant,
+};
 
 use crate::win::wide;
 
@@ -184,9 +189,9 @@ pub fn ensure_network() -> Result<(), String> {
 
 /// The shared network's host adapter, checked to hold its gateway address and no other adapter to hold it.
 fn shared_adapter(gateway: &str) -> Result<(u64, u32), String> {
-    let alias = super::wfp::SHARED_ADAPTER;
-    let (luid, index) = super::wfp::interface_by_alias(alias)?;
-    match super::wfp::interfaces_with(gateway).as_slice() {
+    let alias = wfp::SHARED_ADAPTER;
+    let (luid, index) = wfp::interface_by_alias(alias)?;
+    match wfp::interfaces_with(gateway).as_slice() {
         [only] if *only == luid => Ok((luid, index)),
         [] => Err(format!("{alias} has no address yet")),
         _ => Err(format!("{gateway} is not only on {alias}")),
@@ -194,38 +199,38 @@ fn shared_adapter(gateway: &str) -> Result<(u64, u32), String> {
 }
 
 fn secure_shared_network() -> Result<(), String> {
-    use super::wfp::Kind;
+    use wfp::Kind;
     let gateway = gateway()?;
-    let lock = super::wfp::HostLock::take()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let lock = wfp::HostLock::take()?;
+    let deadline = Instant::now() + std::time::Duration::from_secs(15);
     let (luid, index) = loop {
         match shared_adapter(&gateway) {
             Ok(found) => break found,
-            Err(e) if std::time::Instant::now() > deadline => return Err(format!("GpuVM's network has no host filters: {e}")),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(e) if Instant::now() > deadline => return Err(format!("GpuVM's network has no host filters: {e}")),
+            Err(_) => sleep(std::time::Duration::from_millis(250)),
         }
     };
-    if super::wfp::has_filters(luid, Kind::Shared) {
-        return super::wfp::refresh_hairpin();
+    if wfp::has_filters(luid, Kind::Shared) {
+        return wfp::refresh_hairpin();
     }
-    super::wfp::filter_interface(luid, index, Kind::Shared)?;
-    super::wfp::refresh_hairpin()?;
+    wfp::filter_interface(luid, index, Kind::Shared)?;
+    wfp::refresh_hairpin()?;
     // The hardening script takes seconds: other starts don't wait on it.
     drop(lock);
-    harden_adapter(super::wfp::SHARED_ADAPTER);
+    harden_adapter(wfp::SHARED_ADAPTER);
     Ok(())
 }
 
 pub fn delete_network() -> Result<(), String> {
-    let _lock = super::wfp::HostLock::take()?;
+    let _lock = wfp::HostLock::take()?;
     let adapter = gateway().ok().and_then(|g| shared_adapter(&g).ok());
     let mut record: PWSTR = std::ptr::null_mut();
     let hr = unsafe { HcnDeleteNetwork(&NETWORK_ID, &mut record) };
     check(hr, record, "delete GpuVM's network")?;
     if let Some((luid, _)) = adapter {
-        let _ = super::wfp::release_interface(luid);
+        let _ = wfp::release_interface(luid);
     }
-    let _ = super::wfp::refresh_hairpin();
+    let _ = wfp::refresh_hairpin();
     Ok(())
 }
 
@@ -389,15 +394,15 @@ fn endpoints_on(id: &GUID) -> Option<Vec<GUID>> {
 /// viewer keeps a permit to its machine address.
 fn reset_slot(s: &Slot, subnet: [u8; 3], routes: &[(Ipv4Addr, u8, u32)]) -> Result<(), String> {
     let alias = s.adapter();
-    let (luid, index) = super::wfp::interface_by_alias(&alias)?;
+    let (luid, index) = wfp::interface_by_alias(&alias)?;
     let host_ip = host_part(subnet, 1);
-    if super::wfp::interfaces_with(&host_ip) != [luid] {
+    if wfp::interfaces_with(&host_ip) != [luid] {
         return Err(format!("{host_ip} is not only on {alias}"));
     }
     if overlaps(subnet, &in_use_except(routes, Some(index))) {
         return Err(format!("another host network now overlaps {}.0/24", subnet_text(subnet)));
     }
-    super::wfp::filter_interface(luid, index, super::wfp::Kind::Isolated)?;
+    wfp::filter_interface(luid, index, wfp::Kind::Isolated)?;
     let rc = unsafe { FlushIpNetTable2(AF_INET, index) };
     if rc != ERROR_SUCCESS {
         return Err(format!("forget {alias}'s neighbours failed ({rc})"));
@@ -407,7 +412,7 @@ fn reset_slot(s: &Slot, subnet: [u8; 3], routes: &[(Ipv4Addr, u8, u32)]) -> Resu
 
 /// No viewer sandbox keeps a permit to the machine address (.2) of `subnet`.
 fn forget_viewers_of(subnet: [u8; 3]) -> Result<(), String> {
-    super::viewer_net::revoke_address(Ipv4Addr::new(subnet[0], subnet[1], subnet[2], 2))
+    revoke_address(Ipv4Addr::new(subnet[0], subnet[1], subnet[2], 2))
 }
 
 /// A port with the machine's fixed address (.2) on slot `s`, which must be its only one.
@@ -452,17 +457,17 @@ fn new_slot(n: u16, preferred: Option<[u8; 3]>, host: &[(Ipv4Addr, u8)], taken: 
     check(hr, record, "create an isolated network")?;
     let host_ip = host_part(subnet, 1);
     let alias = s.adapter();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = Instant::now() + std::time::Duration::from_secs(15);
     let locked = loop {
-        let found = super::wfp::interface_by_alias(&alias).and_then(|(luid, index)| match super::wfp::interfaces_with(&host_ip).as_slice() {
-            [only] if *only == luid => super::wfp::filter_interface(luid, index, super::wfp::Kind::Isolated),
+        let found = wfp::interface_by_alias(&alias).and_then(|(luid, index)| match wfp::interfaces_with(&host_ip).as_slice() {
+            [only] if *only == luid => wfp::filter_interface(luid, index, wfp::Kind::Isolated),
             [] => Err(format!("{alias} has no address yet")),
             _ => Err(format!("{host_ip} is on more than one host adapter")),
         });
         match found {
             Ok(()) => break Ok(()),
-            Err(e) if std::time::Instant::now() > deadline => break Err(e),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
+            Err(e) if Instant::now() > deadline => break Err(e),
+            Err(_) => sleep(std::time::Duration::from_millis(250)),
         }
     };
     if let Err(e) = locked {
@@ -531,7 +536,7 @@ fn slots_to_remove(free: &[FreeSlot], machine_running: bool) -> Vec<(u16, &'stat
 
 /// Where the ports a power-off couldn't delete are noted, to be deleted again later (their machine is gone).
 fn leftover_ports_file() -> Option<std::path::PathBuf> {
-    crate::core::paths::private_temp().ok().map(|d| d.join("network-ports-left.txt"))
+    private_temp().ok().map(|d| d.join("network-ports-left.txt"))
 }
 
 fn parse_port_list(text: &str) -> Vec<String> {
@@ -553,7 +558,7 @@ fn write_port_list(path: &std::path::Path, ids: &[String]) {
 pub fn free_port(id: &str) {
     if let Err(e) = delete_endpoint(id) {
         crate::server::log(&format!("network: port {id} kept for now ({e})"));
-        let Ok(_lock) = super::wfp::HostLock::take() else { return };
+        let Ok(_lock) = wfp::HostLock::take() else { return };
         if let Some(path) = leftover_ports_file() {
             let mut ids = parse_port_list(&std::fs::read_to_string(&path).unwrap_or_default());
             ids.extend(parse_port_list(id));
@@ -577,7 +582,7 @@ fn retry_leftover_ports() {
 /// by power-offs are deleted again, then free slots are removed as `slots_to_remove` says (each costs one Ethernet
 /// adapter restart on some PCs, lab 088).
 pub fn tidy_slots() {
-    let Ok(_lock) = super::wfp::HostLock::take() else { return };
+    let Ok(_lock) = wfp::HostLock::take() else { return };
     retry_leftover_ports();
     let all = slots();
     if all.is_empty() {
@@ -589,7 +594,7 @@ pub fn tidy_slots() {
     for s in &all {
         match endpoints_on(&s.id) {
             Some(on) if on.is_empty() => {
-                let own = super::wfp::interface_by_alias(&s.adapter()).ok().map(|(_, index)| index);
+                let own = wfp::interface_by_alias(&s.adapter()).ok().map(|(_, index)| index);
                 let overlapping = s.subnet.is_none_or(|sub| overlaps(sub, &in_use_except(&table, own)));
                 free.push(FreeSlot { n: s.n, overlapping });
             }
@@ -613,7 +618,7 @@ fn take_order(slots: &mut [Slot], preferred: Option<[u8; 3]>) {
 /// A port for an isolated machine on a free slot (the one on `preferred`, its last subnet, first), reset for it; a
 /// new slot when none is free. Returns the port and the slot's subnet: the host is .1, the machine .2.
 pub fn take_isolated_port(mac: &str, preferred: Option<[u8; 3]>) -> Result<(Endpoint, [u8; 3]), String> {
-    let lock = super::wfp::HostLock::take()?;
+    let lock = wfp::HostLock::take()?;
     retry_leftover_ports();
     let table = routes();
     let mut all = slots();
@@ -653,7 +658,7 @@ pub fn take_isolated_port(mac: &str, preferred: Option<[u8; 3]>) -> Result<(Endp
 /// Replaces port `old` of an isolated machine with a new one on the same slot (a machine started again keeps its
 /// address); the slot is held throughout, so no other start can take it in between.
 pub fn renew_isolated_port(old: &str, mac: &str, subnet: [u8; 3]) -> Result<Endpoint, String> {
-    let _lock = super::wfp::HostLock::take()?;
+    let _lock = wfp::HostLock::take()?;
     let old_id = parse_guid(old).ok_or_else(|| format!("not an endpoint id: {old}"))?;
     let s = slots().into_iter().find(|s| s.subnet == Some(subnet)).ok_or("the machine's isolated network is gone")?;
     if endpoints_on(&s.id).is_none_or(|on| on.iter().any(|e| guid_string(e) != guid_string(&old_id))) {
@@ -698,24 +703,24 @@ pub fn delete_isolated_network(name: &str) -> Result<(), String> {
 
 /// Removes the isolated network `id`, whose host adapter is `alias`, and the host's filters on it.
 fn delete_isolated_by_id(id: &GUID, alias: &str) -> Result<(), String> {
-    let _lock = super::wfp::HostLock::take()?;
+    let _lock = wfp::HostLock::take()?;
     if open_network(id).map(|n| unsafe { HcnCloseNetwork(n) }).is_none() {
         return Ok(());
     }
     let props = network_properties(id, "the machine's isolated network").unwrap_or_default();
     // The adapter found by name is released only when it holds this network's own host address.
     let host_ip = props["Ipams"][0]["Subnets"][0]["IpAddressPrefix"].as_str().and_then(subnet_of_prefix).map(|s| host_part(s, 1));
-    let adapter = super::wfp::interface_by_alias(alias).ok().filter(|(luid, _)| host_ip.as_deref().is_some_and(|ip| super::wfp::interfaces_with(ip) == [*luid]));
+    let adapter = wfp::interface_by_alias(alias).ok().filter(|(luid, _)| host_ip.as_deref().is_some_and(|ip| wfp::interfaces_with(ip) == [*luid]));
     let mut record: PWSTR = std::ptr::null_mut();
     let hr = unsafe { HcnDeleteNetwork(id, &mut record) };
     // The filters go only once the network is gone: if it can't be deleted (a machine still on it), they stay.
     check(hr, record, "delete the machine's isolated network")?;
     if let Some((luid, _)) = adapter {
-        let _ = super::wfp::release_interface(luid);
+        let _ = wfp::release_interface(luid);
     }
     drop(_lock);
     // Filters whose adapter was already gone (or not this network's) go now, not at the next service start.
-    let _ = super::wfp::sweep();
+    let _ = wfp::sweep();
     Ok(())
 }
 
@@ -760,7 +765,7 @@ fn harden_adapter(alias: &str) {
         crate::server::log(&format!("network: {alias} left as it is (not a GpuVM adapter name)"));
         return;
     }
-    match crate::commands::hyperv::windows_powershell(&HARDEN_ADAPTER.replace("@ALIAS@", alias)) {
+    match windows_powershell(&HARDEN_ADAPTER.replace("@ALIAS@", alias)) {
         Ok(a) if a == "ok" => {}
         Ok(a) => crate::server::log(&format!("network: {alias} kept some of its services: {}", a.trim_start_matches("error:"))),
         Err(e) => crate::server::log(&format!("network: {alias} kept its services: {e}")),

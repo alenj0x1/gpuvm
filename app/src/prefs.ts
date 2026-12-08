@@ -164,9 +164,13 @@ async function applyCapture(prefs: Prefs) {
     .catch(() => {});
 }
 
+// The prefs this window last announced: refreshPrefs only announces a change from them.
+let seen = JSON.stringify(readPrefs());
+
 export function savePrefs(change: Partial<Prefs>) {
   const next = { ...readPrefs(), ...change };
   try { localStorage.setItem(KEY, JSON.stringify({ ...next, version: VERSION })); } catch {}
+  seen = JSON.stringify(readPrefs());
   applyTheme(next.theme);
   applyAccent(next.accent);
   if (change.close) applyClose(next.close);
@@ -199,12 +203,15 @@ export function initPrefs() {
 }
 
 export function refreshPrefs() {
-  const prefs = readPrefs();
+  const prefs = readPrefs(), now = JSON.stringify(prefs);
   const before = `${document.documentElement.dataset.theme}|${document.documentElement.dataset.accent}`;
   applyTheme(prefs.theme);
   applyAccent(prefs.accent);
   applyDockCss(prefs);
-  if (before !== `${document.documentElement.dataset.theme}|${document.documentElement.dataset.accent}`) window.dispatchEvent(new Event(EVENT));
+  if (now !== seen || before !== `${document.documentElement.dataset.theme}|${document.documentElement.dataset.accent}`) {
+    seen = now;
+    window.dispatchEvent(new Event(EVENT));
+  }
 }
 
 export function usePrefs(): Prefs {

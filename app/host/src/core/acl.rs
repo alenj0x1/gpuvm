@@ -388,6 +388,18 @@ mod tests {
         }
     }
 
+    // Only the owner: files a test makes take the shell's default owner (the user's own account from some shells).
+    fn set_owner(path: &Path, sid: &str) {
+        let _ = crate::win::enable_privilege("SeRestorePrivilege");
+        unsafe {
+            let mut psid = std::ptr::null_mut();
+            assert!(ConvertStringSidToSidW(crate::win::wide(sid).as_ptr(), &mut psid) != 0);
+            let r = SetNamedSecurityInfoW(wide_path(path).as_ptr() as *mut u16, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, psid, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            LocalFree(psid);
+            assert_eq!(r, ERROR_SUCCESS, "{}", path.display());
+        }
+    }
+
     fn junction(link: &Path, target: &Path) -> bool {
         std::process::Command::new(crate::core::paths::system_exe("cmd.exe")).args(["/c", "mklink", "/J"]).arg(link).arg(target).output().is_ok_and(|o| o.status.success())
     }
@@ -448,6 +460,9 @@ mod tests {
         assert!(junction(&root.join("cache"), &outside));
         set_sddl(&root, "O:BAD:(A;OICI;FA;;;WD)");
         set_sddl(&root.join("streaming"), "O:BUD:(A;OICI;FA;;;WD)");
+        for own in [root.join("user-profiles"), root.join("isos.json")] {
+            set_owner(&own, "BA");
+        }
         let aside = secure_root(&root).unwrap().expect("something moved aside");
         assert!(root_is_protected(&root));
         assert!(root.join("isos.json").exists() && root.join("user-profiles").is_dir());
