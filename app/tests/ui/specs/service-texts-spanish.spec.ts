@@ -35,7 +35,7 @@ function serviceTexts(): Map<string, string> {
     for (const file of rustFiles(join(app, root))) {
       const rel = relative(app, file).replaceAll("\\", "/");
       const name = rel.split("/").pop()!;
-      if (name === "live.rs" || name === "tests.rs" || name.includes("fake")) continue;
+      if (name === "live.rs" || name === "tests.rs" || name.endsWith("_tests.rs") || name.includes("fake")) continue;
       if (allowlist.skipSources.some((s) => rel.startsWith(s.path))) continue;
       let text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
       const cut = text.indexOf("#[cfg(test)]");
