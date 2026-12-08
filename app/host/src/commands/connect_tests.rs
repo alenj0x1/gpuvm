@@ -90,6 +90,61 @@ fn a_pairing_that_sunshine_stops_answering_waits_for_it_and_pairs_again() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// Whatever call an opening had on its way when the machine restarted, the opening starts over once on the new run; a
+// failure on the same run is returned as it is, and a machine turned off or deleted ends it as the machine's state.
+const FAULT: &str = "Response status code does not indicate success: 500 (Internal Server Error).";
+const TIMED_OUT: &str = "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing. (asking Sunshine for its paired clients)";
+
+fn opened<T>(f: impl FnOnce(&mut Ctx) -> T) -> T {
+    let id = json!(1);
+    let mut out = Vec::new();
+    f(&mut Ctx::new(&id, &mut out))
+}
+
+#[test]
+fn an_opening_that_fails_on_the_same_run_is_not_redone() {
+    let mut opens = 0;
+    let r = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> {
+        opens += 1;
+        Err(FAULT.into())
+    }, |_| Meanwhile::Same, ctx));
+    assert_eq!((r, opens), (Err(FAULT.to_string()), 1));
+}
+
+#[test]
+fn an_opening_the_machine_restarted_under_starts_over_once() {
+    let mut opens = 0;
+    let mut redone = Vec::new();
+    let r = opened(|ctx| redo_after_restart(|again, _| {
+        opens += 1;
+        redone.push(again);
+        if opens == 1 { Err("The viewer didn't ask to pair in time.".to_string()) } else { Ok("opened") }
+    }, |_| Meanwhile::Restarted, ctx));
+    assert_eq!((r, opens), (Ok("opened"), 2));
+    assert_eq!(redone, [false, true], "the second opening is told not to turn the machine on");
+}
+
+#[test]
+fn an_opening_that_fails_again_after_starting_over_returns_that_failure() {
+    let mut opens = 0;
+    let r = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> {
+        opens += 1;
+        Err(if opens == 1 { TIMED_OUT.into() } else { FAULT.into() })
+    }, |_| Meanwhile::Restarted, ctx));
+    assert_eq!((r, opens), (Err(FAULT.to_string()), 2));
+}
+
+#[test]
+fn an_opening_whose_machine_is_off_or_deleted_ends_as_its_state() {
+    let root = root_with("redo-off", Some("tfix-redo-off"));
+    let run = Run { boot: "638700000000000000".into(), address: "127.0.0.1".into() };
+    let off = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> { Err(TIMED_OUT.into()) }, |ctx| meanwhile(&root, "tfix-redo-off", &run, ctx), ctx));
+    assert!(off.as_ref().unwrap_err().ends_with("is off. Open it from GpuVM to turn it on."), "{off:?}");
+    let gone = opened(|ctx| redo_after_restart(|_, _| -> Result<(), String> { Err(TIMED_OUT.into()) }, |ctx| meanwhile(&root, "tfix-redo-gone", &run, ctx), ctx));
+    assert!(gone.as_ref().unwrap_err().ends_with("no longer exists."), "{gone:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_wait_for_windows_ends_when_the_machine_is_deleted_or_off() {
     let root = root_with("agent", Some("tfix-agent"));
