@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- An agent's **restore_point_revert** never found the restore point it named, even after the person allowed it, and answered that it didn't exist. It finds it by id or label again.
+
 ## [1.6.0] - 2026-12-07
 
 ### Added

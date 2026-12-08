@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- **restore_point_revert** de un agente nunca encontraba el punto de restauración que nombraba, aun después de que la persona lo permitiera, y respondía que no existía. Ahora lo encuentra por su id o su nombre.
+
 ## [1.6.0] - 2026-12-07
 
 ### Agregado
