@@ -146,6 +146,7 @@ test.describe("the Agents page", () => {
     await expect(row).toContainText("Conectarse a github.com");
     await expect(row).toContainText("Claude Code · win10");
     await expect(row).toContainText("Download the latest release of GpuVM");
+    await expect(row.locator(".agent-said")).toHaveCSS("box-shadow", "none");
     await expect(row.getByText("10 min")).toBeVisible();
     await row.getByRole("button", { name: "Permitir" }).click();
     await app.sent("ps:Resolve-GpuVMAgentRequest", { Id: "r-net", Allow: true });
