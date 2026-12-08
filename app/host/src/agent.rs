@@ -3351,4 +3351,38 @@ pub(crate) mod tests {
         assert_eq!(v["s"].as_str().unwrap().len(), 300);
         assert!(v["deep"]["a"]["b"].is_null());
     }
+
+    /// The agents' folder of a test's process (registrations and settings); it goes when dropped.
+    pub(crate) struct TestAgents(PathBuf);
+
+    impl TestAgents {
+        pub(crate) fn new() -> TestAgents {
+            let dir = TEST_AGENTS.get_or_init(|| std::env::temp_dir().join(format!("gpuvm-agents-{}", std::process::id()))).clone();
+            std::fs::create_dir_all(&dir).unwrap();
+            TestAgents(dir)
+        }
+
+        /// A machine with GpuVM's agent, as the service knows it after installing the agent.
+        pub(crate) fn machine(&self, name: &str, vm_id: &str) {
+            let folder = self.0.join(vm_id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("agent.json"), json!({ "vmId": vm_id, "name": name, "folder": folder.display().to_string() }).to_string()).unwrap();
+        }
+    }
+
+    impl Drop for TestAgents {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A file the agent on `vm_id` offers from its Outbox, as the person sees it waiting.
+    pub(crate) fn offered(vm_id: &str, file_name: &str, data: &[u8]) -> String {
+        let path = format!("{OUTBOX}{file_name}");
+        TEST_OUTBOX.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone(), data.to_vec());
+        let (id, now) = (wire::hex(&wire::random::<8>()), now_ms());
+        lock(&broker().offers).push(Offer { id: id.clone(), vm_id: vm_id.into(), path, file_name: file_name.into(), size: Some(data.len() as u64),
+            note: String::new(), state: "pending".into(), created: now, expires: now + 600_000, host_path: None, error: None, client: None, client_name: None });
+        id
+    }
 }
