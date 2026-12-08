@@ -627,7 +627,7 @@ fn pair_until(mut attempt: impl FnMut(&mut Ctx) -> Result<String, String>, mut a
                 std::thread::sleep(Duration::from_secs(2));
             }
             Err(e) if tries < 3 && sunshine::is_no_answer(&e) => {
-                ctx.warning("Sunshine dropped the connection while pairing; trying once more.");
+                ctx.warning("Sunshine stopped answering while pairing; trying again once it answers.");
                 std::thread::sleep(Duration::from_secs(2));
                 answers_again(ctx)?;
             }
@@ -896,10 +896,81 @@ fn request(args: &Args) -> Result<Request, String> {
     Ok(Request { name, resolution, fps, bitrate, codec, app, pair: args.get("Pair").is_some_and(js::truthy), monitor: monitor.filter(|m| !m.is_empty()), memory_gb })
 }
 
+// The machine's run an opening prepares: Windows' boot time, and the address its Sunshine answered at.
+#[derive(Default)]
+struct Run {
+    boot: String,
+    address: String,
+}
+
+#[derive(Debug, PartialEq)]
+enum Meanwhile {
+    Same,
+    Restarted,
+    Gone(String),
+}
+
+// A machine that restarts while it opens (a change applied with a restart, such as games mode) fails whatever call was
+// on its way: the opening starts over once on the new run (never turning the machine on: whatever restarted it does).
+// A failure on the same run is returned as it is.
+fn redo_after_restart<T>(mut open: impl FnMut(bool, &mut Ctx) -> Result<T, String>, mut meanwhile: impl FnMut(&mut Ctx) -> Meanwhile, ctx: &mut Ctx) -> Result<T, String> {
+    let e = match open(false, ctx) {
+        Err(e) => e,
+        done => return done,
+    };
+    match meanwhile(ctx) {
+        Meanwhile::Same => Err(e),
+        Meanwhile::Gone(why) => Err(why),
+        Meanwhile::Restarted => {
+            ctx.progress("The machine restarted while it opened; opening it again");
+            open(true, ctx)
+        }
+    }
+}
+
+// After a failed opening: the machine off or deleted, or the run it prepared still on (Sunshine answering, or no
+// Sunshine yet), or Windows started again. A machine going down is waited for until it is off or answers again.
+fn meanwhile(root: &Path, name: &str, run: &Run, ctx: &mut Ctx) -> Meanwhile {
+    if let Err(e) = still_on(root, name, false) {
+        return Meanwhile::Gone(e);
+    }
+    if run.boot.is_empty() {
+        return Meanwhile::Same;
+    }
+    let api = (!run.address.is_empty()).then(|| load_state(root, name).and_then(|s| sunshine_api(&s, &run.address)).ok()).flatten();
+    let deadline = Instant::now() + Duration::from_secs(SUNSHINE_BACK_SEC);
+    let mut announced = false;
+    loop {
+        if let Err(e) = still_on(root, name, false) {
+            return Meanwhile::Gone(e);
+        }
+        if api.as_ref().is_none_or(|a| a.get("/api/clients/list").is_ok()) {
+            if let Some(now) = inside::boot_time(name).ok().filter(|b| !b.is_empty()) {
+                return if now == run.boot { Meanwhile::Same } else { Meanwhile::Restarted };
+            }
+        }
+        if Instant::now() > deadline {
+            return Meanwhile::Same;
+        }
+        if !announced {
+            ctx.progress("Waiting for the machine to answer again");
+            announced = true;
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
 pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let r = request(args)?;
-    let name = r.name.as_str();
     let root = crate::core::paths::default_root()?;
+    let run = std::cell::RefCell::new(Run::default());
+    redo_after_restart(|again, ctx| open(&r, &root, again, &mut run.borrow_mut(), ctx), |ctx| meanwhile(&root, &r.name, &run.borrow(), ctx), ctx)
+}
+
+fn open(r: &Request, root: &Path, again: bool, run: &mut Run, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    *run = Run::default();
+    let name = r.name.as_str();
+    let root = root.to_path_buf();
     let mut saved = load_state(&root, name)?;
     if !js::truthy(&saved["streaming"]) {
         return Err(format!("The VM '{name}' was created without streaming."));
@@ -909,6 +980,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
 
     let vm = load_vm(&root, name)?;
     match power_state(&vm) {
+        "Off" if again => return still_on(&root, name, false).map(|_| Vec::new()),
         "Off" => {
             // While the machine is off: a stale driver means a black screen or code 43.
             let host = crate::core::gpu_share::shared(&saved).then(|| sys::host_gpu(saved["config"]["gpu"]["match"].as_str().unwrap_or("NVIDIA"))).flatten();
@@ -1007,6 +1079,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let audio = guestops::audio_wanted(&streaming_cfg);
     let worked = (|| -> Result<(), String> {
         boot = if guest { inside::boot_time(name).unwrap_or_default() } else { String::new() };
+        run.boot = boot.clone();
         let mut done = match &saved["guestPrepared"] {
             Value::Object(p) if !boot.is_empty() && ps_string(&p.get("boot").cloned().unwrap_or(Value::Null)) == boot => p.clone(),
             _ => Map::new(),
@@ -1200,6 +1273,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         let waiting = if !guest { "Waiting for Sunshine (the first start installs Windows and streaming; it can take several minutes)" } else { "Waiting for Sunshine" };
         wait_sunshine(&api, 900, waiting, Some((&root, name)), ctx)?;
         keep_certificate(&root, name, &api)?;
+        run.address = address.clone();
         api.pin = api.seen.borrow().clone().or(api.pin.take());
         let gpu_on = load_vm(&root, name)?.gpu.as_deref() != Some(crate::hcs::cli::NO_GPU) && crate::core::gpu_share::host_block().is_none();
         set_encoder(&api, gpu_on.then(|| saved["gpu"]["name"].as_str().unwrap_or_default()), guest.then_some(name), ctx)?;
