@@ -484,7 +484,7 @@ function Test-ServiceStopStart($S) {
         $ui = Wait-For { $p = Get-StoppedPage; if ($p -match 'stopped|detenido') { $p } else { $t = Get-ServiceText; if ($t -match 'Stopped|Detenido') { $t } } } 60 1000
         $down = Wait-For { (Get-Service GpuVM).Status -eq 'Stopped' } 60 1000
         # The window may turn into the stopped page between finding Start and pressing it: found and pressed again then.
-        $pressed = [bool](Wait-For { if (-not (Get-StoppedPage -match 'stopping|deteniendo')) { $b = Find-ServiceStart; if ($b -and (Use-Element $b)) { $true } } } 15 1000)
+        $pressed = [bool](Wait-For { if ((Get-StoppedPage) -notmatch 'stopping|deteniendo') { $b = Find-ServiceStart; if ($b -and (Use-Element $b)) { $true } } } 15 1000)
         $up = Wait-For { (Get-Service GpuVM).Status -eq 'Running' } 60 1000
         $tab = $script:Tabs[$script:Prefs['service'][0]]
         $ui2 = Wait-For {
@@ -492,7 +492,7 @@ function Test-ServiceStopStart($S) {
             if ($t -match 'Running|En marcha') { $t }
             elseif (-not (Get-StoppedPage)) { $null = Open-Settings $tab; $t = Get-ServiceText; if ($t -match 'Running|En marcha') { $t } }
         } 30 1000
-        Pass R91 (-not $err -and $stopped -and $ui -and $down -and $pressed -and $up -and $ui2) "$(if ($withWindows) { "started with Windows ($start), switched to demand for the check; " })$(if ($err) { "$err; " })Stop: GpuVM says '$ui', Windows $(if ($down) { 'Stopped' } else { (Get-Service GpuVM).Status }); Start: Windows $((Get-Service GpuVM).Status), GpuVM says '$ui2'"
+        Pass R91 (-not $err -and $stopped -and $ui -and $down -and $pressed -and $up -and $ui2) "$(if ($withWindows) { "started with Windows ($start), switched to demand for the check; " })$(if ($err) { "$err; " })Stop: GpuVM says '$ui', Windows $(if ($down) { 'Stopped' } else { (Get-Service GpuVM).Status }); Start pressed: $pressed, Windows $((Get-Service GpuVM).Status), GpuVM says '$ui2'"
     }
     finally {
         if ((Get-Service GpuVM).Status -ne 'Running') {

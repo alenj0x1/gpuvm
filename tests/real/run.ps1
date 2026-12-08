@@ -56,13 +56,15 @@ for ($i = 1; $i -le $Repeat; $i++) {
     $dir = Join-Path $Out ('run-{0:D2}' -f $i)
     Start-RealRun $dir
     Write-Real "== run $i of $Repeat"
-    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $startedAt = Get-Date
     Invoke-RealRun -Exe $exe -Template $Template -Only $Only
     $results = @(Get-RealResults | Sort-Object Id)
     $runs.Add([pscustomobject]@{ Run = $i; Seconds = [int]$sw.Elapsed.TotalSeconds; Results = $results })
     $results | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $dir 'results.json')
     $f = @($results | Where-Object Outcome -eq 'FAIL').Count; $n = @($results | Where-Object Outcome -eq 'NOTRUN').Count
     Write-Real ("== run {0}: {1} passed, {2} failed, {3} not run, {4:N0} s" -f $i, @($results | Where-Object Outcome -eq 'PASS').Count, $f, $n, $sw.Elapsed.TotalSeconds)
+    # A reset display driver ends the whole series: no further run puts the GPU under load again.
+    if ($reset = Get-GpuReset $startedAt) { Write-Real ("GPU RESET  the display driver was reset at {0:HH:mm:ss}: no further runs" -f $reset); break }
 }
 
 # Totals over every run; a check with both a PASS and a FAIL across the runs is flaky.
