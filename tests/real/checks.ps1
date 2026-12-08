@@ -29,6 +29,7 @@ $script:CheckIds = [ordered]@{
     R25 = 'restore_point_revert, once allowed, keeps how it was as a new point and takes the disk back: the later file is gone, the earlier one is there'
     R26 = 'the kept machine is deleted with its disk'
     R27 = 'nothing the run made is left'
+    R98 = 'the viewer''s shortcuts leave no key held in Windows'
     R28 = 'host.log: no unexpected errors during the run'
     R29 = 'app.log: the running GpuVM''s start line is there, and no unexpected errors during the run'
 }
@@ -478,11 +479,15 @@ function Close-Run($S) {
 function Test-Teardown($S) {
     $removed = @(Clear-RealLeftovers)
     # A viewer's command line names the machine's address, not its name: a viewer started during the run is the run's
-    # (the preflight leaves none of the person's machines on).
-    $viewers = @(Get-CimInstance Win32_Process -Filter "Name = 'GpuVMViewer.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CreationDate -ge $S.Started })
+    # (the preflight leaves none of the person's machines on). The viewer of a machine just deleted gets up to 10 s to quit.
+    $runViewers = { @(Get-CimInstance Win32_Process -Filter "Name = 'GpuVMViewer.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CreationDate -ge $S.Started }) }
+    $null = Wait-For { -not (& $runViewers).Count } 10 500
+    $viewers = & $runViewers
     $mcp = $S.Mcp -and -not $S.Mcp.Process.HasExited
     $rules = @(Get-NetFirewallRule -DisplayName 'gpuvm-real-*' -ErrorAction SilentlyContinue)
     Pass R27 (-not $removed.Count -and -not $viewers.Count -and -not $mcp -and -not $rules.Count) "machines left: $($removed -join ', '); viewers left: $($viewers.Count); MCP server running: $mcp; firewall rules: $($rules.Count)"
+    $held = @(Get-HeldAfterCombo)
+    Pass R98 (-not $held.Count) "$(if ($held.Count) { $held -join '; ' } else { 'none' })"
 
     Show-NewLogErrors $S.Logs
     foreach ($pair in @(@('R28', $S.Logs[0]), @('R29', $S.Logs[1]))) {
