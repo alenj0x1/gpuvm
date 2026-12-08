@@ -922,12 +922,17 @@ async fn start_recording(app: &AppHandle, vm: &str) {
                 return Err(result["error"].as_str().unwrap_or("Couldn't open the machine.").to_string());
             }
             let launch = crate::viewer::launch_in(&result["data"]).ok_or("The machine didn't say how to open it.")?;
-            crate::viewer::open_background(&app2, &vm2, &launch).map(|()| true)
+            let opened = crate::viewer::start_viewer(&mut conn, &vm2, launch, &request, |launch| crate::viewer::open_background(&app2, &vm2, launch), |_| {});
+            match opened {
+                Ok(()) => Ok(true),
+                Err(crate::viewer::Fail::Off(_)) => Err(String::new()),
+                Err(fail) => Err(fail.message()),
+            }
         }).await.map_err(|e| e.to_string()).and_then(|r| r);
         match opened {
             Err(e) => {
                 // Turned off or deleted while it was opening: nothing went wrong.
-                let closed = e.is_empty() || e.ends_with("is off. Open it from GpuVM to turn it on.") || e.ends_with("no longer exists.")
+                let closed = e.is_empty() || crate::viewer::turned_off(&e)
                     || e.contains("unable to find a virtual machine with name")
                     // Destroyed while opening: its address already belongs to another machine, whose pin refused it
                     // (a real mismatch still shows when the person opens the machine).
