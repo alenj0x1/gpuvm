@@ -35,6 +35,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - **open_viewer** checks **waitSeconds** first, and an input tool (**click**, **act**…) checks **screenshotAfter** before the input reaches the machine: a wrong value is answered with an error and changes nothing.
 - **restore_point_create** gives in its schema the 60 characters GpuVM allows for a label, so an agent knows the limit before it calls it.
 - After an agent withdrew its request to you with **cancel_request**, its next call could also tell it you had handed the machine back, though you never had it.
+- After you took control of a machine with a key while its agent worked and gave it back with Ctrl+Alt+Shift+A right away, Windows could keep Ctrl and Alt held down for every program: the next Escape sent the picture behind GpuVM's window, and the keys you typed afterwards became shortcuts. The viewer now lets Windows see those keys go up.
 
 ## [1.6.0] - 2026-12-07
 
