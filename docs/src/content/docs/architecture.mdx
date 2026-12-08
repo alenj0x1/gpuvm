@@ -21,7 +21,7 @@ import { adminPrompt, architecture, hcs, viewer } from '../../diagrams';
 | `streaming/components.json` | Versions, URLs and SHA-256 of the streaming components and ViGEmBus. |
 | `viewer/` | Build of GpuVM's viewer, from the separate [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) repository (not tracked here); the installer bundles it. |
 | `labs/` | [Labs](/docs/labs/). |
-| `tests/e2e/` | End-to-end suite that drives the installed app. |
+| `tests/` | The test layers: `layers.py` runs the interface on sample data (`app/tests/ui`), the service on a fake Hyper-V and the app's MCP contract; `real/` runs the installed app on real machines. |
 
 ## The service's commands
 
@@ -191,10 +191,18 @@ A machine with a [password lock](/docs/lock/) keeps its folder (disk, restore po
 ## Tests
 
 ```powershell
-cargo test --manifest-path app/host/Cargo.toml        # the service: commands, profiles, machines, guest scripts' inputs
-cargo test --manifest-path app/src-tauri/Cargo.toml   # the app, the console and the MCP server
-npm --prefix app run build                             # the interface
-pwsh -File tests/e2e/run.ps1                           # the installed app, end to end
+python tests/layers.py                 # the three fast layers: ui, host and app
+python tests/layers.py --repeat 10     # each one ten times in a row
+pwsh -File tests/real/run.ps1          # the installed app on real machines (elevated)
 ```
 
-The unit tests cover profiles, `unattend.xml`, the driver copy, GPU sharing, disposable machines, templates, the catalogs, component verification, streaming credentials, pairing and `sunshine.conf`, and don't need administrator. The end-to-end suite drives the installed app like a person and an agent, and calls `gpuvm.com` for setup and cleanup.
+| Layer | What it runs | What it stands in for |
+|---|---|---|
+| `ui` | The production interface in Edge with Playwright (`app/tests/ui`) | The service, with a fake that keeps a whole PC's machines in memory |
+| `host` | The service's tests with `--features fake-platform` (`app/host`) | Hyper-V's Host Compute Service, networks and disks, in memory |
+| `app` | The app crate's tests (`app/src-tauri`): agents, the MCP contract, the viewer's state | The service, with a fake broker |
+| `real` | `tests/real/run.ps1`: GPU partitioning, the viewer, real mouse and keys, Windows' notifications and administrator prompt, restore points, the network | Nothing: one GPU machine and one small kept machine, deleted at the end |
+
+A layer counts only when it passed with no failure and no flaky test, on a commit with no uncommitted changes (`tests/.layers-pass.json`). `scripts/release.py` refuses a commit that lacks any layer or that still has a test marked as a known app bug.
+
+The fast layers don't need administrator and leave the PC usable while they run. The real layer drives the installed app like a person and an agent, never touches the person's own machines (it stops before starting if one is on), and writes each run's evidence (screenshots, the service's answers, the logs) to a folder under `%TEMP%`.

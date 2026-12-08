@@ -124,7 +124,8 @@ node tools/screenshots/shoot.mjs  # capturas para el README, la doc y el sitio (
 npm --prefix app run tauri build  # instalador en app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # pruebas del servicio
 cargo test --manifest-path app/src-tauri/Cargo.toml  # pruebas de la app
-pwsh -File tests/e2e/run.ps1     # suite de punta a punta de la app instalada (obligatoria para publicar)
+python tests/layers.py            # capas rápidas de pruebas: la interfaz con datos de ejemplo, el servicio con un Hyper-V falso, el contrato MCP
+pwsh -File tests/real/run.ps1     # capa real: la app instalada con máquinas reales (como administrador; publicar pide todas las capas)
 node scripts/site/changelog.mjs   # sitio web (site/): lo nuevo, desde los changelogs
 npm --prefix app run build:embed  # sitio web: los componentes en vivo de la app (site/assets/embed.js)
 npm --prefix docs run dev         # sitio de documentación
