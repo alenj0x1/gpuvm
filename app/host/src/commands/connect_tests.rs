@@ -48,6 +48,48 @@ fn the_wait_for_sunshine_ends_when_the_machine_is_turned_off() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// The machine restarting while the viewer pairs (games mode applied meanwhile): Sunshine stops answering. The pairing
+// waits for it and pairs again; a Sunshine that doesn't come back within the wait is the error, and a machine turned
+// off ends it like the opening's other waits.
+#[test]
+fn a_pairing_that_sunshine_stops_answering_waits_for_it_and_pairs_again() {
+    let timed_out = "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing. (asking Sunshine for pairing requests)";
+    let id = json!(1);
+    let mut out = Vec::new();
+    let mut ctx = Ctx::new(&id, &mut out);
+    let (mut tries, mut waits) = (0, 0);
+    let paired = pair_until(|_| {
+        tries += 1;
+        if tries == 1 { Err(timed_out.into()) } else { Ok("identity".into()) }
+    }, |_| {
+        waits += 1;
+        Ok(())
+    }, &mut ctx);
+    assert_eq!(paired.as_deref(), Ok("identity"));
+    assert_eq!((tries, waits), (2, 1));
+
+    let mut tries = 0;
+    let never = pair_until(|_| {
+        tries += 1;
+        Err(timed_out.into())
+    }, |ctx| wait_sunshine(&silent_sunshine(), 1, "Waiting for Sunshine", None, ctx), &mut ctx);
+    assert!(never.as_ref().unwrap_err().starts_with("Sunshine isn't answering at 127.0.0.1:47990."), "{never:?}");
+    assert_eq!(tries, 1);
+
+    let mut tries = 0;
+    let other = pair_until(|_| {
+        tries += 1;
+        Err(format!("Sunshine at 127.0.0.1 {} for this machine; the login wasn't sent.", "showed another certificate than the one GpuVM keeps"))
+    }, |_| -> Result<(), String> { panic!("a certificate it refuses isn't Sunshine starting") }, &mut ctx);
+    assert!(sunshine::is_certificate_error(&other.unwrap_err()));
+    assert_eq!(tries, 1);
+
+    let root = root_with("pair-off", Some("tfix-pair-off"));
+    let off = pair_until(|_| Err(timed_out.into()), |ctx| wait_sunshine(&silent_sunshine(), 600, "Waiting for Sunshine", Some((&root, "tfix-pair-off")), ctx), &mut ctx);
+    assert!(off.as_ref().unwrap_err().ends_with("is off. Open it from GpuVM to turn it on."), "{off:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn the_wait_for_windows_ends_when_the_machine_is_deleted_or_off() {
     let root = root_with("agent", Some("tfix-agent"));

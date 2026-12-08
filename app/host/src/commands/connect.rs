@@ -79,6 +79,16 @@ pub fn wait_sunshine(api: &Api, timeout_sec: u64, message: &str, machine: Option
     }
 }
 
+// Sunshine coming back while a machine opens: the machine itself may restart meanwhile (a change applied with a
+// restart, such as games mode), so the wait allows for Windows and Sunshine starting again, and ends when the machine
+// is turned off or deleted.
+const SUNSHINE_BACK_SEC: u64 = 300;
+
+fn sunshine_back(api: &Api, message: &str, guest: Option<&str>, ctx: &mut Ctx) -> Result<(), String> {
+    let root = guest.map(|_| crate::core::paths::default_root()).transpose()?;
+    wait_sunshine(api, SUNSHINE_BACK_SEC, message, root.as_deref().zip(guest), ctx)
+}
+
 fn current_keys(current: &Value) -> Map<String, Value> {
     current.as_object().map(|o| o.iter().filter(|(k, _)| !["platform", "status", "version"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
 }
@@ -151,7 +161,7 @@ fn post_config(api: &Api, body: Map<String, Value>, guest: Option<&str>, ctx: &m
         }
     }
     std::thread::sleep(Duration::from_secs(5));
-    wait_sunshine(api, 120, "Sunshine is restarting with the new settings", None, ctx)?;
+    sunshine_back(api, "Sunshine is restarting with the new settings", guest, ctx)?;
     Ok(true)
 }
 
@@ -187,7 +197,7 @@ fn screens_seen(api: &Api, guest: Option<&str>, want: &[&str], count: usize, ctx
     ctx.progress("Sunshine is restarting to see the machine's screens");
     guestops::capture_mode(name, true, ctx)?;
     std::thread::sleep(Duration::from_secs(5));
-    wait_sunshine(api, 120, "Sunshine is restarting to see the machine's screens", None, ctx)?;
+    sunshine_back(api, "Sunshine is restarting to see the machine's screens", guest, ctx)?;
     virtual_screens(api)
 }
 
@@ -253,7 +263,7 @@ fn set_second_screen(api: &Api, name: &str, on: bool, want: &str, main: &str, ct
         ctx.progress(if on { "Sunshine starts the second screen's stream" } else { "Sunshine stops the second screen's stream" });
         guestops::capture_mode(name, true, ctx)?;
         std::thread::sleep(Duration::from_secs(5));
-        wait_sunshine(api, 120, "Sunshine is restarting with the second screen", None, ctx)?;
+        sunshine_back(api, "Sunshine is restarting with the second screen", Some(name), ctx)?;
     }
     Ok(())
 }
@@ -599,25 +609,31 @@ fn pair_once(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, ho
 }
 
 // Register-MoonlightPairing: Sunshine refuses the PIN when the request it answers isn't this attempt's (one left
-// pending a moment earlier), and on a machine's first open it can drop the connection while pairing: the pairing
-// starts over, with a new viewer process and a new PIN.
+// pending a moment earlier), and on a machine's first open, or when the machine restarts meanwhile, it can drop the
+// connection or stop answering while pairing: once it answers again, the pairing starts over, with a new viewer
+// process and a new PIN.
 #[allow(clippy::too_many_arguments)]
 pub fn pair(root: &Path, name: &str, api: &Api, viewer: &Path, client: &str, host_address: &str, host_id: &str, ctx: &mut Ctx) -> Result<String, String> {
-    let mut attempt = 1;
+    pair_until(|ctx| pair_once(root, name, api, viewer, client, host_address, host_id, ctx),
+        |ctx| wait_sunshine(api, SUNSHINE_BACK_SEC, "Waiting for Sunshine", Some((root, name)), ctx), ctx)
+}
+
+fn pair_until(mut attempt: impl FnMut(&mut Ctx) -> Result<String, String>, mut answers_again: impl FnMut(&mut Ctx) -> Result<(), String>, ctx: &mut Ctx) -> Result<String, String> {
+    let mut tries = 1;
     loop {
-        match pair_once(root, name, api, viewer, client, host_address, host_id, ctx) {
-            Err(e) if attempt < 3 && e.contains("rejected the pairing PIN") => {
+        match attempt(ctx) {
+            Err(e) if tries < 3 && e.contains("rejected the pairing PIN") => {
                 ctx.warning("Sunshine refused the pairing; trying once more.");
                 std::thread::sleep(Duration::from_secs(2));
             }
-            Err(e) if attempt < 3 && e.contains("WinHTTP error") => {
+            Err(e) if tries < 3 && sunshine::is_no_answer(&e) => {
                 ctx.warning("Sunshine dropped the connection while pairing; trying once more.");
                 std::thread::sleep(Duration::from_secs(2));
-                wait_sunshine(api, 120, "Waiting for Sunshine", None, ctx)?;
+                answers_again(ctx)?;
             }
             other => return other,
         }
-        attempt += 1;
+        tries += 1;
     }
 }
 
@@ -1259,7 +1275,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         if paired_now && second.is_some() {
             guestops::capture_mode(name, true, ctx)?;
             std::thread::sleep(Duration::from_secs(5));
-            wait_sunshine(&api, 120, "Sunshine is restarting for the second screen", None, ctx)?;
+            wait_sunshine(&api, SUNSHINE_BACK_SEC, "Sunshine is restarting for the second screen", Some((&root, name)), ctx)?;
         }
         for id in old_clients {
             if let Err(e) = api.post("/api/clients/unpair", &json!({ "uuid": id })) {
@@ -1276,7 +1292,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                     }
                     let installed = guestops::install_audio(name, ctx)?;
                     if installed {
-                        wait_sunshine(&api, 120, "Sunshine is restarting with the new audio", Some((&root, name)), ctx)?;
+                        wait_sunshine(&api, SUNSHINE_BACK_SEC, "Sunshine is restarting with the new audio", Some((&root, name)), ctx)?;
                     }
                     if streaming_cfg["audio"].as_str() != Some("usb") {
                         save_with(&root, name, |s| s["config"]["streaming"]["audio"] = json!("usb"))?;
