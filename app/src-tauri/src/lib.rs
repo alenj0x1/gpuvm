@@ -168,7 +168,7 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
         };
         let lock = with_viewer.then(|| viewer::opening_lock(&vm_name));
         let _opening = lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
-        if with_viewer && request["args"]["Pair"] != true && viewer::viewer_is_open(vm_name.clone()) {
+        if with_viewer && request["args"]["Pair"] != true && viewer::viewer_running(vm_name.clone()) {
             emit(json!({ "type": "result", "ok": true, "data": null }));
             return;
         }

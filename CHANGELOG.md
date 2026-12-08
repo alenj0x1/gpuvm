@@ -9,7 +9,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ## [Unreleased]
 
 ### Fixed
-- Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" or "Socket operation timed out" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer; an agent's open_viewer could also answer that the viewer closed when only the recording's opening had failed. The opening now waits for the machine and its streaming to come back.
+- Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" or "Socket operation timed out" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer; an agent's open_viewer could also answer that the viewer closed when only the recording's opening had failed. The opening now waits for the machine and its streaming to come back, and opening the machine while the recording's viewer is still starting shows the picture once it is ready instead of never.
 
 ## [1.6.0] - 2026-12-07
 

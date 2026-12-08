@@ -9,7 +9,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ## [Sin publicar]
 
 ### Corregido
-- Abrir una máquina, o la grabación que hace el agente de ella, podía fallar con «Sunshine no responde» o «Socket operation timed out» cuando la máquina se reiniciaba mientras se abría, como cuando **Apagar y aplicar** cambiaba **Juegos** justo después de que arrancara, y la siguiente apertura tardaba un minuto más; además, open_viewer de un agente podía responder que el visor se cerró cuando solo había fallado la apertura de la grabación. Ahora la apertura espera a que la máquina y su streaming vuelvan.
+- Abrir una máquina, o la grabación que hace el agente de ella, podía fallar con «Sunshine no responde» o «Socket operation timed out» cuando la máquina se reiniciaba mientras se abría, como cuando **Apagar y aplicar** cambiaba **Juegos** justo después de que arrancara, y la siguiente apertura tardaba un minuto más; además, open_viewer de un agente podía responder que el visor se cerró cuando solo había fallado la apertura de la grabación. Ahora la apertura espera a que la máquina y su streaming vuelvan, y abrir la máquina mientras el visor de la grabación aún arranca muestra la imagen cuando está lista, en vez de nunca.
 
 ## [1.6.0] - 2026-12-07
 

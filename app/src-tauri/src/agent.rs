@@ -188,7 +188,7 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
     let working: HashSet<String> = clients.iter()
         .filter(|c| holds(c) || c["machine"].as_str().is_some_and(|vm| resumed.contains(vm)))
         .filter_map(|c| c["machine"].as_str().map(str::to_string))
-        .filter(|vm| on_input && crate::viewer::viewer_is_open(vm.clone()))
+        .filter(|vm| on_input && crate::viewer::viewer_running(vm.clone()))
         .filter(|vm| !person_has(vm) && !lock(&PAUSING).as_ref().is_some_and(|p| p.contains(vm)))
         .collect();
     {
@@ -208,7 +208,7 @@ fn update(app: &AppHandle, clients: Vec<Value>, requests: Vec<Value>, offers: Ve
         let now: HashSet<String> = clients.iter()
             .filter(|c| holds(c) || matches!(c["state"].as_str(), Some("control") | Some("paused") | Some("human")))
             .filter_map(|c| c["machine"].as_str().map(str::to_string))
-            .filter(|vm| crate::viewer::viewer_is_open(vm.clone()))
+            .filter(|vm| crate::viewer::viewer_running(vm.clone()))
             .collect();
         let mut held = lock(&HELD);
         let held = held.get_or_insert_with(HashSet::new);
@@ -565,7 +565,7 @@ pub async fn resume(app: &AppHandle, client: &str, vm: &str) -> Result<(), Strin
     lock(&STATUS).as_mut().map(|s| s.remove(vm));
     lock(&RESUMED_AT).get_or_insert_with(HashMap::new).insert(vm.to_string(), Instant::now());
     // At once, not at the next round: a key pressed meanwhile would reach the machine the agent works in.
-    if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_is_open(vm.to_string())
+    if TAKE_ON_INPUT.load(Ordering::Relaxed) && crate::viewer::viewer_running(vm.to_string())
         && crate::viewer::send_to(vm, &json!({ "type": "agent-watch", "on": true })).is_ok() {
         lock(&WATCHING).get_or_insert_with(HashSet::new).insert(vm.to_string());
     }
@@ -750,7 +750,7 @@ fn sync_recordings(app: &AppHandle, clients: &[Value], machines: &[Value]) {
             close_if_ours(&vm, r.ours);
         }
     }
-    recs.retain(|vm, r| r.opening || r.stopping.is_some() || crate::viewer::viewer_is_open(vm.clone()));
+    recs.retain(|vm, r| r.opening || r.stopping.is_some() || crate::viewer::viewer_running(vm.clone()));
     for (vm, rec) in recs.iter_mut().filter(|(_, r)| !r.opening && r.stopping.is_none() && !r.confirmed) {
         if crate::capture::is_recording(vm) {
             rec.confirmed = true;
@@ -778,13 +778,13 @@ fn record_agent_work() -> Value {
 
 async fn start_recording(app: &AppHandle, vm: &str) {
     let mut ours = false;
-    if !crate::viewer::viewer_is_open(vm.to_string()) {
+    if !crate::viewer::viewer_running(vm.to_string()) {
         let vm2 = vm.to_string();
         let app2 = app.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
             let lock = crate::viewer::opening_lock(&vm2);
             let _opening = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if crate::viewer::viewer_is_open(vm2.clone()) {
+            if crate::viewer::viewer_running(vm2.clone()) {
                 return Ok(false);
             }
             let mut conn = crate::backend::connect()?;
