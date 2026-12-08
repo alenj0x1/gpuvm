@@ -102,6 +102,7 @@ export default {
   "Sunshine stopped answering while pairing; trying again once it answers.": "Sunshine dejó de responder durante el emparejamiento; se intenta de nuevo cuando responda.",
   "Waiting for the machine to answer again": "Esperando a que la máquina vuelva a responder",
   "The machine restarted while it opened; opening it again": "La máquina se reinició mientras se abría; se abre de nuevo",
+  "The machine restarted while it opened.": "La máquina se reinició mientras se abría.",
   "Sunshine is restarting with exclusive fullscreen capture": "Sunshine se reinicia con la captura de pantalla completa exclusiva",
   "Sunshine is restarting with standard capture": "Sunshine se reinicia con la captura estándar",
   "The VM's audio isn't ready yet. Save the VM's Windows password so GpuVM can set it up.": "El audio de la VM todavía no está listo. Guarda la contraseña de Windows de la VM para que GpuVM lo prepare.",

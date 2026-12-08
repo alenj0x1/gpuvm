@@ -989,6 +989,12 @@ fn run_changed(run: &Run, system: &str, boot: Option<&str>) -> Option<bool> {
     }
 }
 
+// A restart that came and went during the waits of an opening fails none of its calls, but the launch it would give is
+// for the run before: that run's viewer permit was taken back when it stopped and its Sunshine is gone.
+fn launch_stale(run: &Run, system: &str, boot: Option<&str>) -> bool {
+    (!run.system.is_empty() && system != run.system) || run_changed(run, system, boot) == Some(true)
+}
+
 fn judge(mut look: impl FnMut() -> Look, settle: Duration, tick: Duration, bound: Duration, ctx: &mut Ctx) -> Meanwhile {
     let started = Instant::now();
     let mut settled = false;
@@ -1479,6 +1485,11 @@ fn open(r: &Request, root: &Path, again: bool, run: &mut Run, ctx: &mut Ctx) -> 
     })?;
     if audio_later {
         ctx.warning("The VM's audio will be ready in a few seconds or the next time you open it.");
+    }
+    let system = system_start(&root, name);
+    let boot_now = || if run.boot.is_empty() { None } else { inside::boot_time(name).ok().filter(|b| !b.is_empty()) };
+    if launch_stale(run, &system, None) || launch_stale(run, &system, boot_now().as_deref()) {
+        return Err("The machine restarted while it opened.".into());
     }
     ctx.progress("Connecting the picture");
     let mut launch = json!({ "arguments": stream_arguments(&address, &host_id, &client)?, "monitor": target });

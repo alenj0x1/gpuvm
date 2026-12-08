@@ -160,6 +160,18 @@ fn a_restart_is_told_by_the_compute_system_or_by_windows_boot_time() {
     assert_eq!(run_changed(&both, "2026-12-07T21:26:20Z", None), None, "Windows going down or coming up");
 }
 
+// An opening whose waits spanned a restart doesn't hand out the launch it prepared for the run before.
+#[test]
+fn an_opening_that_spanned_a_restart_starts_over_instead_of_giving_its_launch() {
+    let run = Run { system: "2026-12-07T21:26:20Z".into(), boot: "100".into(), ..Run::default() };
+    assert!(!launch_stale(&run, "2026-12-07T21:26:20Z", Some("100")));
+    assert!(!launch_stale(&run, "2026-12-07T21:26:20Z", None), "the boot time not read: the same compute system is enough");
+    assert!(launch_stale(&run, "2026-12-07T21:28:02Z", Some("300")), "turned off and on (games mode)");
+    assert!(launch_stale(&run, "2026-12-07T21:26:20Z", Some("200")), "restarted inside Windows");
+    assert!(launch_stale(&run, "", None), "off again: the launch has nothing to reach");
+    assert!(!launch_stale(&Run::default(), "", None), "nothing was prepared on a run GpuVM could read");
+}
+
 fn looks(list: Vec<(Option<bool>, bool)>) -> impl FnMut() -> Look {
     let mut list = list.into_iter();
     move || {
