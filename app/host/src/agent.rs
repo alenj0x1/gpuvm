@@ -3385,4 +3385,86 @@ pub(crate) mod tests {
             note: String::new(), state: "pending".into(), created: now, expires: now + 600_000, host_path: None, error: None, client: None, client_name: None });
         id
     }
+
+    fn person() -> Ctx {
+        Ctx::new(std::ptr::null_mut(), 300, false)
+    }
+
+    fn session(pid: u32) -> (Ctx, String) {
+        let mut ctx = Ctx::new(std::ptr::null_mut(), pid, false);
+        let c = command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut ctx).unwrap();
+        (ctx, c["connection"].as_str().unwrap().to_string())
+    }
+
+    fn ask(agent: &mut Ctx, conn: &str, machine: &str, kind: &str) -> String {
+        let r = command("New-GpuVMAgentRequest", &json!({ "Name": machine, "Connection": conn, "Kind": kind }), agent).unwrap();
+        r["requestId"].as_str().unwrap().to_string()
+    }
+
+    fn shown(id: &str) -> Value {
+        command("Get-GpuVMAgentRequest", &json!({ "Id": id }), &mut person()).unwrap()[0].clone()
+    }
+
+    fn answer(id: &str, allow: bool, for_task: bool) {
+        command("Resolve-GpuVMAgentRequest", &json!({ "Id": id, "Allow": allow, "ForTask": for_task }), &mut person()).unwrap();
+    }
+
+    fn take(agent: &mut Ctx, conn: &str, machine: &str) {
+        let approval = ask(agent, conn, machine, "take");
+        answer(&approval, true, false);
+        command("Lock-GpuVMAgent", &json!({ "Name": machine, "Connection": conn, "Approval": approval }), agent).unwrap();
+    }
+
+    #[test]
+    fn allowing_for_this_task_spares_the_person_only_that_session_s_later_requests_of_that_kind_on_that_machine() {
+        let agents = TestAgents::new();
+        agents.machine("Task1", "6a1f0c3e-2b4d-4e5f-8a9b-0c1d2e3f4a5b");
+        agents.machine("Task2", "7b2a1d4f-3c5e-4f6a-9b0c-1d2e3f4a5b6c");
+        let (mut a, conn_a) = session(510);
+        take(&mut a, &conn_a, "Task1");
+        take(&mut a, &conn_a, "Task2");
+
+        let first = ask(&mut a, &conn_a, "Task1", "admin");
+        assert_eq!(shown(&first)["state"], "pending");
+        answer(&first, true, true);
+        let again = ask(&mut a, &conn_a, "Task1", "admin");
+        assert_eq!(shown(&again)["state"], "allowed", "the same kind again is allowed without asking");
+        assert_eq!(shown(&again)["forTask"], true, "and keeps covering the task");
+        assert_ne!(get_clients(Some(&conn_a))[0]["state"], "waiting");
+
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task1", "network"))["state"], "pending", "another kind still asks");
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task2", "admin"))["state"], "pending", "another machine still asks");
+
+        let once = ask(&mut a, &conn_a, "Task1", "revert");
+        answer(&once, true, false);
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task1", "revert"))["state"], "pending", "a plain allow covers that request only");
+
+        let (mut b, conn_b) = session(511);
+        command("Unlock-GpuVMAgent", &json!({ "Name": "Task1", "Connection": conn_a }), &mut a).unwrap();
+        take(&mut b, &conn_b, "Task1");
+        assert_eq!(shown(&ask(&mut b, &conn_b, "Task1", "admin"))["state"], "pending", "another session still asks");
+    }
+
+    #[test]
+    fn a_grant_for_this_task_ends_with_the_session() {
+        let agents = TestAgents::new();
+        agents.machine("Task3", "8c3b2e5a-4d6f-4a7b-8c1d-2e3f4a5b6c7d");
+        let (mut a, conn_a) = session(520);
+        take(&mut a, &conn_a, "Task3");
+        let first = ask(&mut a, &conn_a, "Task3", "admin");
+        answer(&first, true, true);
+        assert_eq!(shown(&ask(&mut a, &conn_a, "Task3", "admin"))["state"], "allowed");
+
+        drop(a);
+        let (mut next, conn_next) = session(520);
+        take(&mut next, &conn_next, "Task3");
+        assert_eq!(shown(&ask(&mut next, &conn_next, "Task3", "admin"))["state"], "pending", "a new session from the same program asks again");
+
+        let first = ask(&mut next, &conn_next, "Task3", "network");
+        answer(&first, true, true);
+        assert_eq!(shown(&ask(&mut next, &conn_next, "Task3", "network"))["state"], "allowed");
+        command("Stop-GpuVMAgentClient", &json!({ "Connection": conn_next }), &mut person()).unwrap();
+        let after = command("New-GpuVMAgentRequest", &json!({ "Name": "Task3", "Connection": conn_next, "Kind": "network" }), &mut next);
+        assert_eq!(code(after), "killed", "a session the person stopped gets nothing more, granted or not");
+    }
 }
