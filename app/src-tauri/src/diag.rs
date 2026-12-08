@@ -87,3 +87,73 @@ fn windows_build() -> String {
     }
     String::from_utf16_lossy(&buf[..(size as usize / 2).saturating_sub(1)])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section<'a>(report: &'a str, title: &str) -> &'a str {
+        let head = format!("\n===== {title}: ");
+        let start = report.find(&head).unwrap_or_else(|| panic!("no section {title}"));
+        let body = &report[start + head.len()..];
+        let body = &body[body.find("=====\n").expect("section head closes") + "=====\n".len()..];
+        &body[..body.find("\n===== ").unwrap_or(body.len())]
+    }
+
+    #[test]
+    fn the_report_holds_the_versions_the_service_state_and_bounded_tails_of_every_log() {
+        let root = std::env::temp_dir().join(format!("gpuvm-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (downloads, local, data) = (root.join("Downloads"), root.join("Local").join("GpuVM"), root.join("ProgramData").join("GpuVM"));
+        for d in [&downloads, &local, &data] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let app_log: String = (1..=TAIL_LINES + 500).map(|i| format!("app line {i:05};\n")).collect();
+        std::fs::write(local.join("app.log"), app_log).unwrap();
+        let mut host_log = b"host first;\r\nhost \xff not utf-8;\r\n".to_vec();
+        host_log.extend_from_slice(b"host last;\r\n");
+        std::fs::write(data.join("host.log"), host_log).unwrap();
+
+        let path = write_report(&downloads, &local, &data, "running").unwrap();
+
+        assert_eq!(path.parent(), Some(downloads.as_path()));
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("GpuVM-report-") && name.ends_with(".txt") && name.len() == "GpuVM-report-YYYYMMDD-HHMMSS.txt".len(), "{name}");
+        assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 1, "one file in Downloads");
+        let report = std::fs::read_to_string(&path).unwrap();
+        let head: Vec<&str> = report.lines().take(4).collect();
+        assert_eq!(head[0], format!("GpuVM {} diagnostics report", env!("CARGO_PKG_VERSION")));
+        assert!(head[1].strip_prefix("Created ").is_some_and(|t| t.len() == "YYYY-MM-DD HH:MM:SS".len()), "{}", head[1]);
+        assert!(head[2].strip_prefix("Windows build ").is_some_and(|b| !b.is_empty() && b.chars().all(|c| c.is_ascii_digit())), "{}", head[2]);
+        assert_eq!(head[3], "Service: running");
+
+        let titles: Vec<&str> = report.lines().filter(|l| l.starts_with("===== ")).collect();
+        assert_eq!(titles, [
+            format!("===== App (app.log): {} =====", local.join("app.log").display()),
+            format!("===== Service (host.log): {} =====", data.join("host.log").display()),
+            format!("===== Power (power.log): {} =====", data.join("power.log").display()),
+        ]);
+
+        let app = section(&report, "App (app.log)");
+        assert_eq!(app.lines().count(), TAIL_LINES, "the last {TAIL_LINES} lines of app.log");
+        assert_eq!(app.lines().next(), Some("app line 00501;"));
+        assert_eq!(app.lines().last(), Some(format!("app line {:05};", TAIL_LINES + 500).as_str()));
+        assert!(!app.contains("app line 00500;"));
+
+        let host = section(&report, "Service (host.log)");
+        assert_eq!(host.lines().collect::<Vec<_>>(), ["host first;", "host \u{fffd} not utf-8;", "host last;"]);
+
+        let power = section(&report, "Power (power.log)");
+        assert!(power.starts_with("(couldn't read it: ") && power.lines().count() == 1, "a missing log says so: {power}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_report_that_cant_be_written_says_so() {
+        let root = std::env::temp_dir().join(format!("gpuvm-diag-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let err = write_report(&root.join("no-such-folder"), &root, &root, "missing").unwrap_err();
+        assert!(err.starts_with("Couldn't save the report: "), "{err}");
+    }
+}

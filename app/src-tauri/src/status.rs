@@ -367,3 +367,46 @@ pub fn set_status_prefs(app: AppHandle, placement: String, x: Option<f64>, y: Op
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent_run() -> HashMap<String, Vec<Value>> {
+        let agent = json!({ "id": "agent", "kind": "control", "client": "c1", "clientName": "Claude Code" });
+        let live = json!({ "id": "live", "kind": "live", "client": "c1", "clientName": "Claude Code", "method": "input.act", "intent": "Opening Paint", "shape": null, "thinking": false });
+        HashMap::from([("win10".to_string(), vec![agent, live]), ("idle".to_string(), vec![])])
+    }
+
+    fn notch_over(placement: &str, on_screen: impl Fn(&str) -> bool) -> Option<String> {
+        notch_vm(current_in(&agent_run(), &placement_pref(placement.into()), on_screen).as_ref())
+    }
+
+    #[test]
+    fn by_default_an_agent_runs_with_its_notch_over_the_picture() {
+        assert_eq!(with(|s| s.placement.clone()), "picture");
+        assert_eq!(notch_over("picture", |vm| vm == "win10"), Some("win10".into()));
+    }
+
+    #[test]
+    fn only_in_the_side_panel_shows_no_notch_but_keeps_the_notices_for_the_panel() {
+        assert_eq!(placement_pref("panel".into()), "panel");
+        assert_eq!(notch_over("panel", |vm| vm == "win10"), None);
+        let now = current_in(&agent_run(), "panel", |vm| vm == "win10").expect("the side panel still gets the run's notices");
+        assert_eq!((now.0.as_str(), now.1.len(), now.2.as_str()), ("win10", 2, "panel"));
+    }
+
+    #[test]
+    fn any_other_placement_is_the_picture() {
+        for other in ["", "Panel", "notch", "side"] {
+            assert_eq!(placement_pref(other.into()), "picture", "{other:?}");
+            assert_eq!(notch_over(other, |vm| vm == "win10"), Some("win10".into()), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn no_notch_without_a_picture_on_screen_or_without_notices() {
+        assert_eq!(notch_over("picture", |_| false), None);
+        assert_eq!(notch_over("picture", |vm| vm == "idle"), None);
+    }
+}
