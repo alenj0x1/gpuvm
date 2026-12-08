@@ -338,14 +338,15 @@ function Hide-PictureWithoutInput($S) {
 function Test-Notification($S) {
     Hide-PictureWithoutInput $S
     $title = "Real layer notification $($S.Tag)"
-    $id = Start-Tool $S.Mcp 'request_approval' @{ machine = $S.Vm; kind = 'other'; title = $title; reason = 'Checks the Windows notification.'; waitSeconds = 18 }
+    $id = Start-Tool $S.Mcp 'request_approval' @{ machine = $S.Vm; kind = 'other'; title = $title; reason = 'Checks the Windows notification.'; waitSeconds = 60 }
     $toast = Wait-For { @(Get-GpuVMToasts | Where-Object { $_ -match [regex]::Escape($title) }) | Select-Object -First 1 } 10 500
     Pass R19 ($toast -and $toast -match [regex]::Escape($S.Vm) -and $toast -match 'Real layer') "picture hidden: $($S.Hidden); notification: $(if ($toast) { $toast } else { "none of: $((Get-GpuVMToasts) -join ' / ')" })"
     $shown = Wait-For { Test-ToastOnScreen } 5
     $missing = 0
     for ($i = 0; $i -lt 10; $i++) { Start-Sleep -Seconds 1; if (-not (Test-ToastOnScreen)) { $missing++ } }
     Pass R92 ($shown -and -not $missing) "on screen: $([bool]$shown); missing in $missing of 10 samples, one a second"
-    $answer = Read-Tool $S.Mcp $id 30
+    # A request stays open at least a minute, whatever the agent asks for.
+    $answer = Read-Tool $S.Mcp $id 75
     $gone = Wait-For { -not @(Get-GpuVMToasts | Where-Object { $_ -match [regex]::Escape($title) }).Count } 10 500
     Pass R20 ($toast -and $gone) "request: $($answer.Text)"
 }
