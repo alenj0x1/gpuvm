@@ -49,6 +49,22 @@ Write-Real "Real layer on $($head.Substring(0, 8)), $Repeat run(s); evidence in 
 $ready = Invoke-Preflight -Template $Template -MemoryGB $MemoryGB
 if (-not $ready) { exit 2 }
 
+# Windows deletes a display driver's watchdog dump seconds after it writes it: each new one is copied into the evidence
+# at once, for WinDbg to read later.
+$dumps = Start-ThreadJob -ArgumentList $Out -ScriptBlock {
+    param($Out)
+    $root = Join-Path $env:SystemRoot 'LiveKernelReports'
+    $known = @{}
+    Get-ChildItem $root -Recurse -Filter *.dmp -ErrorAction SilentlyContinue | ForEach-Object { $known[$_.FullName] = $_.LastWriteTimeUtc }
+    while ($true) {
+        foreach ($f in @(Get-ChildItem $root -Recurse -Filter *.dmp -ErrorAction SilentlyContinue)) {
+            if ($known[$f.FullName] -eq $f.LastWriteTimeUtc) { continue }
+            try { Copy-Item -LiteralPath $f.FullName (Join-Path $Out "gpu-reset-$($f.Name)") -Force -ErrorAction Stop; $known[$f.FullName] = $f.LastWriteTimeUtc; "copied $($f.Name)" } catch { }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
 $runs = [System.Collections.Generic.List[object]]::new()
 $total = [Diagnostics.Stopwatch]::StartNew()
 for ($i = 1; $i -le $Repeat; $i++) {
@@ -66,6 +82,10 @@ for ($i = 1; $i -le $Repeat; $i++) {
     # A reset display driver ends the whole series: no further run puts the GPU under load again.
     if ($reset = Get-GpuReset $startedAt) { Write-Real ("GPU RESET  the display driver was reset at {0:HH:mm:ss}: no further runs" -f $reset); break }
 }
+
+$copied = @(Receive-Job $dumps -ErrorAction SilentlyContinue)
+Remove-Job $dumps -Force
+foreach ($c in $copied) { Write-Real "GPU RESET  the driver's dump was $c into $Out" }
 
 # Totals over every run; a check with both a PASS and a FAIL across the runs is flaky.
 $all = @($runs | ForEach-Object { $_.Results })

@@ -38,7 +38,8 @@ kept as a normal machine, and deleted with its disk at the end. Everything the r
 Every check has a fixed id. A run that stops early records each id it didn't reach as FAIL. When Windows resets the PC's
 display driver during a run (System event 4101), the run stops after that step with `GPU RESET` and records the rest as
 not run: the desktop may no longer draw, so nothing measured after it is about GpuVM. With `-Repeat`, no further
-run starts after a reset. Each run writes its
+run starts after a reset. The driver's watchdog dump, which Windows deletes seconds after writing it, is copied into the
+evidence folder as `gpu-reset-*.dmp` for WinDbg. Each run writes its
 evidence (screenshots, the guest's GPU probe, the service's answers, the MCP session's log, the app's log lines) to a
 folder under `%TEMP%\gpuvm-real-<time>\run-NN`, with each step's time in `steps.json`. A flash check that fails
 keeps the frames before and after the flash, and the viewer's log of the picture moment is kept before the viewer ends
