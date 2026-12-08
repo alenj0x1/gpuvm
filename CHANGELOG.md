@@ -12,6 +12,8 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Stopping the GpuVM service from **Settings** no longer writes "The GpuVM service is stopping/stopped" as errors in GpuVM's log and diagnostics report: it is a state you chose, not an error.
 - **Save 30 s** in the viewer's side panel stayed unavailable after you turned on **Save the last 30 s** in **Settings → Captures**: the panel kept the setting it had read before. It now follows it.
 - Opening a machine, or the agent's recording of it, could fail with "Sunshine isn't answering" or "Socket operation timed out" when the machine restarted while it opened, as when **Shut down and apply** changed **Games** right after it started, and the next opening took a minute longer; an agent's open_viewer could also answer that the viewer closed when only the recording's opening had failed. The opening now waits for the machine and its streaming to come back, and opening the machine while the recording's viewer is still starting shows the picture once it is ready instead of never.
+### Changed
+- The request dock and the **Agents** page show the agent's own words without the vertical line beside them.
 
 ## [1.6.0] - 2026-12-07
 
