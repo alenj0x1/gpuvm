@@ -17,6 +17,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Pressing **Settings → Service → Save report** twice in the same second kept only the second report: it was saved over the first. Another report in the same second is now saved as `GpuVM-report-<time> (2).txt`, `(3)`…, never over an earlier one.
 - An agent that asked for your permission with a short wait withdrew the request as soon as its wait ended, so the dock showed it only for a moment. A request now stays open at least a minute, the shortest **Time to answer**.
 - After you gave a machine back to its agent (**Return to agent** or Ctrl+Alt+Shift+A) and took control again within a few seconds, with a click, a key or **Take control**, the next **Return to agent** sometimes did nothing: the status notch stopped saying **You took control** for a few seconds and the agent kept waiting with the machine paused. GpuVM mistook your new take-control for the one you had just ended. Giving the machine back now works every time, also when you press Ctrl+Alt+Shift+A right after the click or key that took control, before GpuVM had paused the agent.
+- **Disconnect** in the side panel's **Actions** closes the picture at once: before, the picture grew back to full width as the panel slid away, and then vanished.
 
 ## [1.6.0] - 2026-12-07
 

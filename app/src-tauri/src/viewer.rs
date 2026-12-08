@@ -1419,6 +1419,51 @@ pub async fn viewer_home(app: AppHandle, vm: String, keep: bool) -> Result<(), S
     if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
 }
 
+// Closing the side panel first grew the picture back while the viewer ended: drawn at another size, then gone. The
+// picture's window hides at its size, then what was over it, and only then does the viewer end.
+fn disconnect_messages() -> Vec<Value> {
+    vec![json!({ "type": "hide" }), json!({ "type": "quit" })]
+}
+
+#[tauri::command]
+pub async fn viewer_disconnect(app: AppHandle, vm: String) -> Result<(), String> {
+    let viewer = viewers().as_ref().and_then(|v| v.get(&vm).cloned()).ok_or("This machine's viewer isn't open.")?;
+    viewer.visible.store(false, Ordering::Relaxed);
+    announce_cover();
+    let mut messages = disconnect_messages().into_iter();
+    let mut sent = messages.next().is_some_and(|hide| send_raw(&viewer, &hide));
+    let (hwnd, pid) = (viewer.hwnd.load(Ordering::Relaxed), viewer.child.pid);
+    // The panel hidden first would uncover the black band beside the picture.
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let until = Instant::now() + Duration::from_millis(300);
+        // SAFETY: reads whether a window of the viewer's own process (checked each time) is still shown.
+        while window_of(hwnd, pid) && unsafe { IsWindowVisible(hwnd as _) } != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }).await;
+    crate::overlay::hide_all(&app, &vm);
+    {
+        use tauri::Manager;
+        if let Some(panel) = app.get_webview_window(crate::overlay::LABEL) {
+            let _ = panel.emit("viewer-panel", json!({ "open": false, "vm": vm }));
+        }
+    }
+    for msg in messages {
+        sent &= send_raw(&viewer, &msg);
+    }
+    if sent { Ok(()) } else { Err("The viewer didn't respond.".into()) }
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    #[test]
+    fn disconnect_hides_the_picture_at_its_size_before_the_viewer_ends() {
+        let kinds: Vec<String> = super::disconnect_messages().iter().map(|m| m["type"].as_str().unwrap_or("").to_string()).collect();
+        assert_eq!(kinds, ["hide", "quit"]);
+    }
+}
+
 // A visible, ordinary window of another program (not this app, not the viewer, not a topmost or tool window such as the
 // taskbar) above GpuVM's main window and overlapping it.
 fn covered_by_another_program(main: isize, viewer_pid: u32) -> bool {
