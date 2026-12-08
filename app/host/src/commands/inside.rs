@@ -96,9 +96,8 @@ pub fn wait_ready(root: &Path, name: &str, ctx: &mut Ctx, timeout_sec: u64, boot
     let mut announced = None;
     while Instant::now() < deadline {
         if !agent_up(name) {
-            if machine::load(root, name).is_err() {
-                return Err(format!("The VM '{name}' no longer exists."));
-            }
+            // A machine restarting comes back here; one turned off or deleted never answers.
+            super::connect::still_on(root, name, false)?;
             announce(ctx, &mut announced, boot_message);
             std::thread::sleep(Duration::from_secs(1));
             continue;
