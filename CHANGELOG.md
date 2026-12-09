@@ -6,7 +6,7 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
-## [Unreleased]
+## [1.6.1] - 2026-12-09
 
 ### Changed
 - The request dock and the **Agents** page show the agent's own words without the vertical line beside them.
@@ -528,6 +528,7 @@ First version.
 - Third-party installers are pinned by SHA-256 and verified again right before copying them into the VM.
 - Streaming and guest credentials are encrypted with DPAPI.
 
+[1.6.1]: https://github.com/alenj0x1/gpuvm/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/alenj0x1/gpuvm/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/alenj0x1/gpuvm/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/alenj0x1/gpuvm/compare/v1.4.0...v1.5.0

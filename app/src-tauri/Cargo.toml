@@ -1,6 +1,6 @@
 [package]
 name = "gpuvm"
-version = "1.6.0"
+version = "1.6.1"
 description = "GpuVM: Windows virtual machines with the host GPU"
 edition = "2021"
 license = "MIT"
