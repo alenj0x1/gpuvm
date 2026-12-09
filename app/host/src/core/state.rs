@@ -60,8 +60,59 @@ pub fn write(path: &Path, data: &Value) -> Result<(), String> {
     result
 }
 
+// Keeping a disposable machine is one way: a copy read before the person kept it (a job that read the state, worked in
+// the machine and saves it now) doesn't make it disposable again.
 pub fn save(root: &Path, name: &str, state: &Value) -> Result<(), String> {
-    write(&path(root, name), state)
+    let p = path(root, name);
+    let _lock = Lock::take(&p)?;
+    if state["disposable"].is_object() {
+        if let Ok(now) = json::read(&p) {
+            if now.get("keptAt").is_some() && now.get("disposable").is_none() {
+                let mut kept = state.clone();
+                if let Some(o) = kept.as_object_mut() {
+                    o.shift_remove("disposable");
+                    o.insert("keptAt".into(), now["keptAt"].clone());
+                }
+                return write(&p, &kept);
+            }
+        }
+    }
+    write(&p, state)
+}
+
+// Reads, changes and saves the state with no other save in between; `change` answers whether to save.
+pub fn update(root: &Path, name: &str, change: impl FnOnce(&mut Value) -> Result<bool, String>) -> Result<Value, String> {
+    let p = path(root, name);
+    let _lock = Lock::take(&p)?;
+    let mut state = load(root, name)?;
+    if change(&mut state)? {
+        write(&p, &state)?;
+    }
+    Ok(state)
+}
+
+// gpuvm.json.lock, open by one saver at a time across GpuVM's processes, and gone once closed.
+struct Lock(#[allow(dead_code)] std::fs::File);
+
+impl Lock {
+    fn take(state: &Path) -> Result<Lock, String> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        if let Some(dir) = state.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let file = state.with_extension("json.lock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match std::fs::OpenOptions::new().write(true).create(true).access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&file) {
+                Ok(f) => return Ok(Lock(f)),
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e) => return Err(format!("{}: {e}", file.display())),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +128,53 @@ mod tests {
         save(&dir, "vm", &json!({ "name": "vm", "a": 2 })).unwrap();
         assert_eq!(load(&dir, "vm").unwrap()["a"], 2);
         assert_eq!(std::fs::read_dir(dir.join("vm")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_read_before_the_machine_was_kept_doesnt_make_it_disposable_again() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-state-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save(&dir, "vm", &json!({ "name": "vm", "disposable": { "createdAt": "x" } })).unwrap();
+        let mut stale = load(&dir, "vm").unwrap();
+        update(&dir, "vm", |s| {
+            let o = s.as_object_mut().unwrap();
+            o.shift_remove("disposable");
+            o.insert("keptAt".into(), json!("now"));
+            Ok(true)
+        })
+        .unwrap();
+        stale["pendingRename"] = json!(false);
+        save(&dir, "vm", &stale).unwrap();
+        let after = load(&dir, "vm").unwrap();
+        assert!(after.get("disposable").is_none() && after["keptAt"] == "now" && after["pendingRename"] == false, "{after}");
+        save(&dir, "new", &json!({ "name": "new", "disposable": { "createdAt": "x" } })).unwrap();
+        assert!(load(&dir, "new").unwrap()["disposable"].is_object(), "a machine never kept stays disposable");
+        assert_eq!(std::fs::read_dir(dir.join("vm")).unwrap().count(), 1, "no lock file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn updates_from_several_threads_dont_lose_each_other() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-state-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save(&dir, "vm", &json!({ "name": "vm", "n": 0 })).unwrap();
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..25 {
+                        update(&dir, "vm", |s| {
+                            s["n"] = json!(s["n"].as_u64().unwrap() + 1);
+                            Ok(true)
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(load(&dir, "vm").unwrap()["n"], 100);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
