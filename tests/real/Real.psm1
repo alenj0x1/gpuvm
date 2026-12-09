@@ -892,8 +892,9 @@ function Measure-Drawn($Notch, [string]$Name) {
 
 # Films the screen at half size while $Action runs: short-lived white or black patches and captioned GpuVM windows.
 # -PictureChanges: the machine's own picture changes meanwhile, so only patches against the frames around them count.
-function Measure-Flash([string]$Name, [scriptblock]$Action, [int]$Milliseconds = 2500, [switch]$PictureChanges) {
-    $s = Get-ScreenBounds
+# -Area: only that part of the screen is filmed (where the app draws what the action changes), not the machine's desktop.
+function Measure-Flash([string]$Name, [scriptblock]$Action, [int]$Milliseconds = 2500, [switch]$PictureChanges, $Area) {
+    $s = if ($Area) { [Drawing.Rectangle]::new($Area.X, $Area.Y, $Area.W, $Area.H) } else { Get-ScreenBounds }
     $half = { $f = [RealMore]::Grab($s.X, $s.Y, $s.Width, $s.Height); $x = [Drawing.Bitmap]::new($f, [int]($s.Width / 2), [int]($s.Height / 2)); $f.Dispose(); $x }
     $frames = [System.Collections.Generic.List[System.Drawing.Bitmap]]::new()
     $frames.Add((& $half))
