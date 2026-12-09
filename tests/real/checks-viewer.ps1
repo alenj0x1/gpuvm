@@ -383,7 +383,9 @@ function Test-PersonInput($S) {
         Pass R63 ($n1 -and $n2 -and $file -and $opened -and $explorer.Name -match [regex]::Escape($S.Vm) -and $n3 -and $image) "Record: $($n1.Text); Stop: $($n2.Text); video: $(if ($file) { Split-Path $file -Leaf } else { 'none' }); Show in folder: $(if ($explorer) { $explorer.Name } else { 'no new Explorer window' }); Screenshot: $($n3.Text), $(if ($image) { Split-Path $image -Leaf } else { 'no image' })"
         $explorer = $null
 
-        $closing = Measure-Flash 'closing the side panel' { $null = Focus-Picture; Send-ViewerCombo 'G' } 2500 -PictureChanges
+        # Filmed where the panel is: the machine's own desktop beside it redraws by itself (an icon blanks for a frame).
+        $area = Get-Panel; if (-not $area) { $area = $panel }
+        $closing = Measure-Flash 'closing the side panel' { $null = Focus-Picture; Send-ViewerCombo 'G' } 2500 -PictureChanges -Area $area
         $closed = Wait-For { -not (Get-Panel) } 4
         Pass R75 $closing.Ok $closing.Detail
         $pictureFront = Wait-For { Test-PictureOnScreen } 3
