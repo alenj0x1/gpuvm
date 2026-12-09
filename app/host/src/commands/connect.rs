@@ -846,10 +846,10 @@ fn range_error(param: &str, value: i64, min: i64, max: i64) -> String {
 }
 
 fn save_with(root: &Path, name: &str, f: impl FnOnce(&mut Value)) -> Result<Value, String> {
-    let mut saved = load_state(root, name)?;
-    f(&mut saved);
-    state::save(root, name, &saved)?;
-    Ok(saved)
+    state::update(root, name, |saved| {
+        f(saved);
+        Ok(true)
+    })
 }
 
 struct Request {

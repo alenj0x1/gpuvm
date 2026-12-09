@@ -496,20 +496,25 @@ pub fn reset_streaming_identity(name: &str, user: &str, password: &str) -> Resul
     Ok(())
 }
 
+// One key of the state as it is now, not as it was read before the work in the machine.
+fn set_key(root: &Path, name: &str, key: &str, value: Value) -> Result<(), String> {
+    state::update(root, name, |s| {
+        s[key] = value;
+        Ok(true)
+    })
+    .map(|_| ())
+}
+
 // Invoke-GuestPendingWork: C:\GpuVM restricted, C: grown to its disk, the new name, shared disks and pending apps.
 pub fn pending_work(root: &Path, name: &str, disk_bytes: &str, ctx: &mut Ctx) -> Result<(), String> {
     let locked = inside::load_state(root, name).map(|s| js::truthy(&s["guestRootLocked"])).unwrap_or(false);
     if !locked {
-        let done = run(name, PENDING, &[json!("protect"), json!(FOLDERS)]).and_then(|_| {
-            let mut s = inside::load_state(root, name)?;
-            s["guestRootLocked"] = json!(true);
-            state::save(root, name, &s)
-        });
+        let done = run(name, PENDING, &[json!("protect"), json!(FOLDERS)]).and_then(|_| set_key(root, name, "guestRootLocked", json!(true)));
         if let Err(e) = done {
             ctx.warning(&format!("Couldn't restrict C:\\GpuVM in the VM: {e}"));
         }
     }
-    let mut saved = inside::load_state(root, name)?;
+    let saved = inside::load_state(root, name)?;
     let expanded = saved.get("diskExpandedBytes").map(ps_string);
     if disk_bytes.is_empty() || expanded.as_deref() != Some(disk_bytes) {
         let grown = run(name, PENDING, &[json!("expand")]).and_then(|out| {
@@ -518,9 +523,7 @@ pub fn pending_work(root: &Path, name: &str, disk_bytes: &str, ctx: &mut Ctx) ->
                 ctx.progress(&format!("The VM's C: drive enlarged to {gb} GB"));
             }
             if !disk_bytes.is_empty() {
-                saved = inside::load_state(root, name)?;
-                saved["diskExpandedBytes"] = json!(disk_bytes);
-                state::save(root, name, &saved)?;
+                set_key(root, name, "diskExpandedBytes", json!(disk_bytes))?;
             }
             Ok(())
         });
@@ -529,10 +532,7 @@ pub fn pending_work(root: &Path, name: &str, disk_bytes: &str, ctx: &mut Ctx) ->
         }
     }
     if js::truthy(&saved["pendingRename"]) {
-        let renamed = run(name, PENDING, &[json!("rename"), json!(super::create::computer_name(name))]).and_then(|_| {
-            saved["pendingRename"] = json!(false);
-            state::save(root, name, &saved)
-        });
+        let renamed = run(name, PENDING, &[json!("rename"), json!(super::create::computer_name(name))]).and_then(|_| set_key(root, name, "pendingRename", json!(false)));
         if let Err(e) = renamed {
             ctx.warning(&format!("Couldn't change the VM's computer name: {e}"));
         }
@@ -556,10 +556,8 @@ pub fn pending_work(root: &Path, name: &str, disk_bytes: &str, ctx: &mut Ctx) ->
         return Ok(());
     }
     let installed = inside::install_apps(root, name, &pending, ctx).and_then(|results| {
-        let mut s = inside::load_state(root, name)?;
         let left: Vec<Value> = results.iter().filter(|r| !["installed", "present"].iter().any(|ok| ps_string(&r["status"]).eq_ignore_ascii_case(ok))).map(|r| r["app"].clone()).collect();
-        s["pendingApps"] = json!(left);
-        state::save(root, name, &s)
+        set_key(root, name, "pendingApps", json!(left))
     });
     if let Err(e) = installed {
         ctx.warning(&format!("Couldn't install the apps: {e}"));
