@@ -35,6 +35,7 @@ test.describe("the Create machine dialog", () => {
 
   test("Cancel, the close button and Escape close it and create nothing", async ({ app, page }) => {
     await app.open();
+    await expect(page.locator("aside [data-vm]").first()).toBeVisible();
     const rows = await page.locator("aside [data-vm]").count();
     const d = await openFromHome(page);
     await d.getByRole("button", { name: "Cancelar" }).click();
