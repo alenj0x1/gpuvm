@@ -172,18 +172,24 @@ pub fn keep_disposable(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String>
     let n = name(args, "Name")?;
     let root = paths::default_root()?;
     machine::load(&root, &n).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{n}\"."))?;
-    let mut saved = state::load(&root, &n)?;
-    if !saved["disposable"].is_object() {
+    if !state::load(&root, &n)?["disposable"].is_object() {
         return Ok(vec![json!({ "name": n, "disposable": false })]);
     }
     if whatif(args) {
         return Ok(Vec::new());
     }
-    let map = saved.as_object_mut().ok_or("The machine's state isn't an object.")?;
-    map.shift_remove("disposable");
-    map.insert("keptAt".into(), json!(time::local_iso(std::time::SystemTime::now())));
-    state::save(&root, &n, &saved)?;
-    ctx.progress(&format!("The machine '{n}' is kept"));
+    let mut kept = false;
+    state::update(&root, &n, |saved| {
+        let map = saved.as_object_mut().ok_or("The machine's state isn't an object.")?;
+        kept = map.shift_remove("disposable").is_some();
+        if kept {
+            map.insert("keptAt".into(), json!(time::local_iso(std::time::SystemTime::now())));
+        }
+        Ok(kept)
+    })?;
+    if kept {
+        ctx.progress(&format!("The machine '{n}' is kept"));
+    }
     Ok(vec![json!({ "name": n, "disposable": false })])
 }
 
