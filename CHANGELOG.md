@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Added
+- **Simplified Chinese.** GpuVM speaks Chinese as well as English and Spanish: the app, the tray, notifications, the administrator consent prompt, the installer and the README follow Windows' language or the one chosen in **Settings → Appearance → Language**. The docs site adds Chinese pages for the introduction, requirements and installation.
+
 ## [1.6.1] - 2026-12-09
 
 ### Changed

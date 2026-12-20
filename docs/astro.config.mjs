@@ -16,6 +16,7 @@ export default defineConfig({
       locales: {
         root: { label: 'English', lang: 'en' },
         es: { label: 'Español', lang: 'es' },
+        'zh-cn': { label: '简体中文', lang: 'zh-CN' },
       },
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/alenj0x1/gpuvm' }],
       editLink: { baseUrl: 'https://github.com/alenj0x1/gpuvm/edit/main/docs/' },
@@ -56,22 +57,22 @@ export default defineConfig({
       sidebar: [
         {
           label: 'Start here',
-          translations: { es: 'Empieza aquí' },
+          translations: { es: 'Empieza aquí', 'zh-cn': '从这里开始' },
           items: ['index', 'requirements', 'install'],
         },
         {
           label: 'Guides',
-          translations: { es: 'Guías' },
+          translations: { es: 'Guías', 'zh-cn': '指南' },
           items: ['using-the-app', 'lock', 'agents', 'streaming', 'profiles'],
         },
         {
           label: 'Reference',
-          translations: { es: 'Referencia' },
+          translations: { es: 'Referencia', 'zh-cn': '参考' },
           items: ['cli', 'architecture', 'troubleshooting', 'changelog'],
         },
         {
           label: 'Development',
-          translations: { es: 'Desarrollo' },
+          translations: { es: 'Desarrollo', 'zh-cn': '开发' },
           items: ['labs'],
         },
       ],

@@ -1,0 +1,62 @@
+---
+title: 安装
+description: 从 GitHub Releases 安装 GpuVM 并启用虚拟机平台。
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+<Steps>
+
+1. **下载安装包**（NSIS `.exe`）：从 [GitHub Releases](https://github.com/alenj0x1/gpuvm/releases) 下载并运行。安装时可选择“简体中文”。
+
+2. **打开 GpuVM。** 无需管理员权限即可打开。
+
+3. **如果应用要求，启用虚拟机平台。** 若 Windows 的虚拟机平台未开启，应用会显示带**启用**按钮的界面，然后提示**立即重启**：下次重启后 Windows 即完成启用。参见[下文](#虚拟机平台)。
+
+</Steps>
+
+## 安装程序做了什么
+
+- 将 GpuVM **为整台电脑**安装到 **Program Files**，同时安装：GpuVM 查看器（显示机器画面）、GpuVM 自有的 Sunshine（放入每台机器内）、命令行（与 `gpuvm.exe` 同目录的 `gpuvm.com`，见 [CLI](/docs/cli/)）、配置、访客脚本、`unattend.xml` 模板以及串流组件列表。
+- 注册 **GpuVM** 服务（`gpuvm-host.exe`），由它为应用运行机器。默认在应用打开时启动、退出时停止（见[设置](/docs/using-the-app/#settings)）。卸载时会一并移除。
+- 会变化的数据（实验记录与下载的安装包）存放在 **`%ProgramData%\GpuVM`**，该目录同样只允许管理员访问。
+- 安装程序支持简体中文与西班牙语。应用默认跟随 Windows 显示语言（简体中文、西班牙语，其他语言使用英语）；可在**设置 → 外观 → 语言**中修改。
+
+<Aside type="note" title="为什么装在 Program Files">
+GpuVM 服务以管理员权限运行，因此它只运行来自 Program Files 的自身代码，而该目录只有管理员能修改。GpuVM 不安装 PowerShell，命令也不在其中运行；更新时会移除旧版本安装的 PowerShell 7 和模块文件夹。唯一的例外是从 Hyper-V 迁移机器：服务会调用 Windows 自带的 PowerShell 5.1 读取该机器的设置并将其从 Hyper-V 中移除。参见[架构](/docs/architecture/#security)。
+</Aside>
+
+## 虚拟机平台
+
+GpuVM 支持 Windows 10 和 11 的所有版本（含家庭版）。机器运行在 Windows 的主机计算服务上，只需要可选功能**虚拟机平台**，与 WSL 2 使用的是同一个。如果它未开启，应用会显示**启用**，随后提示**立即重启**；也可以在 [CLI](/docs/cli/) 中执行：
+
+```powershell
+gpuvm call Get-GpuVMPlatform      # 此电脑能否运行机器，以及是否有待完成的重启
+gpuvm call Enable-GpuVMPlatform   # 启用虚拟机平台
+gpuvm call Restart-GpuVMHost      # 重启电脑以完成（仅在有待完成的重启时）
+```
+
+如果 BIOS/UEFI 中关闭了虚拟化，请先开启 Intel VT-x 或 AMD-V。
+
+## 从旧版本升级
+
+1.2 之前的版本可以在 Hyper-V 上运行机器。应用启动时会自动把这些机器迁移到主机计算服务，磁盘、还原点、设置和保存的密码都保持不变。正在 Hyper-V 中运行的机器会保留原样，直到你在那里将其关闭；下次启动应用时会再迁移。曾挂载在已迁移机器上的共享磁盘，需要在机器的**机器**分节中重新连接。
+
+## 从仓库构建
+
+不使用安装包时，开发构建直接使用仓库目录。
+
+```powershell
+# 开发构建（需在管理员终端中运行）：应用会从代码检出目录运行服务工作进程
+npm --prefix app run tauri dev
+
+# 构建安装包（输出到 app/src-tauri/target/release/bundle/nsis/）
+npm --prefix app run tauri build
+
+# 用示例数据设计界面，无需服务（?mock=empty、?mock=noadmin）
+npm --prefix app run dev
+
+# 测试（无需管理员）
+cargo test --manifest-path app/host/Cargo.toml
+cargo test --manifest-path app/src-tauri/Cargo.toml
+```

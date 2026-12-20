@@ -1,4 +1,4 @@
-English | [Español](README.es.md)
+English | [Español](README.es.md) | [简体中文](README.zh-CN.md)
 
 <p align="center">
   <img src=".github/assets/logo.svg" width="72" alt="GpuVM logo">
@@ -31,7 +31,7 @@ English | [Español](README.es.md)
 - **Every machine, a hologram.** Each machine is drawn as a hologram inside a glass cube: motherboard, processor, memory, graphics card and disk, lit by lightning as each piece works, and following what you change before you save. Turn it, zoom it, and decorate it: its own color, an LED sign running around the glass, stickers and toy-brick figures.
 - **Spaces with their own world.** Group machines by what they are for; each space is a world of its own (a studio, a motherboard or a world of blocks by day, evening or night), with Home showing one space at a time. Drag machines between spaces and into the order you like.
 - **Games while you wait.** Four small games play in the space of machines (*Overclock*, *Bit by bit*, *Stack* and *Cache*), with your machines as the ships, solo or as a team.
-- **English and Spanish.** The whole app, the tray and what the service reports follow Windows' language or the one you pick in Settings.
+- **English, Spanish and Chinese.** The whole app, the tray and what the service reports follow Windows' language or the one you pick in Settings.
 - **Your GPU inside the VM, on any Windows edition.** GPU paravirtualization (GPU-PV) shares the host GPU with the VM, which runs the same driver as the host. No passthrough, no second GPU. Machines run on Windows' Host Compute Service, which only needs Virtual Machine Platform (GpuVM turns it on), so Windows Home works too.
 - **Open it in one click.** "Start and open" starts the VM, waits for Windows, fixes the session and the display, pairs the viewer and opens the stream, drawn and encoded by the GPU (Sunshine + NVENC), with sound. A VM that is already on shows its picture in about 14 s, and in about 3 s when you open it again.
 - **AI agents use your machines.** GpuVM is an MCP server: Claude Code, connected in one click, or any MCP client works in a disposable Windows machine as a standard user while you watch its cursor, clicks and keys over the picture. A click takes control; administrator rights, network and files are approved in GpuVM, never in the chat, and every session is recorded.
@@ -97,11 +97,11 @@ Download `GpuVM_x.y.z_x64-setup.exe` from [Releases](https://github.com/alenj0x1
 3. Press **Open**. The machine's picture opens inside GpuVM once it is ready.
 4. To let Claude Code use a machine, press **Agents → Connect** and ask it in plain words, for example: *take a disposable GpuVM machine and try my app there*.
 
-GpuVM speaks English and Spanish: it follows Windows' language, and **Settings → Appearance → Language** fixes one.
+GpuVM speaks English, Spanish and Chinese: it follows Windows' language, and **Settings → Appearance → Language** fixes one.
 
 ## Documentation
 
-Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/docs](https://gpuvm.alenj.dev/docs/)** (English and Spanish).
+Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/docs](https://gpuvm.alenj.dev/docs/)** (English, Spanish and Chinese).
 
 ## How it works
 
@@ -119,7 +119,7 @@ Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/
 ```powershell
 npm --prefix app install
 npm --prefix app run dev          # UI with sample data in the browser (?mock=empty, ?mock=noservice, ?vms=30)
-npm --prefix app run i18n         # every Spanish text has its English (app/src/i18n/en)
+npm --prefix app run i18n         # every Spanish text has its English and Chinese (app/src/i18n/en, app/src/i18n/zh)
 node tools/screenshots/shoot.mjs  # screenshots for the README, docs and website (needs the dev server on :1430)
 npm --prefix app run tauri build  # installer in app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # the service's tests

@@ -1,18 +1,32 @@
-export type Lang = "es" | "en";
+export type Lang = "es" | "en" | "zh";
 export type LangPref = "system" | Lang;
+type Translated = Exclude<Lang, "en">;
 
 type Catalog = Record<string, string>;
-const fragments = import.meta.glob<Catalog>("./es/*.ts", { eager: true, import: "default" });
-const ES: Catalog = Object.assign({}, ...Object.values(fragments).filter((f) => f && typeof f === "object" && !Array.isArray(f)));
-// Patterns from every ./es/module*.ts file, module.ts first (the first pattern that matches wins).
-const patternFiles = import.meta.glob<[RegExp, string][]>("./es/module*.ts", { eager: true, import: "patterns" });
-const MODULE = Object.keys(patternFiles).sort((a, b) => (a === "./es/module.ts" ? -1 : b === "./es/module.ts" ? 1 : a.localeCompare(b))).flatMap((k) => patternFiles[k] ?? []);
+type Pattern = [RegExp, string];
+
+function mergeCatalog(fragments: Record<string, unknown>): Catalog {
+  return Object.assign({}, ...Object.values(fragments).filter((f): f is Catalog => !!f && typeof f === "object" && !Array.isArray(f)));
+}
+// Patterns from every ./<lang>/module*.ts file, module.ts first (the first pattern that matches wins).
+function mergePatterns(files: Record<string, unknown>): Pattern[] {
+  const tables = files as Record<string, Pattern[]>;
+  return Object.keys(tables).sort((a, b) => (a.endsWith("/module.ts") ? -1 : b.endsWith("/module.ts") ? 1 : a.localeCompare(b))).flatMap((k) => tables[k] ?? []);
+}
+const ES: Catalog = mergeCatalog(import.meta.glob<Catalog>("./es/*.ts", { eager: true, import: "default" }));
+const ZH: Catalog = mergeCatalog(import.meta.glob<Catalog>("./zh/*.ts", { eager: true, import: "default" }));
+const MODULE_ES = mergePatterns(import.meta.glob<Pattern[]>("./es/module*.ts", { eager: true, import: "patterns" }));
+const MODULE_ZH = mergePatterns(import.meta.glob<Pattern[]>("./zh/module*.ts", { eager: true, import: "patterns" }));
+const CATALOG: Record<Translated, Catalog> = { es: ES, zh: ZH };
+const MODULE: Record<Translated, Pattern[]> = { es: MODULE_ES, zh: MODULE_ZH };
 
 let current: Lang = "es";
 
 export function systemLang(): Lang {
   const langs = navigator.languages?.length ? navigator.languages : [navigator.language];
-  return (langs[0] ?? "es").toLowerCase().startsWith("es") ? "es" : "en";
+  const first = (langs[0] ?? "es").toLowerCase();
+  if (first.startsWith("zh")) return "zh";
+  return first.startsWith("es") ? "es" : "en";
 }
 
 export function resolveLang(pref: LangPref): Lang {
@@ -21,7 +35,7 @@ export function resolveLang(pref: LangPref): Lang {
 
 export function setLang(lang: Lang) {
   current = lang;
-  document.documentElement.lang = lang;
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : lang;
 }
 
 export function getLang(): Lang {
@@ -29,7 +43,9 @@ export function getLang(): Lang {
 }
 
 export function locale(): string {
-  return current === "es" ? "es" : "en-US";
+  if (current === "es") return "es";
+  if (current === "zh") return "zh-CN";
+  return "en-US";
 }
 
 const warned = new Set<string>();
@@ -43,12 +59,12 @@ const bare = (key: string) => { const bar = key.indexOf("|"); return bar < 0 ? k
 
 export function t(en: string, vars?: Record<string, string | number>): string {
   if (current === "en") return fill(bare(en), vars);
-  const es = ES[en];
-  if (es === undefined) {
-    if (import.meta.env.DEV && !warned.has(en)) { warned.add(en); console.warn(`[i18n] no Spanish: ${JSON.stringify(en)}`); }
+  const text = CATALOG[current][en];
+  if (text === undefined) {
+    if (import.meta.env.DEV && !warned.has(en)) { warned.add(en); console.warn(`[i18n] no ${current}: ${JSON.stringify(en)}`); }
     return fill(bare(en), vars);
   }
-  return fill(es, vars);
+  return fill(text, vars);
 }
 
 export function tn(n: number, one: string, many: string, vars?: Record<string, string | number>): string {
@@ -61,10 +77,12 @@ export function translateModule(message: string): string {
 }
 
 function translateOne(message: string, depth: number): string {
-  if (ES[message] !== undefined) return ES[message];
-  for (const [pattern, spanish] of MODULE) {
+  if (current === "en") return message;
+  const catalog = CATALOG[current];
+  if (catalog[message] !== undefined) return catalog[message];
+  for (const [pattern, text] of MODULE[current]) {
     const m = message.match(pattern);
-    if (m) return spanish.replace(/\$(\d+)/g, (_, i) => { const v = m[Number(i)] ?? ""; return depth < 1 && /[a-z]{3}/i.test(v) && v.includes(" ") ? translateOne(v, depth + 1) : v; });
+    if (m) return text.replace(/\$(\d+)/g, (_, i) => { const v = m[Number(i)] ?? ""; return depth < 1 && /[a-z]{3}/i.test(v) && v.includes(" ") ? translateOne(v, depth + 1) : v; });
   }
   if (depth < 1) {
     const parts = message.split(/(?<=\.)\s+(?=[A-Z¿])|;\s+/);

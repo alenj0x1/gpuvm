@@ -16,7 +16,7 @@ import Shot from '../../../components/Shot.astro';
 
 GpuVM se abre sin permisos de administrador; el servicio de Windows **GpuVM** maneja las máquinas por él. Si la Plataforma de máquina virtual está desactivada, la app muestra primero una pantalla para activarla (**Activar** y después **Reiniciar ahora**); consulta [Instalación](/docs/es/install/#plataforma-de-máquina-virtual). Las máquinas que una versión anterior creó con Hyper-V se pasan al Host Compute Service al abrirse la app ([Instalación](/docs/es/install/#actualizar-desde-una-versión-anterior)). Si el servicio está detenido y en modo **Manual**, la app lo dice con **Iniciar servicio**. Mientras el servicio se detiene, lo que espera a los trabajos en curso y puede tardar minutos, la app lo dice junto con lo que espera (por ejemplo, la actualización de la plantilla); **Iniciar servicio** se activa cuando ya se detuvo, y un servicio que inicia con GpuVM o con Windows se vuelve a iniciar solo. Si falta el servicio, lo dice con **Reparar**, que lo vuelve a registrar tras un aviso de UAC. Borrar una máquina, un disco, un disco compartido o una plantilla pide confirmarlo antes en un aviso de UAC; si dices que no, no se borra nada. Si no puede leer las máquinas, un aviso muestra el error con **Reintentar**.
 
-La interfaz está en español e inglés: sigue el idioma de Windows, o el elegido en [Ajustes](#ajustes).
+La interfaz está en español, inglés y chino: sigue el idioma de Windows, o el elegido en [Ajustes](#ajustes).
 
 ## Inicio
 
@@ -370,7 +370,7 @@ La copia solo va de este equipo al disco. Antes de escribir, GpuVM revisa que el
 
 - **Apariencia:**
   - **Tema:** **Sistema** (el predeterminado: sigue a Windows), **Claro** u **Oscuro**.
-  - **Idioma:** **Windows** (el predeterminado: español si Windows está en español, inglés si no), **Español** o **English**. Todas las pantallas, el menú de la bandeja y lo que informa GpuVM (pasos, avisos y errores) cambian al instante.
+  - **Idioma:** **Windows** (el predeterminado: español si Windows está en español, chino si Windows está en chino, inglés si no), **Español**, **English** o **简体中文**. Todas las pantallas, el menú de la bandeja y lo que informa GpuVM (pasos, avisos y errores) cambian al instante.
   - **Color de énfasis:** azul, violeta, turquesa, verde o ámbar, cada uno mostrado mitad claro y mitad oscuro. Colorea los botones, la selección, las barras de uso, el logo y el holograma de las máquinas.
   - **Fluidez de las animaciones:** los cuadros por segundo de los hologramas y escenas: 15, 30, 60, 120 o **Máx** (el predeterminado: tantos como muestre el monitor). Menos dejan más GPU libre para las máquinas.
   - **Calidad de las animaciones:** la resolución con que se dibujan, de 25 a 100 % (el predeterminado). Más baja se ve menos nítida y usa menos GPU.

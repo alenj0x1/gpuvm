@@ -1,4 +1,4 @@
-[English](README.md) | Español
+[English](README.md) | Español | [简体中文](README.zh-CN.md)
 
 <p align="center">
   <img src=".github/assets/logo.svg" width="72" alt="Logo de GpuVM">
@@ -31,7 +31,7 @@
 - **Cada máquina, un holograma.** Cada máquina se dibuja como un holograma dentro de un cubo de vidrio: placa base, procesador, memoria, tarjeta gráfica y disco, con rayos que llegan a cada pieza según trabaja, y que sigue lo que cambias antes de guardar. Gíralo, acércalo y decóralo: su propio color, un letrero LED que corre alrededor del vidrio, stickers y figuras de bloques.
 - **Espacios con su propio mundo.** Agrupa las máquinas según para qué son; cada espacio es un mundo propio (un estudio, una placa base o un mundo de bloques de día, de tarde o de noche) e Inicio muestra un espacio a la vez. Arrastra las máquinas entre espacios y al orden que quieras.
 - **Juegos mientras esperas.** Cuatro juegos pequeños se juegan en el espacio de las máquinas (*Overclock*, *Bit a bit*, *Stack* y *Cache*), con tus máquinas como naves, solo o en equipo.
-- **Español e inglés.** Toda la app, la bandeja y lo que informa el servicio siguen el idioma de Windows o el que elijas en Ajustes.
+- **Español, inglés y chino.** Toda la app, la bandeja y lo que informa el servicio siguen el idioma de Windows o el que elijas en Ajustes.
 - **Tu GPU dentro de la VM, en cualquier edición de Windows.** La paravirtualización de GPU (GPU-PV) comparte la GPU del equipo con la VM, que usa el mismo driver que el host. Sin passthrough ni segunda GPU. Las máquinas corren en el Host Compute Service de Windows, que solo necesita la Plataforma de máquina virtual (GpuVM la activa), así que también funciona en Windows Home.
 - **Se abre en un clic.** «Encender y abrir» enciende la VM, espera a Windows, corrige la sesión y la pantalla, empareja el visor y abre la imagen dibujada y codificada por la GPU (Sunshine + NVENC), con sonido. Una VM ya encendida muestra su imagen en unos 14 s, y en unos 3 s al volver a abrirla.
 - **Agentes de IA que usan tus máquinas.** GpuVM es un servidor MCP: Claude Code, conectado en un clic, o cualquier cliente MCP trabaja en una máquina Windows desechable como usuario estándar mientras ves su cursor, sus clics y sus teclas sobre la imagen. Un clic te da el control; los permisos de administrador, la red y los archivos se aprueban en GpuVM, nunca en el chat, y cada sesión se graba.
@@ -97,11 +97,11 @@ Descarga `GpuVM_x.y.z_x64-setup.exe` desde [Releases](https://github.com/alenj0x
 3. Presiona **Abrir**. La imagen de la máquina se abre dentro de GpuVM cuando está lista.
 4. Para que Claude Code use una máquina, presiona **Agentes → Conectar** y pídeselo con tus palabras, por ejemplo: *toma una máquina desechable de GpuVM y prueba ahí mi app*.
 
-GpuVM habla español e inglés: sigue el idioma de Windows, y **Ajustes → Apariencia → Idioma** fija uno.
+GpuVM habla español, inglés y chino: sigue el idioma de Windows, y **Ajustes → Apariencia → Idioma** fija uno.
 
 ## Documentación
 
-Guía completa, referencia de la CLI, arquitectura y solución de problemas: **[gpuvm.alenj.dev/docs/es](https://gpuvm.alenj.dev/docs/es/)** (español e inglés).
+Guía completa, referencia de la CLI, arquitectura y solución de problemas: **[gpuvm.alenj.dev/docs/es](https://gpuvm.alenj.dev/docs/es/)** (español, inglés y chino).
 
 ## Cómo funciona
 
@@ -119,7 +119,7 @@ Guía completa, referencia de la CLI, arquitectura y solución de problemas: **[
 ```powershell
 npm --prefix app install
 npm --prefix app run dev          # interfaz con datos de ejemplo en el navegador (?mock=empty, ?mock=noservice, ?vms=30)
-npm --prefix app run i18n         # cada texto en español tiene su inglés (app/src/i18n/en)
+npm --prefix app run i18n         # cada texto en español tiene su inglés y su chino (app/src/i18n/en, app/src/i18n/zh)
 node tools/screenshots/shoot.mjs  # capturas para el README, la doc y el sitio (con la interfaz en :1430)
 npm --prefix app run tauri build  # instalador en app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # pruebas del servicio

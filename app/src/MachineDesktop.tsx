@@ -41,6 +41,16 @@ const TEXT = {
     unknown: (c: string) => `${c}: The term '${c}' is not recognized as the name of a cmdlet, function, script file, or operable program.`,
     siteSearch: "Search videos", play: "Play", pause: "Pause",
   },
+  zh: {
+    recycle: "回收站", received: "收到的文件", projects: "项目", outbox: "发件箱", vlc: "VLC media player",
+    search10: "在此输入以搜索", search11: "搜索", min: "最小化", max: "最大化", close: "关闭",
+    notepad: "记事本", untitled: "无标题", newTab: "新标签页", addressHint: "搜索或输入网址",
+    side: ["主页", "桌面", "下载", "文档", "图片"], name: "名称", size: "大小",
+    notes: "视频构思\n- 用湖景镜头开场\n- 配乐：安静一点的\n- 导出 1440p", notesFile: "notes.txt",
+    help: "试试：nvidia-smi、dir、whoami、hostname、echo、cls",
+    unknown: (c: string) => `${c}: 无法将“${c}”项识别为 cmdlet、函数、脚本文件或可运行程序的名称。`,
+    siteSearch: "搜索视频", play: "播放", pause: "暂停",
+  },
 };
 type Texts = (typeof TEXT)["es"];
 const label = (tx: Texts, key: string) => (key in tx && typeof tx[key as keyof Texts] === "string" ? (tx[key as keyof Texts] as string) : key);
@@ -58,12 +68,18 @@ const FILES: Record<Lang, { name: string; size: string; text?: string }[]> = {
     { name: "GpuVM_1.0.0_x64-setup.exe", size: "119 MB" },
     { name: "meeting-notes.txt", size: "3 KB", text: "Friday meeting\n- Review the opening times\n- Try two machines at once" },
   ],
+  zh: [
+    { name: "安装测试报告.md", size: "18 KB", text: "# 安装程序测试\n\n- 41 秒完成安装，无报错\n- 应用正常打开并识别到 GPU\n- 截图保存在“截图”文件夹" },
+    { name: "截图", size: "" },
+    { name: "GpuVM_1.0.0_x64-setup.exe", size: "119 MB" },
+    { name: "会议纪要.txt", size: "3 KB", text: "周五会议\n- 检查打开耗时\n- 同时用两台机器测试" },
+  ],
 };
 
 export const VIDEOS: { scene: PixelSceneKind; length: number; title: Record<Lang, string> }[] = [
-  { scene: "alpine", length: 252, title: { es: "Amanecer en el lago alpino", en: "Dawn at the alpine lake" } },
-  { scene: "sakura", length: 185, title: { es: "Cerezos al atardecer", en: "Cherry trees at sunset" } },
-  { scene: "forest", length: 400, title: { es: "Bosque con niebla", en: "Misty forest" } },
+  { scene: "alpine", length: 252, title: { es: "Amanecer en el lago alpino", en: "Dawn at the alpine lake", zh: "高山湖泊的日出" } },
+  { scene: "sakura", length: 185, title: { es: "Cerezos al atardecer", en: "Cherry trees at sunset", zh: "夕阳下的樱花" } },
+  { scene: "forest", length: 400, title: { es: "Bosque con niebla", en: "Misty forest", zh: "雾中森林" } },
 ];
 export const SITE = "videos.example";
 
@@ -153,8 +169,8 @@ function WinLogo({ os }: { os: Os }) {
 function Clock({ lang }: { lang: Lang }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const id = setInterval(() => setNow(new Date()), 15000); return () => clearInterval(id); }, []);
-  const loc = lang === "es" ? "es" : "en-US";
-  return <span className="md-clock"><b>{now.toLocaleTimeString(loc, { hour: lang === "es" ? "2-digit" : "numeric", minute: "2-digit" })}</b><small>{now.toLocaleDateString(loc, { day: "2-digit", month: "2-digit", year: "numeric" })}</small></span>;
+  const loc = lang === "es" ? "es" : lang === "zh" ? "zh-CN" : "en-US";
+  return <span className="md-clock"><b>{now.toLocaleTimeString(loc, { hour: lang === "en" ? "numeric" : "2-digit", minute: "2-digit" })}</b><small>{now.toLocaleDateString(loc, { day: "2-digit", month: "2-digit", year: "numeric" })}</small></span>;
 }
 
 const MIN: Record<Kind, [number, number]> = { terminal: [300, 120], explorer: [330, 180], notes: [240, 130], paint: [360, 240], browser: [380, 240] };

@@ -26,7 +26,7 @@ function useTick(on = true) {
 }
 
 export const stateLabel = (s: AgentState) => ({
-  working: t("Working"), paused: t("Paused|agent"), control: t("You have control"), waiting: t("Waiting for you"), human: t("Needs you"), idle: t("Connected"),
+  working: t("Working|agent"), paused: t("Paused|agent"), control: t("You have control"), waiting: t("Waiting for you"), human: t("Needs you"), idle: t("Connected"),
 })[s];
 const stateTone = (s: AgentState) => (s === "working" ? "on" : s === "waiting" || s === "human" ? "warn" : "idle");
 

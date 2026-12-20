@@ -144,7 +144,7 @@ export function GameStage({ game, machines, first, fallback, world, onClose }: {
             </div>
             {game.tips && <ul className="game-tips">{game.tips.map((tip) => <li key={tip}>{tip}</li>)}</ul>}
             <div className="game-start-actions">
-              <button type="button" className="btn ghost" onClick={onClose}><IconArrowLeft size={16} />{t("Back")}</button>
+              <button type="button" className="btn ghost" onClick={onClose}><IconArrowLeft size={16} />{t("Back|nav")}</button>
               <button type="button" className="primary" disabled={!!modeInfo?.team && !teamReady} onClick={play}><IconPlayerPlay size={16} />{t("Play")}</button>
             </div>
           </div>

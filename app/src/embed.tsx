@@ -47,7 +47,7 @@ const DECOR: Record<string, Decor> = {
     stickers: [{ id: "s3", sticker: "rocket", face: "front", u: 0.4, v: 0.3, rot: 10, size: 0.65 }], figures: [{ id: "f3", figure: "robot", x: -0.4, z: -0.3, rot: 25, size: 1 }] },
   estudio: { color: "amber", led: null, stickers: [{ id: "s4", sticker: "heart", face: "left", u: 0, v: 0.2, rot: -6, size: 0.6 }], figures: [{ id: "f4", figure: "bunny", x: 0.4, z: 0.35, rot: -15, size: 1 }] },
 } as Record<string, Decor>;
-const LAB_NAME = { es: "Laboratorio", en: "Lab" };
+const LAB_NAME = { es: "Laboratorio", en: "Lab", zh: "实验室" };
 function seed() {
   try {
     if (localStorage.getItem(SEED)) return;
