@@ -3,7 +3,7 @@ export default {
   "{vm} · Desktop › {folder}": "{vm} · 桌面 › {folder}",
   "Received": "已接收",
   "Files": "文件",
-  "{first} and {n} more": "{first} 等 {n} 个",
+  "{first} and {n} more": "{first} 以及另外 {n} 个",
   "Preparing…": "正在准备…",
   "In {vm} › {folder}": "位于 {vm} › {folder}",
   "Cancelled": "已取消",

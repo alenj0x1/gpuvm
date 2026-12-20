@@ -1036,7 +1036,7 @@ pub fn mcp_exe_path() -> Result<String, String> {
 fn notify(app: &AppHandle, request: &Value) {
     let who = request["clientName"].as_str().unwrap_or(match crate::lang() {
         crate::Lang::En => "An agent",
-        crate::Lang::Zh => "某个代理",
+        crate::Lang::Zh => "某个智能体",
         crate::Lang::Es => "Un agente",
     });
     let what = request["title"].as_str().unwrap_or("");
@@ -1048,12 +1048,12 @@ fn notify(app: &AppHandle, request: &Value) {
         1 => paths[0].to_string(),
         n => match crate::lang() {
             crate::Lang::En => format!("{} and {} more", paths[0], n - 1),
-            crate::Lang::Zh => format!("{} 等 {} 个", paths[0], n - 1),
+            crate::Lang::Zh => format!("{} 以及另外 {} 个", paths[0], n - 1),
             crate::Lang::Es => format!("{} y {} más", paths[0], n - 1),
         },
     };
     let (title, body) = if human {
-        (tr3(&format!("{who} te necesita"), &format!("{who} needs you"), &format!("{who} 需要你")), format!("{} · {vm}", title_or(what)))
+        (tr3(&format!("{who} te necesita"), &format!("{who} needs you"), &format!("{who} 需要你处理")), format!("{} · {vm}", title_or(what)))
     } else if request["kind"].as_str() == Some("send") {
         (tr3(&format!("{who} quiere copiar a {vm}"), &format!("{who} wants to copy to {vm}"), &format!("{who} 想复制到 {vm}")), send_body)
     } else {
@@ -1087,7 +1087,7 @@ fn title_or(text: &str) -> String {
         crate::Lang::Zh => match text {
             "Windows asks for a password" => "Windows 请求输入密码".into(),
             "Windows asks for administrator permission" => "Windows 请求管理员权限".into(),
-            "Windows needs you" => "Windows 需要你".into(),
+            "Windows needs you" => "Windows 需要你处理".into(),
             other => other.to_string(),
         },
     }

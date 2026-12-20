@@ -2,7 +2,7 @@ export default {
   "Diagnostic data at the lowest level the edition allows (on Pro, “Required”; on Enterprise and Education, off).": "诊断数据设为该版本允许的最低级别（专业版为“必需”，企业版和教育版为“关闭”）。",
   "No advertising ID or tailored experiences from your diagnostic data.": "不提供广告 ID，也不会根据诊断数据提供个性化体验。",
   "No activity history and no activity sent to Microsoft.": "不保存活动历史，也不向 Microsoft 发送活动。",
-  "No suggestions, tips, Spotlight or promoted apps that install themselves.": "没有建议、提示、聚焦（Spotlight）或自动安装的推广应用。",
+  "No suggestions, tips, Spotlight or promoted apps that install themselves.": "没有建议、提示、聚焦（Spotlight）或自动装上的推荐应用。",
   "Start's search looks only on this PC, without Bing.": "开始菜单搜索仅在本机进行，不使用 Bing。",
   "No Copilot or Recall (the screenshots Windows 11 saves).": "没有 Copilot 和 Recall（Windows 11 保存屏幕截图的功能）。",
   "Removes preinstalled apps that aren't needed (news, weather, Solitaire, Clipchamp, personal Teams, new Outlook...), for new users too. They can be installed again from Microsoft Store.": "移除不需要的预装应用（新闻、天气、纸牌、Clipchamp、Teams 个人版、新版 Outlook 等），对新用户同样生效。它们可从 Microsoft Store 重新安装。",

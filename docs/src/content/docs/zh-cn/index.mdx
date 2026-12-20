@@ -9,7 +9,7 @@ import { overview } from '../../../diagrams';
 import Shot from '../../../components/Shot.astro';
 import { Card, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
 
-GpuVM 可以创建使用你电脑 GPU 的 Windows 10 和 11 虚拟机，在自带的查看器中显示它们，并让 AI 代理在其中工作，而你全程可见。
+GpuVM 可以创建使用你电脑 GPU 的 Windows 10 和 11 虚拟机，在自带的查看器中显示它们，并让 AI 智能体在其中工作，而你全程可见。
 
 <Shot name="home" alt="GpuVM 首页：积木世界上的玻璃方块中显示一台机器的全息影像，旁边是占用情况，下方是其他机器" />
 
@@ -21,7 +21,7 @@ GpuVM 可以创建使用你电脑 GPU 的 Windows 10 和 11 虚拟机，在自�
 
 <Steps>
 
-1. **创建虚拟机。** GpuVM 检查宿主机，把 ISO 中的 Windows 版本直接应用到 VHDX（不经过安装程序），把宿主机 GPU 驱动复制进访客系统，并留下无人值守设置：本地账户、无 OOBE 界面、启用远程桌面并自动登录。GpuVM 服务通过主机计算服务创建机器（带安全启动的 UEFI、配置指定的 CPU 和固定内存、与电脑共享 GPU），并在首次启动前把 GpuVM 代理装进磁盘，这样 GpuVM 就能访问其中的 Windows。
+1. **创建虚拟机。** GpuVM 检查宿主机，把 ISO 中的 Windows 版本直接应用到 VHDX（不经过安装程序），把宿主机 GPU 驱动复制进访客系统，并留下无人值守设置：本地账户、无 OOBE 界面、启用远程桌面并自动登录。GpuVM 服务通过主机计算服务创建机器（带安全启动的 UEFI、配置指定的 CPU 和固定内存、与电脑共享 GPU），并在首次启动前把 GpuVM 代理程序装进磁盘，这样 GpuVM 就能访问其中的 Windows。
 
 2. **首次启动。** 虚拟机内的访客安装脚本会应用配置中的优化项，安装串流组件（Sunshine、虚拟显示器以及 GpuVM 自有的 USB 扬声器），并删除保存着密码的 `unattend.xml`。随后虚拟机会自行重启一次。
 
@@ -64,8 +64,8 @@ GpuVM 可以创建使用你电脑 GPU 的 Windows 10 和 11 虚拟机，在自�
   <Card title="串流" icon="rocket">
     虚拟机内运行 GpuVM 自有的 Sunshine，由 GPU 按显示器刷新率绘制虚拟显示器，GpuVM 自有的 USB 扬声器提供音频，支持手柄；宿主机上运行基于 Moonlight 的 GpuVM 查看器，并带有小组件侧边面板。
   </Card>
-  <Card title="代理" icon="puzzle">
-    GpuVM 是一个 MCP 服务器：Claude Code 或任何 MCP 客户端都能在一台一次性 Windows 机器中工作，你随时可以观看并接管。参见[代理](/docs/agents/)。
+  <Card title="智能体" icon="puzzle">
+    GpuVM 是一个 MCP 服务器：Claude Code 或任何 MCP 客户端都能在一台一次性 Windows 机器中工作，你随时可以观看并接管。参见[智能体](/docs/agents/)。
   </Card>
   <Card title="配置" icon="setting">
     带继承关系的 JSON 配置，用于设定虚拟机、GPU、串流和 Windows 优化项。参见[配置](/docs/profiles/)。

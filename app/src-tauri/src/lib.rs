@@ -434,8 +434,8 @@ fn apply_tray_mark(app: &AppHandle) {
     let text = match (count, lang()) {
         (1, Lang::En) => "GpuVM · An agent waits for you".to_string(),
         (n, Lang::En) => format!("GpuVM · {n} agent requests wait for you"),
-        (1, Lang::Zh) => "GpuVM · 有一个代理在等你".to_string(),
-        (n, Lang::Zh) => format!("GpuVM · {n} 个代理请求等待你处理"),
+        (1, Lang::Zh) => "GpuVM · 有智能体在等你处理".to_string(),
+        (n, Lang::Zh) => format!("GpuVM · 有 {n} 个智能体请求待你处理"),
         (1, Lang::Es) => "GpuVM · Un agente te espera".to_string(),
         (n, Lang::Es) => format!("GpuVM · {n} solicitudes de agentes te esperan"),
     };

@@ -47,8 +47,8 @@ export default {
   "Takes {size} on your PC": "在你的电脑上占用 {size}",
   "{used} of {size}": "{used}/{size}",
   "Disconnect": "断开连接",
-  "Disconnect it in {vm} or shut that machine down to bring it here": "请在 {vm} 中断开它，或关闭那台机器，即可带到这里",
-  "Bring from {vm}": "从 {vm} 带来",
+  "Disconnect it in {vm} or shut that machine down to bring it here": "在 {vm} 中断开它，或关闭那台机器，即可移回这里",
+  "Bring from {vm}": "从 {vm} 移回",
   "Connect": "连接",
 
   "Windows cleanup": "Windows 清理",
@@ -101,7 +101,7 @@ export default {
   "Start without opening": "开机但不打开",
   "Shut down": "关机",
   "Forcing shutdown": "正在强制关机",
-  "Force: unsaved work is lost": "强制操作：未保存的工作会丢失",
+  "Force: unsaved work is lost": "强制关机：未保存的内容将丢失",
   "Force shutdown": "强制关机",
   "Restarting": "正在重启",
   "Restart": "重启",
@@ -112,7 +112,7 @@ export default {
   "Create template": "创建模板",
   "Shut down and create template": "关机并创建模板",
   "Rename": "重命名",
-  "Another banner": "更换横幅",
+  "Another banner": "换一张横幅",
   "Delete machine": "删除机器",
 
   "Use letters, numbers or hyphens, no spaces": "只能使用字母、数字或连字符，不能有空格",
@@ -143,7 +143,7 @@ export default {
   "This machine, {used} used of {size}": "本机器，已用 {used}，共 {size}",
   "Reserved for {who}, {size}": "为 {who} 预留，{size}",
   "other machines": "其他机器",
-  "Free on {drive} with everything full, {free}": "{drive} 全部占满时剩余，{free}",
+  "Free on {drive} with everything full, {free}": "{drive} 占满后剩余 {free}",
 
   "Changing network": "正在切换网络",
   "Applying": "正在应用",
@@ -209,7 +209,7 @@ export default {
   "Mouse": "鼠标",
   "The VM takes the mouse, as games need to turn the camera. Ctrl+Alt+Shift+Z releases it without closing.": "虚拟机独占鼠标，满足游戏转动视角的需要。按 Ctrl+Alt+Shift+Z 可释放鼠标且不关闭。",
   "The pointer moves in and out of the window as in remote desktop. Doesn't work in most games.": "指针可以在窗口内外自由移动，像远程桌面一样。大多数游戏中不可用。",
-  "For games": "游戏模式",
+  "For games": "适合游戏",
   "Resolution": "分辨率",
   "Size of the machine's picture": "机器画面的大小",
   "Window": "窗口",
@@ -236,9 +236,9 @@ export default {
   "Shut down and apply": "关机并应用",
 
   "Space": "空间",
-  "Where it sits with other machines, and its ambience. On Home they show together.": "它与其他机器所在的空间及氛围。在首页会一起展示。",
+  "Where it sits with other machines, and its ambience. On Home they show together.": "它和其他机器所在的空间及场景；在首页会一起显示。",
   "New space": "新建空间",
-  "With {name} and its own ambience": "与 {name} 同处，使用专属氛围",
+  "With {name} and its own ambience": "带上 {name}，配独立场景",
   "View space": "查看空间",
 
   "Export to a file": "导出为文件",

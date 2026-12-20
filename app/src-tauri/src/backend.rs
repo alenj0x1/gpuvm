@@ -270,10 +270,10 @@ pub fn consent_text_lang(info: &Value, lang: crate::Lang) -> Option<String> {
         ("restore-point", Zh) => format!("要将“{n}”恢复到还原点 {d} 吗？此后的所有更改都会丢失。"),
         ("uninstall-agent", En) => format!("Remove GpuVM's agent from \"{n}\"?"),
         ("uninstall-agent", Es) => format!("¿Quitar el agente de GpuVM de «{n}»?"),
-        ("uninstall-agent", Zh) => format!("要从“{n}”中移除 GpuVM 代理吗？"),
+        ("uninstall-agent", Zh) => format!("要从“{n}”中移除 GpuVM 代理程序吗？"),
         ("use-none", En) => format!("Stop AI agents from using \"{n}\"? GpuVM's agent is removed from it."),
         ("use-none", Es) => format!("¿Dejar de usar «{n}» con agentes de IA? Se quita el agente de GpuVM."),
-        ("use-none", Zh) => format!("要停止让 AI 代理使用“{n}”吗？将从中移除 GpuVM 代理。"),
+        ("use-none", Zh) => format!("要停止让 AI 智能体使用“{n}”吗？将从中移除 GpuVM 代理程序。"),
         _ => return None,
     };
     let tail = match lang {
