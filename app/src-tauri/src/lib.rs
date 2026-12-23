@@ -360,13 +360,35 @@ fn tray_wanted(notices: bool, close_to_tray: bool, in_tray: bool) -> Option<bool
     if notices { Some(true) } else if close_to_tray || in_tray { Some(false) } else { None }
 }
 
-pub(crate) static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// Interface language picked in the app (Spanish by default, English and Simplified Chinese).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Lang {
+    Es = 0,
+    En = 1,
+    Zh = 2,
+}
+
+pub(crate) static LANGUAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn lang() -> Lang {
+    match LANGUAGE.load(Ordering::Relaxed) {
+        1 => Lang::En,
+        2 => Lang::Zh,
+        _ => Lang::Es,
+    }
+}
+
 // The page said which language the person uses.
 pub(crate) static LANGUAGE_KNOWN: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 fn set_language(app: AppHandle, lang: String) -> Result<(), String> {
-    ENGLISH.store(lang == "en", Ordering::Relaxed);
+    let code = match lang.as_str() {
+        "en" => 1u8,
+        "zh" => 2,
+        _ => 0,
+    };
+    LANGUAGE.store(code, Ordering::Relaxed);
     LANGUAGE_KNOWN.store(true, Ordering::Relaxed);
     if app.tray_by_id(TRAY_ID).is_some() {
         app.remove_tray_by_id(TRAY_ID);
@@ -399,19 +421,23 @@ fn ensure_tray(app: &AppHandle, notices: bool) -> tauri::Result<()> {
     if app.tray_by_id(TRAY_ID).is_some() {
         return Ok(());
     }
-    let en = ENGLISH.load(Ordering::Relaxed);
-    let show = MenuItem::with_id(app, "show", if en { "Open GpuVM" } else { "Abrir GpuVM" }, true, None::<&str>)?;
+    let show_label = match lang() { Lang::En => "Open GpuVM", Lang::Zh => "打开 GpuVM", Lang::Es => "Abrir GpuVM" };
+    let quit_label = match (notices, lang()) {
+        (true, Lang::En) => "Stop watching and quit",
+        (true, Lang::Zh) => "停止监视并退出",
+        (true, Lang::Es) => "Dejar de vigilar y salir",
+        (false, Lang::En) => "Quit",
+        (false, Lang::Zh) => "退出",
+        (false, Lang::Es) => "Salir",
+    };
+    let show = MenuItem::with_id(app, "show", show_label, true, None::<&str>)?;
     let quit = if notices {
-        MenuItem::with_id(app, "quit-now", if en { "Stop watching and quit" } else { "Dejar de vigilar y salir" }, true, None::<&str>)?
+        MenuItem::with_id(app, "quit-now", quit_label, true, None::<&str>)?
     } else {
-        MenuItem::with_id(app, "quit", if en { "Quit" } else { "Salir" }, true, None::<&str>)?
+        MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?
     };
     let menu = Menu::with_items(app, &[&show, &quit])?;
-    let tooltip = match (notices, en) {
-        (true, true) => "GpuVM · Watching administrator prompts",
-        (true, false) => "GpuVM · Vigilando avisos de administrador",
-        _ => "GpuVM",
-    };
+    let tooltip = if notices { watching_tooltip() } else { "GpuVM" };
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(tooltip)
         .menu(&menu)
@@ -446,22 +472,31 @@ fn apply_tray_mark(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     let Some(icon) = app.default_window_icon() else { return };
     let count = TRAY_WAITING.load(Ordering::Relaxed);
-    let en = ENGLISH.load(Ordering::Relaxed);
     if count == 0 {
         let _ = tray.set_icon(Some(icon.clone()));
-        let base = if notices::active() { if en { "GpuVM · Watching administrator prompts" } else { "GpuVM · Vigilando avisos de administrador" } } else { "GpuVM" };
+        let base = if notices::active() { watching_tooltip() } else { "GpuVM" };
         let _ = tray.set_tooltip(Some(base));
         return;
     }
     let marked = tauri::image::Image::new_owned(with_dot(icon.rgba(), icon.width(), icon.height()), icon.width(), icon.height());
     let _ = tray.set_icon(Some(marked));
-    let text = match (count, en) {
-        (1, true) => "GpuVM · An agent waits for you".to_string(),
-        (n, true) => format!("GpuVM · {n} agent requests wait for you"),
-        (1, false) => "GpuVM · Un agente te espera".to_string(),
-        (n, false) => format!("GpuVM · {n} solicitudes de agentes te esperan"),
+    let text = match (count, lang()) {
+        (1, Lang::En) => "GpuVM · An agent waits for you".to_string(),
+        (n, Lang::En) => format!("GpuVM · {n} agent requests wait for you"),
+        (1, Lang::Zh) => "GpuVM · 有智能体在等你处理".to_string(),
+        (n, Lang::Zh) => format!("GpuVM · 有 {n} 个智能体请求待你处理"),
+        (1, Lang::Es) => "GpuVM · Un agente te espera".to_string(),
+        (n, Lang::Es) => format!("GpuVM · {n} solicitudes de agentes te esperan"),
     };
     let _ = tray.set_tooltip(Some(text));
+}
+
+fn watching_tooltip() -> &'static str {
+    match lang() {
+        Lang::En => "GpuVM · Watching administrator prompts",
+        Lang::Zh => "GpuVM · 正在监视管理员提示",
+        Lang::Es => "GpuVM · Vigilando avisos de administrador",
+    }
 }
 
 fn with_dot(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {

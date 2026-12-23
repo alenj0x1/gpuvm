@@ -404,6 +404,7 @@ export function Preferences() {
                 { value: "system", label: <><IconDeviceDesktop size={15} />Windows</> },
                 { value: "es", label: "Español" }, // i18n-ignore: each language is named in itself
                 { value: "en", label: "English" },
+                { value: "zh", label: "简体中文" }, // i18n-ignore: each language is named in itself
               ]} />
             </div>
             <div className="pref-row">

@@ -16,7 +16,7 @@ import Shot from '../../components/Shot.astro';
 
 GpuVM opens without administrator rights; the **GpuVM** Windows service runs the machines for it. If Virtual Machine Platform is off, the app first shows a screen to turn it on (**Turn on**, then **Restart now**); see [Install](/docs/install/#virtual-machine-platform). Machines that an earlier version made with Hyper-V are moved to the Host Compute Service when the app starts ([Install](/docs/install/#updating-from-an-earlier-version)). If the service is stopped and set to **Manual**, the app says so with **Start service**. While the service is stopping, which waits for the jobs in progress and can take minutes, the app says so and what it waits for (for example, the template update); **Start service** turns on once it has stopped, and a service that starts with GpuVM or with Windows is started again on its own. If the service is missing, it says so with **Repair**, which registers it again after a UAC prompt. Deleting a machine, a disk, a shared disk or a template asks for a UAC confirmation first; if you say no, nothing is deleted. If the machines can't be read, a notice shows the error with **Retry**.
 
-The interface is in English and Spanish: it follows Windows' display language, or the one chosen in [Settings](#settings).
+The interface is in English, Spanish and Chinese: it follows Windows' display language, or the one chosen in [Settings](#settings).
 
 ## Home
 
@@ -370,7 +370,7 @@ The copy only goes from this PC to the disk. Before writing, GpuVM checks that t
 
 - **Appearance:**
   - **Theme:** **System** (the default: follows Windows), **Light** or **Dark**.
-  - **Language:** **Windows** (the default: Spanish when Windows is in Spanish, English otherwise), **Español** or **English**. Every screen, the tray menu and what GpuVM reports (steps, warnings and errors) switch at once.
+  - **Language:** **Windows** (the default: Spanish when Windows is in Spanish, Chinese when Windows is in Chinese, English otherwise), **Español**, **English** or **简体中文**. Every screen, the tray menu and what GpuVM reports (steps, warnings and errors) switch at once.
   - **Accent color:** blue, violet, teal, green or amber, each shown half light, half dark. It colors buttons, selection, usage bars, the logo and the machines' hologram.
   - **Animation smoothness:** the frames per second of the holograms and scenes: 15, 30, 60, 120 or **Max** (the default: as many as the monitor shows). Fewer leave more of the GPU to the machines.
   - **Animation quality:** the resolution they are drawn at, from 25 to 100 % (the default). Lower looks less sharp and uses less GPU.

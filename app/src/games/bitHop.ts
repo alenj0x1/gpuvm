@@ -208,7 +208,7 @@ export const BIT_HOP: GameDef = {
   },
   get controls() {
     return [
-      { label: t("Jump"), mouse: "left" as const, keys: [t("Space"), "↑"] },
+      { label: t("Jump"), mouse: "left" as const, keys: [t("Space|key"), "↑"] },
       { label: t("Pause|game"), keys: ["P"] },
     ];
   },

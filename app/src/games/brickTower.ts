@@ -7,7 +7,7 @@ type World = "studio" | "board" | "blocks" | "space";
 interface Floor { x: number; w: number; color: string; world: World }
 const ORDER: World[] = ["blocks", "board", "studio", "space"];
 const FLOORS_PER_ZONE = 8;
-const zoneName = (w: World) => (w === "blocks" ? t("Blocks") : w === "board" ? t("Motherboard") : w === "studio" ? t("Studio") : t("Space"));
+const zoneName = (w: World) => (w === "blocks" ? t("Blocks") : w === "board" ? t("Motherboard") : w === "studio" ? t("Studio") : t("Space|world"));
 interface Piece { x: number; y: number; w: number; vx: number; vy: number; rot: number; vr: number; color: string }
 interface Spark { x: number; y: number; vx: number; vy: number; life: number; color: string; size: number }
 
@@ -281,7 +281,7 @@ export const BRICK_TOWER: GameDef = {
   },
   get controls() {
     return [
-      { label: t("Drop"), mouse: "left" as const, keys: [t("Space"), "↓"] },
+      { label: t("Drop"), mouse: "left" as const, keys: [t("Space|key"), "↓"] },
       { label: t("Pause|game"), keys: ["P"] },
     ];
   },

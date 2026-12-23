@@ -113,11 +113,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn english() -> bool {
-    crate::ENGLISH.load(Ordering::Relaxed)
-}
-fn tr(en: &str, es: &str) -> String {
-    if english() { en.to_string() } else { es.to_string() }
+fn tr3(es: &str, en: &str, zh: &str) -> String {
+    match crate::lang() {
+        crate::Lang::En => en.to_string(),
+        crate::Lang::Zh => zh.to_string(),
+        crate::Lang::Es => es.to_string(),
+    }
 }
 
 async fn call(app: &AppHandle, cmd: &str, args: Value) -> Result<Value, String> {
@@ -1042,7 +1043,11 @@ pub fn mcp_exe_path() -> Result<String, String> {
 
 // Nothing is ever approved from the notification: its only action opens the machine in GpuVM.
 fn notify(app: &AppHandle, request: &Value) {
-    let who = request["clientName"].as_str().unwrap_or("An agent");
+    let who = request["clientName"].as_str().unwrap_or(match crate::lang() {
+        crate::Lang::En => "An agent",
+        crate::Lang::Zh => "某个智能体",
+        crate::Lang::Es => "Un agente",
+    });
     let what = request["title"].as_str().unwrap_or("");
     let vm = request["machine"].as_str().unwrap_or("").to_string();
     let human = request["human"].as_bool() == Some(true);
@@ -1050,18 +1055,24 @@ fn notify(app: &AppHandle, request: &Value) {
     let send_body = match paths.len() {
         0 => String::new(),
         1 => paths[0].to_string(),
-        n => tr(&format!("{} and {} more", paths[0], n - 1), &format!("{} y {} más", paths[0], n - 1)),
+        n => match crate::lang() {
+            crate::Lang::En => format!("{} and {} more", paths[0], n - 1),
+            crate::Lang::Zh => format!("{} 以及另外 {} 个", paths[0], n - 1),
+            crate::Lang::Es => format!("{} y {} más", paths[0], n - 1),
+        },
     };
     let (title, body) = if human {
-        (tr(&format!("{who} needs you"), &format!("{who} te necesita")), format!("{} · {vm}", spanish_or(what)))
+        (tr3(&format!("{who} te necesita"), &format!("{who} needs you"), &format!("{who} 需要你处理")), format!("{} · {vm}", title_or(what)))
     } else if request["kind"].as_str() == Some("send") {
-        (tr(&format!("{who} wants to copy to {vm}"), &format!("{who} quiere copiar a {vm}")), send_body)
-    } else if english() {
-        (format!("{who} asks: {what}"), format!("{vm} · Waiting for your answer"))
+        (tr3(&format!("{who} quiere copiar a {vm}"), &format!("{who} wants to copy to {vm}"), &format!("{who} 想复制到 {vm}")), send_body)
     } else {
-        (format!("{who} pide: {}", spanish_title(what)), format!("{vm} · Espera tu respuesta"))
+        match crate::lang() {
+            crate::Lang::En => (format!("{who} asks: {what}"), format!("{vm} · Waiting for your answer")),
+            crate::Lang::Zh => (format!("{who} 请求：{}", title_for(what)), format!("{vm} · 等待你的答复")),
+            crate::Lang::Es => (format!("{who} pide: {}", title_for(what)), format!("{vm} · Espera tu respuesta")),
+        }
     };
-    let view = tr("View", "Ver");
+    let view = tr3("Ver", "View", "查看");
     let app2 = app.clone();
     let target = if human { vm } else { String::new() };
     let tag = request["id"].as_str().unwrap_or("").to_string();
@@ -1072,15 +1083,22 @@ fn notify(app: &AppHandle, request: &Value) {
     });
 }
 
-fn spanish_or(text: &str) -> String {
-    if english() {
-        return text.to_string();
-    }
-    match text {
-        "Windows asks for a password" => "Windows pide una contraseña".into(),
-        "Windows asks for administrator permission" => "Windows pide permiso de administrador".into(),
-        "Windows needs you" => "Windows te necesita".into(),
-        other => other.to_string(),
+// Titles the agent sends in English, shown in the interface language where they are known.
+fn title_or(text: &str) -> String {
+    match crate::lang() {
+        crate::Lang::En => text.to_string(),
+        crate::Lang::Es => match text {
+            "Windows asks for a password" => "Windows pide una contraseña".into(),
+            "Windows asks for administrator permission" => "Windows pide permiso de administrador".into(),
+            "Windows needs you" => "Windows te necesita".into(),
+            other => other.to_string(),
+        },
+        crate::Lang::Zh => match text {
+            "Windows asks for a password" => "Windows 请求输入密码".into(),
+            "Windows asks for administrator permission" => "Windows 请求管理员权限".into(),
+            "Windows needs you" => "Windows 需要你处理".into(),
+            other => other.to_string(),
+        },
     }
 }
 
@@ -1095,8 +1113,12 @@ fn open_viewer(app: &AppHandle, vm: &str) {
     }
 }
 
-fn spanish_title(en: &str) -> String {
-    let pairs = [("Deliver ", "Entregar "), ("Connect to ", "Conectarse a "), ("Install ", "Instalar "), ("Go back to the restore point ", "Volver al punto "), ("Delete ", "Eliminar ")];
+fn title_for(en: &str) -> String {
+    let pairs: &[(&str, &str)] = match crate::lang() {
+        crate::Lang::En => return en.to_string(),
+        crate::Lang::Es => &[("Deliver ", "Entregar "), ("Connect to ", "Conectarse a "), ("Install ", "Instalar "), ("Go back to the restore point ", "Volver al punto "), ("Delete ", "Eliminar ")],
+        crate::Lang::Zh => &[("Deliver ", "交付 "), ("Connect to ", "连接到 "), ("Install ", "安装 "), ("Go back to the restore point ", "回到还原点 "), ("Delete ", "删除 ")],
+    };
     for (a, b) in pairs {
         if let Some(rest) = en.strip_prefix(a) {
             return format!("{b}{rest}");

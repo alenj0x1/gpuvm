@@ -431,8 +431,8 @@ export function Customize({ source, ops, selected, setSelected, openMenu, bare, 
             </div>
             <div className="opt-ctl decor-picked-ctl">
               <div className="field">
-                <div className="field-top"><span>{t("Size")}</span><strong>{Math.round(picked.size * (pickedSticker ? 100 / STICKER_SIZE : 100))} %</strong></div>
-                <Slider label={t("Size")} value={Math.round(picked.size * (pickedSticker ? 100 / STICKER_SIZE : 100))} step={5}
+                <div className="field-top"><span>{t("Size|sticker")}</span><strong>{Math.round(picked.size * (pickedSticker ? 100 / STICKER_SIZE : 100))} %</strong></div>
+                <Slider label={t("Size|sticker")} value={Math.round(picked.size * (pickedSticker ? 100 / STICKER_SIZE : 100))} step={5}
                   min={Math.round((pickedSticker ? STICKER_MIN / STICKER_SIZE : FIGURE_MIN) * 100)} max={Math.round((pickedSticker ? STICKER_MAX / STICKER_SIZE : FIGURE_MAX) * 100)}
                   marks={pickedSticker ? [40, 100, 150, 200] : [50, 100, 150, 180]}
                   format={(v) => `${v} %`} onChange={(v) => ops.set(picked.id, picked.rot, v / 100 * (pickedSticker ? STICKER_SIZE : 1))} />

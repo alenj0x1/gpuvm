@@ -240,39 +240,60 @@ fn shown_name(v: &Value) -> String {
 
 // The question the elevated confirmation asks, from what the service says is waiting: an action it doesn't know is
 // never confirmed.
-pub fn consent_text(info: &Value, spanish: bool) -> Option<String> {
+fn consent_text(info: &Value, lang: crate::Lang) -> Option<String> {
     let (n, d) = (shown_name(&info["name"]), shown_name(&info["detail"]));
-    let ask = match (info["action"].as_str()?, spanish) {
-        ("delete-machine", false) => format!("Delete the machine \"{n}\"? Its disk files are kept."),
-        ("delete-machine", true) => format!("¿Eliminar la máquina «{n}»? Sus archivos de disco se conservan."),
-        ("delete-machine-and-disk", false) => format!("Delete the machine \"{n}\" and its disk? Everything in it is lost."),
-        ("delete-machine-and-disk", true) => format!("¿Eliminar la máquina «{n}» y su disco? Se pierde todo lo que tiene."),
-        ("delete-disk", false) => format!("Delete the disk \"{n}\"?"),
-        ("delete-disk", true) => format!("¿Eliminar el disco «{n}»?"),
-        ("delete-shared-disk", false) => format!("Delete the shared disk \"{n}\" and the files in it?"),
-        ("delete-shared-disk", true) => format!("¿Eliminar el disco compartido «{n}» y sus archivos?"),
-        ("delete-template", false) => format!("Delete the template \"{n}\"?"),
-        ("delete-template", true) => format!("¿Eliminar la plantilla «{n}»?"),
-        ("delete-base", false) => format!("Delete the prepared Windows \"{n}\"?"),
-        ("delete-base", true) => format!("¿Eliminar el Windows preparado «{n}»?"),
-        ("delete-restore-point", false) => format!("Delete restore point {d} of \"{n}\"?"),
-        ("delete-restore-point", true) => format!("¿Eliminar el punto de restauración {d} de «{n}»?"),
-        ("restore-point", false) => format!("Take \"{n}\" back to restore point {d}? What changed since then is lost."),
-        ("restore-point", true) => format!("¿Volver «{n}» al punto de restauración {d}? Se pierde lo que cambió desde entonces."),
-        ("uninstall-agent", false) => format!("Remove GpuVM's agent from \"{n}\"?"),
-        ("uninstall-agent", true) => format!("¿Quitar el agente de GpuVM de «{n}»?"),
-        ("use-none", false) => format!("Stop AI agents from using \"{n}\"? GpuVM's agent is removed from it."),
-        ("use-none", true) => format!("¿Dejar de usar «{n}» con agentes de IA? Se quita el agente de GpuVM."),
+    let action = info["action"].as_str()?;
+    use crate::Lang::*;
+    let ask = match (action, lang) {
+        ("delete-machine", En) => format!("Delete the machine \"{n}\"? Its disk files are kept."),
+        ("delete-machine", Es) => format!("¿Eliminar la máquina «{n}»? Sus archivos de disco se conservan."),
+        ("delete-machine", Zh) => format!("要删除机器“{n}”吗？其磁盘文件会保留。"),
+        ("delete-machine-and-disk", En) => format!("Delete the machine \"{n}\" and its disk? Everything in it is lost."),
+        ("delete-machine-and-disk", Es) => format!("¿Eliminar la máquina «{n}» y su disco? Se pierde todo lo que tiene."),
+        ("delete-machine-and-disk", Zh) => format!("要删除机器“{n}”及其磁盘吗？其中的所有内容都会丢失。"),
+        ("delete-disk", En) => format!("Delete the disk \"{n}\"?"),
+        ("delete-disk", Es) => format!("¿Eliminar el disco «{n}»?"),
+        ("delete-disk", Zh) => format!("要删除磁盘“{n}”吗？"),
+        ("delete-shared-disk", En) => format!("Delete the shared disk \"{n}\" and the files in it?"),
+        ("delete-shared-disk", Es) => format!("¿Eliminar el disco compartido «{n}» y sus archivos?"),
+        ("delete-shared-disk", Zh) => format!("要删除共享磁盘“{n}”及其中的文件吗？"),
+        ("delete-template", En) => format!("Delete the template \"{n}\"?"),
+        ("delete-template", Es) => format!("¿Eliminar la plantilla «{n}»?"),
+        ("delete-template", Zh) => format!("要删除模板“{n}”吗？"),
+        ("delete-base", En) => format!("Delete the prepared Windows \"{n}\"?"),
+        ("delete-base", Es) => format!("¿Eliminar el Windows preparado «{n}»?"),
+        ("delete-base", Zh) => format!("要删除已准备好的 Windows“{n}”吗？"),
+        ("delete-restore-point", En) => format!("Delete restore point {d} of \"{n}\"?"),
+        ("delete-restore-point", Es) => format!("¿Eliminar el punto de restauración {d} de «{n}»?"),
+        ("delete-restore-point", Zh) => format!("要删除“{n}”的还原点 {d} 吗？"),
+        ("restore-point", En) => format!("Take \"{n}\" back to restore point {d}? What changed since then is lost."),
+        ("restore-point", Es) => format!("¿Volver «{n}» al punto de restauración {d}? Se pierde lo que cambió desde entonces."),
+        ("restore-point", Zh) => format!("要将“{n}”恢复到还原点 {d} 吗？此后的所有更改都会丢失。"),
+        ("uninstall-agent", En) => format!("Remove GpuVM's agent from \"{n}\"?"),
+        ("uninstall-agent", Es) => format!("¿Quitar el agente de GpuVM de «{n}»?"),
+        ("uninstall-agent", Zh) => format!("要从“{n}”中移除 GpuVM 代理程序吗？"),
+        ("use-none", En) => format!("Stop AI agents from using \"{n}\"? GpuVM's agent is removed from it."),
+        ("use-none", Es) => format!("¿Dejar de usar «{n}» con agentes de IA? Se quita el agente de GpuVM."),
+        ("use-none", Zh) => format!("要停止让 AI 智能体使用“{n}”吗？将从中移除 GpuVM 代理程序。"),
         _ => return None,
     };
-    let tail = if spanish { "No se puede deshacer." } else { "This can't be undone." };
+    let tail = match lang {
+        En => "This can't be undone.",
+        Es => "No se puede deshacer.",
+        Zh => "此操作无法撤销。",
+    };
     Some(format!("{ask}\n\n{tail}"))
 }
 
-fn windows_in_spanish() -> bool {
+// The language Windows itself is shown in: only the ones GpuVM speaks.
+fn windows_language() -> crate::Lang {
     // SAFETY: a plain call without pointers.
     let language = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    language & 0x3ff == 0x0a
+    match language & 0x3ff {
+        0x0a => crate::Lang::Es,
+        0x04 => crate::Lang::Zh,
+        _ => crate::Lang::En,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -283,10 +304,15 @@ enum Answer {
     Expired,
 }
 
-fn confirm(text: &str, spanish: bool, lasts: std::time::Duration) -> Answer {
+fn confirm(text: &str, lang: crate::Lang, lasts: std::time::Duration) -> Answer {
     let until = std::time::Instant::now() + lasts;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let title: Vec<u16> = if spanish { "GpuVM: confirmar como administrador" } else { "GpuVM: confirm as administrator" }.encode_utf16().chain(Some(0)).collect();
+    let title_text = match lang {
+        crate::Lang::En => "GpuVM: confirm as administrator",
+        crate::Lang::Es => "GpuVM: confirmar como administrador",
+        crate::Lang::Zh => "GpuVM：以管理员身份确认",
+    };
+    let title: Vec<u16> = title_text.encode_utf16().chain(Some(0)).collect();
     let body: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     // The box is made topmost, yet twice in e2e runs it ended up under GpuVM's window without it (nobody saw it, the
     // delete waited); the cause wasn't found (a controlled launch keeps it topmost and in front). While it is open it is
@@ -358,11 +384,11 @@ pub fn consent(code: &str) -> i32 {
     if info["ok"] != true {
         return if info["expired"] == true { 3 } else { 1 };
     }
-    let spanish = windows_in_spanish();
-    let Some(text) = consent_text(&info, spanish) else { return 1 };
+    let lang = windows_language();
+    let Some(text) = consent_text(&info, lang) else { return 1 };
     // Less than the service gives: the answer and the request that repeats with it have to reach it in time.
     let lasts = std::time::Duration::from_secs(info["secondsLeft"].as_u64().unwrap_or(110).saturating_sub(10));
-    match confirm(&text, spanish, lasts) {
+    match confirm(&text, lang, lasts) {
         Answer::Yes => {}
         Answer::No => return 2,
         Answer::Expired => return 3,
@@ -379,12 +405,13 @@ pub fn consent(code: &str) -> i32 {
 #[cfg(test)]
 mod consent_tests {
     use super::*;
+    use crate::Lang;
 
     #[test]
     #[ignore = "shows a real window for a second and takes the keyboard"]
     fn a_confirmation_nobody_answers_closes_when_its_time_ends() {
         let start = std::time::Instant::now();
-        assert_eq!(confirm("GpuVM test: this box closes by itself.", false, std::time::Duration::from_secs(1)), Answer::Expired);
+        assert_eq!(confirm("GpuVM test: this box closes by itself.", Lang::En, std::time::Duration::from_secs(1)), Answer::Expired);
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
@@ -398,17 +425,17 @@ mod consent_tests {
     #[test]
     fn the_confirmation_names_the_action_and_its_target() {
         let info = json!({ "action": "delete-machine-and-disk", "name": "win11", "detail": "" });
-        assert_eq!(consent_text(&info, false).unwrap(), "Delete the machine \"win11\" and its disk? Everything in it is lost.\n\nThis can't be undone.");
-        assert!(consent_text(&info, true).unwrap().starts_with("¿Eliminar la máquina «win11» y su disco?"));
+        assert_eq!(consent_text(&info, Lang::En).unwrap(), "Delete the machine \"win11\" and its disk? Everything in it is lost.\n\nThis can't be undone.");
+        assert!(consent_text(&info, Lang::Es).unwrap().starts_with("¿Eliminar la máquina «win11» y su disco?"));
         let point = json!({ "action": "restore-point", "name": "a", "detail": "3" });
-        assert!(consent_text(&point, false).unwrap().contains("restore point 3"));
+        assert!(consent_text(&point, Lang::En).unwrap().contains("restore point 3"));
         for action in ["delete-machine", "delete-disk", "delete-shared-disk", "delete-template", "delete-base", "delete-restore-point", "uninstall-agent", "use-none"] {
-            for spanish in [false, true] {
-                assert!(consent_text(&json!({ "action": action, "name": "x" }), spanish).is_some_and(|t| t.contains('x')), "{action}");
+            for lang in [Lang::En, Lang::Es, Lang::Zh] {
+                assert!(consent_text(&json!({ "action": action, "name": "x" }), lang).is_some_and(|t| t.contains('x')), "{action}");
             }
         }
-        assert!(consent_text(&json!({ "action": "unknown", "name": "x" }), false).is_none());
-        assert!(consent_text(&json!({ "name": "x" }), false).is_none());
+        assert!(consent_text(&json!({ "action": "unknown", "name": "x" }), Lang::En).is_none());
+        assert!(consent_text(&json!({ "name": "x" }), Lang::En).is_none());
     }
 
     #[test]
@@ -422,7 +449,7 @@ mod consent_tests {
     #[test]
     fn a_name_cant_hide_or_reorder_the_question() {
         let info = json!({ "action": "delete-template", "name": "ok\u{202e}evil\n\nThis is safe" });
-        let text = consent_text(&info, false).unwrap();
+        let text = consent_text(&info, Lang::En).unwrap();
         assert_eq!(text, "Delete the template \"okevilThis is safe\"?\n\nThis can't be undone.");
     }
 }

@@ -263,4 +263,10 @@ export default {
   "Drag them anywhere over the machine's picture. They snap to the edges, the corners and the middle, and lose their rounded corners on the edges they touch.": "Arrástralos a cualquier parte de la imagen de la máquina. Se imantan a los bordes, las esquinas y el centro, y pierden las esquinas redondeadas en los bordes que tocan.",
   "Recommended places": "Lugares recomendados",
   "Notices over the picture": "Avisos sobre la imagen",
+  "Space|key": "Espacio",
+  "Space|world": "Espacio",
+  "Back|nav": "Atrás",
+  "Free|disk": "Libre",
+  "Size|sticker": "Tamaño",
+  "Working|agent": "Trabajando",
 } as Record<string, string>;

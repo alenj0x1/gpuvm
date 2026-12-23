@@ -1,0 +1,80 @@
+---
+title: 概览
+description: 通过 GPU 半虚拟化（GPU-PV），在 Windows 10/11 任意版本上使用本机 GPU 的 Windows 虚拟机，由 Sunshine 与 GpuVM 自带查看器串流到桌面。
+---
+
+import Diagram from '../../../components/Diagram.astro';
+import { overview } from '../../../diagrams';
+
+import Shot from '../../../components/Shot.astro';
+import { Card, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
+
+GpuVM 可以创建使用你电脑 GPU 的 Windows 10 和 11 虚拟机，在自带的查看器中显示它们，并让 AI 智能体在其中工作，而你全程可见。
+
+<Shot name="home" alt="GpuVM 首页：积木世界上的玻璃方块中显示一台机器的全息影像，旁边是占用情况，下方是其他机器" />
+
+## 为什么
+
+普通的 Windows 虚拟机只有基础显示适配器，游戏和需要 GPU 的应用无法在其中流畅运行。Windows 可以把宿主机 GPU 共享给虚拟机（**GPU 半虚拟化，GPU-PV**），但手动配置意味着复制驱动文件、调优机器，还得想办法真正*看到* GPU 画出的内容。GpuVM 替你完成并维护这一切，支持 Windows 10 和 11 的任意版本（含家庭版）：机器运行在 Windows 的主机计算服务上，只需启用虚拟机平台。
+
+## 工作原理
+
+<Steps>
+
+1. **创建虚拟机。** GpuVM 检查宿主机，把 ISO 中的 Windows 版本直接应用到 VHDX（不经过安装程序），把宿主机 GPU 驱动复制进访客系统，并留下无人值守设置：本地账户、无 OOBE 界面、启用远程桌面并自动登录。GpuVM 服务通过主机计算服务创建机器（带安全启动的 UEFI、配置指定的 CPU 和固定内存、与电脑共享 GPU），并在首次启动前把 GpuVM 代理程序装进磁盘，这样 GpuVM 就能访问其中的 Windows。
+
+2. **首次启动。** 虚拟机内的访客安装脚本会应用配置中的优化项，安装串流组件（Sunshine、虚拟显示器以及 GpuVM 自有的 USB 扬声器），并删除保存着密码的 `unattend.xml`。随后虚拟机会自行重启一次。
+
+3. **开机并打开。** 一键启动虚拟机，宿主机驱动有变化时同步 GPU 驱动，等待 Windows 和 Sunshine，修正会话与显示器，自动配对 GpuVM 查看器并在应用内打开画面，默认采用显示器的刷新率。已开机的虚拟机约 14 秒出画面，再次打开约 3 秒。
+
+4. **使用。** 你在 GpuVM 的查看器中（应用内或全屏）使用虚拟机，画面由 GPU 渲染，支持键盘、鼠标和手柄；在 120 FPS 及以上时仅比本机运行慢约 11 毫秒。Windows 的管理员提示会显示在画面中并可直接回应。可以把文件拖到画面上、截图、录制，也可以保存还原点以便随时回退；应用会实时显示 CPU、内存和 GPU 占用。
+
+</Steps>
+
+<Diagram {...overview('en')} />
+
+## 速度
+
+机器直接运行在 Windows 的主机计算服务上，GpuVM 服务完成所有工作且无需 PowerShell。以下是在一台 GeForce RTX 4060 电脑上，改动前后的实测对比：
+
+| 项目 | 现在 | 之前 |
+|---|---|---|
+| 安装包 | 47.8 MB | 125.6 MB |
+| 应用发起的查询 | 0–15 ms | 3–1100 ms |
+| 开机（中位数） | 0.8 s | — |
+| 从模板复制一台 | 0.7 s | 5.3 s |
+| 新建 20 GB 共享磁盘 | 0.75 s | 7.3 s |
+| 打开一台已开机的机器 | 13.7 s | 17.2 s |
+| 再次打开 | 约 3 s | — |
+| 配对查看器 | 约 5 s | 7.9 s |
+| 安装应用（7-Zip） | 4.8 s | 10 s |
+| 向机器发送 300 MB | 19.2 s | 27.8 s |
+
+从按键、点击或手柄按键到画面变化，在 120 FPS 及以上约 16.6 毫秒，仅比在电脑本机游玩多约 11 毫秒。
+
+## 包含什么
+
+<CardGrid>
+  <Card title="桌面应用" icon="laptop">
+    基于 Tauri 2 + React，支持简体中文、英文和西班牙语，运行时无需管理员权限；由 Windows 服务运行机器。电脑上的所有虚拟机按空间分组，一键开机并打开，每台机器都是玻璃方块中的全息影像并可供装饰，每台机器可选用途（游戏、电影、办公），实时占用、选项、还原点、一次性机器、导出与导入，以及包含配置、模板、共享磁盘和 ISO 的库。参见[使用应用](/docs/using-the-app/)。
+  </Card>
+  <Card title="命令行" icon="seti:shell">
+    `gpuvm list`、`gpuvm new`、`gpuvm check`……：在终端中通过 GpuVM 服务完成与应用相同的操作，无需 PowerShell。
+  </Card>
+  <Card title="串流" icon="rocket">
+    虚拟机内运行 GpuVM 自有的 Sunshine，由 GPU 按显示器刷新率绘制虚拟显示器，GpuVM 自有的 USB 扬声器提供音频，支持手柄；宿主机上运行基于 Moonlight 的 GpuVM 查看器，并带有小组件侧边面板。
+  </Card>
+  <Card title="智能体" icon="puzzle">
+    GpuVM 是一个 MCP 服务器：Claude Code 或任何 MCP 客户端都能在一台一次性 Windows 机器中工作，你随时可以观看并接管。参见[智能体](/docs/agents/)。
+  </Card>
+  <Card title="配置" icon="setting">
+    带继承关系的 JSON 配置，用于设定虚拟机、GPU、串流和 Windows 优化项。参见[配置](/docs/profiles/)。
+  </Card>
+</CardGrid>
+
+机器在所有版本（含家庭版）上运行于**主机计算服务**（后端 `hcs`），只需启用 Windows 的虚拟机平台。GPU 由宿主机与虚拟机共享，访客系统使用与宿主机相同的驱动。参见[架构](/docs/architecture/#machines)。
+
+<CardGrid>
+  <LinkCard title="系统要求" href="/docs/zh-cn/requirements/" />
+  <LinkCard title="安装" href="/docs/zh-cn/install/" />
+</CardGrid>

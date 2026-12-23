@@ -585,7 +585,7 @@ export const CUBE_FLIGHT: GameDef = {
     return [
       { label: t("Move"), keys: ["W", "A", "S", "D"] },
       { label: t("Aim"), mouse: "move" as const },
-      { label: t("Shoot"), mouse: "left" as const, keys: [t("Space")] },
+      { label: t("Shoot"), mouse: "left" as const, keys: [t("Space|key")] },
       { label: t("Ability"), mouse: "right" as const, keys: ["E"] },
       { label: t("Pause|game"), keys: ["P"] },
     ];

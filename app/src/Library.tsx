@@ -436,7 +436,7 @@ function Disks({ tabs, startJob, busy, notify, onOpenVm }: Pick<Props, "startJob
           <div className="card profile-card" key={d.path}>
             <MiniCube className="profile-cube" kind="disk" fill={d.sizeGB ? Math.min(1, d.fileGB / d.sizeGB) : 0} />
             <div className="profile-text">
-              <strong>{d.name}<span className={`tag ${d.vm ? "" : "free"}`}>{!d.vm ? t("Free") : d.vm === d.name ? t("In use") : t("In use by {vm}", { vm: d.vm })}</span></strong>
+              <strong>{d.name}<span className={`tag ${d.vm ? "" : "free"}`}>{!d.vm ? t("Free|disk") : d.vm === d.name ? t("In use") : t("In use by {vm}", { vm: d.vm })}</span></strong>
               <span className="profile-desc">
                 {(d.type === "Vault"
                   ? [d.locked ? t("Locked") : d.sizeGB > 0 && t("{gb} GB dynamic", { gb: d.sizeGB }), t("takes {gb} GB", { gb: d.fileGB }), d.edition]
@@ -580,7 +580,7 @@ function SharedDisks({ tabs, startJob, progress, notify, onOpenVm }: Pick<Props,
           <div className="card profile-card" key={d.name}>
             <MiniCube className="profile-cube" kind="disk" fill={d.sizeGB ? d.fileGB / d.sizeGB : 0} />
             <div className="profile-text">
-              <strong>{d.name}<span className={`tag ${d.vm ? "" : "free"}`}>{d.vm ? t("In {space}", { space: d.vm }) : t("Free")}</span></strong>
+              <strong>{d.name}<span className={`tag ${d.vm ? "" : "free"}`}>{d.vm ? t("In {space}", { space: d.vm }) : t("Free|disk")}</span></strong>
               <span className="profile-desc">{t(PURPOSE_LABEL[d.purpose])} · {t("{used} of {total} GB", { used: d.fileGB, total: d.sizeGB })}</span>
             </div>
             <div className="profile-actions">

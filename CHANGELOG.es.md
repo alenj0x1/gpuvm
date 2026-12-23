@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Añadido
+- **Chino simplificado.** GpuVM habla chino además de español e inglés: la app, la bandeja, los avisos, el aviso de confirmación de administrador, el instalador y el README siguen el idioma de Windows o el elegido en **Ajustes → Apariencia → Idioma**. El sitio de documentación añade páginas en chino para la introducción, los requisitos y la instalación.
+
 ## [1.6.2] - 2026-12-23
 
 ### Agregado
