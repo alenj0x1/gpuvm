@@ -11,6 +11,9 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Agregado
 - **Chino simplificado.** GpuVM habla chino además de español e inglés: la app, la bandeja y las notificaciones siguen el idioma de Windows o el elegido en **Ajustes → Apariencia → Idioma**, y la confirmación de administrador y el instalador siguen el de Windows. El README y las páginas de introducción, requisitos e instalación de la documentación también están en chino. Gracias a [SkyearGuan](https://github.com/SkyearGuan) ([#50](https://github.com/alenj0x1/gpuvm/pull/50)).
 
+### Corregido
+- Una lista o un menú abierto justo después de desplazar la página podía cerrarse solo antes de que eligieras algo. Ahora se cierra únicamente cuando la página se mueve debajo.
+
 ## [1.6.2] - 2026-12-23
 
 ### Agregado

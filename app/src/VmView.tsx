@@ -17,7 +17,7 @@ import { RestorePoints } from "./RestorePoints";
 import { Scene, nextSceneStyle, sceneStyle } from "./Scene";
 import { CleanupFlow, CleanupItems, LEVEL_LOOK } from "./CleanupFlow";
 import { Sparkline, series } from "./Chart";
-import { CheckMark, Dropdown, Segmented, Slider, formatUptime, humanError, portalRoot, scrollToSection, stateText, useScrollFade } from "./ui";
+import { CheckMark, Dropdown, Segmented, Slider, formatUptime, humanError, onAnchorMoved, portalRoot, scrollToSection, stateText, useScrollFade } from "./ui";
 import { MachineAgent } from "./Agents";
 import { LockOptions } from "./Lock";
 import { useAgents } from "./agentStore";
@@ -446,7 +446,7 @@ export function Apps({ vm, busy, startJob, onPreview }: Pick<Props, "vm" | "busy
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [view, setView] = useState<AppsView>(() => { try { return (localStorage.getItem(APPS_VIEW_KEY) as AppsView) || "tiles"; } catch { return "tiles"; } });
-  const [menu, setMenu] = useState<{ app: AppInfo; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ app: AppInfo; anchor: HTMLElement; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [listRef, listFade] = useScrollFade<HTMLDivElement>();
   useEffect(() => { try { localStorage.setItem(APPS_VIEW_KEY, view); } catch {} }, [view]);
@@ -470,8 +470,8 @@ export function Apps({ vm, busy, startJob, onPreview }: Pick<Props, "vm" | "busy
     const away = () => setMenu(null);
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("keydown", key);
-    window.addEventListener("scroll", away, true);
-    return () => { window.removeEventListener("pointerdown", close, true); window.removeEventListener("keydown", key); window.removeEventListener("scroll", away, true); };
+    const still = onAnchorMoved(menu.anchor, away);
+    return () => { window.removeEventListener("pointerdown", close, true); window.removeEventListener("keydown", key); still(); };
   }, [menu]);
   if (!catalog.length) return null;
 
@@ -481,7 +481,7 @@ export function Apps({ vm, busy, startJob, onPreview }: Pick<Props, "vm" | "busy
   const openMenu = (app: AppInfo, target: HTMLElement) => {
     const box = target.getBoundingClientRect();
     const y = box.bottom + 6 + 96 > window.innerHeight ? box.top - 96 - 6 : box.bottom + 6;
-    setMenu({ app, x: Math.min(box.right - 200, window.innerWidth - 208), y });
+    setMenu({ app, anchor: target, x: Math.min(box.right - 200, window.innerWidth - 208), y });
   };
   const categories = [...new Map(catalog.map((a) => [a.category, a.categoryName ? translateModule(a.categoryName) : a.category])).entries()];
   const q = fold(query.trim());

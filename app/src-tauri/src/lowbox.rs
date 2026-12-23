@@ -826,6 +826,22 @@ mod tests {
         let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION | 0x0002_0000 /* READ_CONTROL */, 0, child.tid) };
         assert!(!thread.is_null());
         let package = super::package_sid(&test_sandbox()).unwrap();
+        // The DACL each has to have, as Windows writes it: it shortens the SID of the built-in administrator.
+        let expected = |user_may: &str, package_may: &str| {
+            // SAFETY: this process's own token, closed here, and a descriptor turned into text that is freed here.
+            unsafe {
+                let mut own = std::ptr::null_mut();
+                assert!(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own) != 0);
+                let user = super::token_user(own).unwrap();
+                CloseHandle(own);
+                let sd = super::Descriptor::new(&format!("D:P(A;;0x1fffff;;;SY)(A;;{user_may};;;{user})(A;;{package_may};;;{package})")).unwrap();
+                let mut text = std::ptr::null_mut();
+                assert!(ConvertSecurityDescriptorToStringSecurityDescriptorW(sd.0, SDDL_REVISION_1, 0x4, &mut text, std::ptr::null_mut()) != 0);
+                let dacl = super::from_wide(text);
+                LocalFree(text.cast());
+                dacl
+            }
+        };
         // The DACL as text, and whether this user's programs (this token, its privileges aside: the test may run with
         // SeDebugPrivilege) would get `access`.
         let check = |h: HANDLE, access: u32, mapping: GENERIC_MAPPING| -> (String, bool) {
@@ -854,7 +870,7 @@ mod tests {
         let process_map = GENERIC_MAPPING { GenericRead: 0x0002_0410, GenericWrite: 0x0002_0bea, GenericExecute: 0x0012_1000, GenericAll: 0x001f_ffff };
         let thread_map = GENERIC_MAPPING { GenericRead: 0x0002_0048, GenericWrite: 0x0002_0437, GenericExecute: 0x0012_0800, GenericAll: 0x001f_ffff };
         let (process, _) = check(child.handle(), PROCESS_SYNCHRONIZE, process_map);
-        assert!(process.starts_with("D:P(A;;0x1fffff;;;SY)(A;;0x101001;;;S-1-5-21-") && process.ends_with(&format!("(A;;0x101000;;;{package})")), "{process}");
+        assert_eq!(process, expected("0x101001", "0x101000"));
         for (access, what) in [(PROCESS_VM_READ, "read its memory"), (PROCESS_VM_WRITE | PROCESS_VM_OPERATION, "write its memory"), (PROCESS_CREATE_THREAD, "start a thread in it"), (PROCESS_DUP_HANDLE, "take its handles")] {
             assert!(!check(child.handle(), access, process_map).1, "the user's programs can {what}");
         }
@@ -862,7 +878,7 @@ mod tests {
         let (text, context) = check(thread, THREAD_SET_CONTEXT, thread_map);
         // SAFETY: opened above.
         unsafe { CloseHandle(thread) };
-        assert!(text.starts_with("D:P(A;;0x1fffff;;;SY)(A;;0x100800;;;S-1-5-21-") && text.ends_with(&format!("(A;;0x100800;;;{package})")), "{text}");
+        assert_eq!(text, expected("0x100800", "0x100800"));
         assert!(!context, "the user's programs can redirect its first thread");
     }
 

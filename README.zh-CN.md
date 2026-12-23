@@ -124,7 +124,7 @@ node tools/screenshots/shoot.mjs  # README、文档与官网的截图（需要 :
 npm --prefix app run tauri build  # 在 app/src-tauri/target/release/bundle/nsis/ 生成安装包
 cargo test --manifest-path app/host/Cargo.toml       # 服务测试
 cargo test --manifest-path app/src-tauri/Cargo.toml  # 应用测试
-python tests/layers.py            # 快速测试层：示例数据上的界面、假 Hyper-V 上的服务、MCP 契约
+python tests/layers.py            # 快速测试层：示例数据上的界面、假 Hyper-V 上的服务、MCP 契约（GitHub 会在每个 pull request 上运行）
 pwsh -File tests/real/run.ps1     # 真实层：已安装应用在真实机器上运行（需提权；发版需要全部测试层）
 npm --prefix docs run dev         # 文档站
 node scripts/site/changelog.mjs   # 官网（site/）：根据更新日志生成“新变化”
