@@ -11,6 +11,9 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Corregido
 - Una lista o un menú abierto justo después de desplazar la página podía cerrarse solo antes de que eligieras algo. Ahora se cierra únicamente cuando la página se mueve debajo.
 
+### Seguridad
+- Enviar un archivo a una máquina nunca lee uno que solo los administradores pueden leer. Se le escapaban los archivos que nombran el otro grupo de administradores de Windows, el de las cuentas de esta PC.
+
 ## [1.6.2] - 2026-12-23
 
 ### Agregado

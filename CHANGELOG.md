@@ -11,6 +11,9 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ### Fixed
 - A list or menu opened just after the page scrolled could close by itself before you chose anything. It now closes only when the page moves under it.
 
+### Security
+- Sending a file to a machine never reads one that only administrators can read. It missed files that name Windows' other group of administrators, the one for accounts of this PC.
+
 ## [1.6.2] - 2026-12-23
 
 ### Added
