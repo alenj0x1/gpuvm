@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## [Sin publicar]
+## [1.6.2] - 2026-12-23
 
 ### Agregado
 - Cuando hay un control conectado pero otro programa lo oculta a los demás (HidHide), la imagen avisa **Otro programa oculta tu control**, en vez de que el control simplemente no funcione en la máquina.
@@ -554,6 +554,7 @@ Primera versión.
 - Los instaladores de terceros están fijados por SHA-256 y se vuelven a verificar justo antes de copiarlos a la VM.
 - Las credenciales de streaming y del invitado se cifran con DPAPI.
 
+[1.6.2]: https://github.com/alenj0x1/gpuvm/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/alenj0x1/gpuvm/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/alenj0x1/gpuvm/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/alenj0x1/gpuvm/compare/v1.5.0...v1.5.1
