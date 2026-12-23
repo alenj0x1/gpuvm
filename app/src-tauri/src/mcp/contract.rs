@@ -887,6 +887,16 @@ fn open_viewer_answers_once_the_person_sees_the_picture() {
 }
 
 #[test]
+fn a_picture_left_by_a_gpuvm_that_is_closed_is_not_one_the_person_sees() {
+    let _dir = viewer_dir();
+    let t = T::held();
+    crate::viewer::publish_state("t1", "picture");
+    t.hook(|op, _, _| (op == "viewer.open").then(|| Ok(Reply::of(json!({ "open": true, "started": true })))));
+    let said = t.ok("open_viewer", json!({ "machine": "t1", "waitSeconds": 0 }));
+    assert!(!said.contains("already shows"), "{said}");
+}
+
+#[test]
 fn open_viewer_reports_failure_closing_and_slow_opens() {
     let _dir = viewer_dir();
     let t = T::held();

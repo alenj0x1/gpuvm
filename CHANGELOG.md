@@ -14,6 +14,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ### Fixed
 - When an agent asked for permission, offered a file or needed you while GpuVM was closed, nobody told you and the request expired in silence. GpuVM now starts in the tray, without opening its window or taking the focus, and shows its usual notification. Nothing is approved from there: you still answer in GpuVM.
 - With GpuVM closed, an agent that runs as administrator opened GpuVM as administrator too when it showed you a machine. GpuVM now opens as you would open it, without those rights.
+- After GpuVM ended unexpectedly with a machine on screen, an agent that opened that machine again was told that you already saw it while GpuVM was still starting. It now waits for the picture.
 - Stopping an agent's session withdraws what it had asked, instead of leaving it as expired.
 
 ## [1.6.1] - 2026-12-09

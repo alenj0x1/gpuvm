@@ -14,6 +14,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Corregido
 - Cuando un agente pedía permiso, ofrecía un archivo o te necesitaba con GpuVM cerrado, nadie te avisaba y la solicitud vencía en silencio. Ahora GpuVM arranca en la bandeja, sin abrir su ventana ni quitarte el foco, y muestra su notificación de siempre. Desde ahí no se aprueba nada: sigues respondiendo en GpuVM.
 - Con GpuVM cerrado, un agente que corre como administrador abría GpuVM también como administrador al mostrarte una máquina. Ahora GpuVM se abre como lo abrirías tú, sin esos permisos.
+- Si GpuVM se había cerrado de golpe con una máquina en pantalla, a un agente que volvía a abrirla se le decía que ya la estabas viendo cuando GpuVM apenas arrancaba. Ahora espera a que salga la imagen.
 - Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
 
 ## [1.6.1] - 2026-12-09
