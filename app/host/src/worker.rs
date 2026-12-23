@@ -274,7 +274,7 @@ mod tests {
         let mut missing = Vec::new();
         for src in files.iter().flat_map(|f| f.lines()).filter(|l| !l.contains("assert")) {
             for (i, _) in src.match_indices("-GpuVM") {
-                let start = src[..i].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |p| p + 1);
+                let start = src[..i].rfind(|c: char| !c.is_ascii_alphabetic()).map_or(0, |p| p + src[p..].chars().next().map_or(0, char::len_utf8));
                 let end = i + 6 + src[i + 6..].find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(0);
                 let name = &src[start..end];
                 if start < i && src[..start].ends_with('"') && src[end..].starts_with('"') && crate::commands::find(name).is_none() && !crate::agent::is_command(name) && !crate::lock::is_command(name) {
