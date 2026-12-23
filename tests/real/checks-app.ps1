@@ -371,15 +371,19 @@ function Find-TrayItem($Menu, [string]$Pattern) { if ($Menu) { $Menu.Items | Whe
 
 # The icon where a person clicks it: next to the clock, or among the hidden icons once the arrow shows them.
 function Show-TrayIcon {
-    $i = Get-TrayIcon
-    if ($i -and $i.Area -eq 'next to the clock') { return $i }
-    $c = [RealMore]::Chevron()
-    if ($c -ne [IntPtr]::Zero) {
+    # The arrow of the hidden icons opens and closes them: they may still be closing from the last click, or be open.
+    foreach ($try in 1..3) {
+        Start-Sleep -Milliseconds 500
+        $i = Get-TrayIcon
+        if ($i -and $i.Area) { return $i }
+        $c = [RealMore]::Chevron()
+        if ($c -eq [IntPtr]::Zero) { return $i }
         $r = [RealWin]::Rect($c)
         [RealWin]::Click($r[0] + [int]($r[2] / 2), $r[1] + [int]($r[3] / 2))
         $i = Wait-For { $x = Get-TrayIcon; if ($x -and $x.Area) { $x } } 3
+        if ($i) { return $i }
     }
-    $i
+    Get-TrayIcon
 }
 
 function Open-TrayMenu {
