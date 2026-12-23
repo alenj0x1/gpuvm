@@ -25,6 +25,8 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Algunos mensajes sobre los agentes y sus solicitudes, sus máquinas, el bloqueo y los filtros de red salían en inglés con la app en español.
 - Abrir una máquina, o la grabación que hace el agente de ella, justo después de que arrancara su Windows podía fallar con «Failed to initialize video capture/encoding. Is a display connected and turned on? (Error 503)», porque la pantalla de la máquina todavía no estaba lista. Ahora GpuVM espera un momento y la abre una vez más antes de mostrar el error.
 - Borrar o apagar una máquina mientras la grabación del agente todavía la abría ya no deja «The viewer closed before showing the picture» como error en el registro de GpuVM.
+- Si GpuVM se había cerrado de golpe con una máquina en pantalla, a un agente que volvía a abrirla se le decía que ya la estabas viendo cuando GpuVM apenas arrancaba. Ahora espera a que salga la imagen.
+- Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
 
 ## [1.6.1] - 2026-12-09
 

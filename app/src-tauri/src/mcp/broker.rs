@@ -369,8 +369,8 @@ fn open_viewer(name: &str) -> Result<Reply> {
     if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(BrokerError::new("bad_request", "That isn't a machine name."));
     }
-    super::tell::view(name).map_err(|e| BrokerError::new("internal", format!("Couldn't open GpuVM: {e}")))?;
-    Ok(Reply::of(json!({ "open": true })))
+    let started = super::tell::view(name).map_err(|e| BrokerError::new("internal", format!("Couldn't open GpuVM: {e}")))?;
+    Ok(Reply::of(json!({ "open": true, "started": started })))
 }
 
 pub fn parse_error(error: &Value) -> BrokerError {

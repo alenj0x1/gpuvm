@@ -1534,8 +1534,8 @@ impl Tool<'_> {
         let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let before = state_of();
         let started = now_ms();
-        self.broker("viewer.open", machine, json!({}))?;
-        if before.0 == "picture" {
+        let opened = self.broker("viewer.open", machine, json!({}))?.data;
+        if before.0 == "picture" && opened["started"] != true {
             return Ok(text(format!("GpuVM's viewer already shows {machine} to the person.")));
         }
         let mut last = String::new();
