@@ -223,10 +223,18 @@ function Test-AgentTools($S) {
         'double click' = {
             $null = Invoke-Tool $S.Mcp 'write_file' @{ machine = $S.Vm; path = "Desktop\$tag-dbl.txt"; content = "$tag-dbl" } 60
             $null = Invoke-Tool $S.Mcp 'key' @{ machine = $S.Vm; keys = 'win+d'; delayMs = 1500 } 30
-            $null = Get-AgentShot $S
-            $tree = (Invoke-Tool $S.Mcp 'ui_tree' @{ machine = $S.Vm; interactiveOnly = $false; maxNodes = 400 } 30).Text
-            $m = [regex]::Match($tree, "(?m)^\S+ \S+ ""[^""\n]*$tag-dbl[^""\n]*""[^\n]*centre \((\d+), (\d+)\)")
-            if (-not $m.Success) { Pass R38 $false "the file isn't in the desktop's ui_tree"; return }
+            # Explorer can take a while to come to the front and to draw a new icon.
+            $deadline = (Get-Date).AddSeconds(20)
+            do {
+                $null = Get-AgentShot $S
+                $tree = (Invoke-Tool $S.Mcp 'ui_tree' @{ machine = $S.Vm; interactiveOnly = $false; maxNodes = 400 } 30).Text
+                $m = [regex]::Match($tree, "(?m)^\S+ \S+ ""[^""\n]*$tag-dbl[^""\n]*""[^\n]*centre \((\d+), (\d+)\)")
+                if ($m.Success) { break }
+                $front = ($tree -split "`n" | Select-Object -First 2) -join ' / '
+                Write-Real "     the file isn't on the desktop yet: $front"
+                Start-Sleep -Milliseconds 700
+            } while ((Get-Date) -lt $deadline)
+            if (-not $m.Success) { Pass R38 $false "the file isn't in the desktop's ui_tree after 20 s: $front"; return }
             $t = Invoke-Tool $S.Mcp 'click' @{ machine = $S.Vm; x = [int]$m.Groups[1].Value; y = [int]$m.Groups[2].Value; count = 2; delayMs = 1500 } 60
             $w = Wait-GuestWindow $S "$tag-dbl[^\n]*($notepad)"
             Pass R38 ($t.Text -match '^Done' -and $w -match "$tag-dbl[^\n]*($notepad)") "$($t.Text); $(($w -split "`n" | Select-Object -First 2) -join ' / ')"
