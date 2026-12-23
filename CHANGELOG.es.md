@@ -12,10 +12,14 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Cuando hay un control conectado pero otro programa lo oculta a los demás (HidHide), la imagen avisa **Otro programa oculta tu control**, en vez de que el control simplemente no funcione en la máquina.
 - La página **Agentes** muestra en **Solicitudes** las que se quedaron sin tiempo y sin tu respuesta (las últimas cinco del último día, mientras el servicio de GpuVM siga en marcha), marcadas **Sin respuesta**. Las entregas ya mostraban las suyas como **Vencido**.
 
+### Cambiado
+- El registro del servicio, que va en **Ajustes → Servicio → Guardar informe**, ahora dice cuándo se creó una máquina (para ti o para qué agente, con qué plantilla y cuánto tardó), cuándo falló una creación y por qué, y cuándo venció sin respuesta una solicitud o una entrega de un agente. Nunca escribe el nombre de la máquina, el del archivo ni las palabras del agente, y nada que escriba un agente puede pasar por una línea del registro.
+
 ### Corregido
 - Los controles vuelven a funcionar en las máquinas. Desde que el visor corre en su sandbox, Windows no le entrega ningún control; ahora la app de GpuVM los lee (los de Xbox y los que se presentan como uno, hasta cuatro) y se los pasa al visor, con vibración. Solo la máquina cuya imagen está al frente recibe lo que presionas.
 - Cuando un agente pedía permiso, ofrecía un archivo o te necesitaba con GpuVM cerrado, nadie te avisaba y la solicitud vencía en silencio. Ahora GpuVM arranca en la bandeja, sin abrir su ventana ni quitarte el foco, y muestra su notificación de siempre. Desde ahí no se aprueba nada: sigues respondiendo en GpuVM.
 - Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
+- El primer arranque después de instalar ya no escribe "viewer sandbox: The GpuVM service isn't running." en el registro de GpuVM: espera al servicio, que arranca con la app, y solo lo escribe si el servicio está en marcha y aun así no responde.
 
 ## [1.6.1] - 2026-12-09
 

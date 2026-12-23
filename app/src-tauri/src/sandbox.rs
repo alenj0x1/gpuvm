@@ -8,9 +8,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
+const RETRY_EVERY: Duration = Duration::from_secs(3);
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
+const NOT_RUNNING: &str = "The GpuVM service isn't running.";
 const MAX_INI: u64 = 4 << 20;
 
 struct Entry {
@@ -77,7 +80,7 @@ fn entries(data: &Value) -> (Vec<Entry>, bool) {
 }
 
 fn ask(name: Option<&str>) -> Result<(Vec<Entry>, bool), String> {
-    let mut conn = crate::backend::connect_existing().ok_or("The GpuVM service isn't running.")?;
+    let mut conn = crate::backend::connect_existing().ok_or(NOT_RUNNING)?;
     let args = name.map(|n| json!({ "Name": n })).unwrap_or_else(|| json!({}));
     let result = conn.call(&json!({ "id": "viewer-sandbox", "cmd": "Get-GpuVMViewerSandbox", "args": args }), |_| {})?;
     if result["ok"] != true {
@@ -196,14 +199,14 @@ static SWEEPING: Mutex<()> = Mutex::new(());
 /// the sandboxes of machines that no longer exist removed. Machines that are locked can't be named: while any is,
 /// no sandbox is removed for being unknown.
 pub fn sweep() {
+    if let Err(e) = try_sweep() {
+        eprintln!("viewer sandbox: {e}");
+    }
+}
+
+fn try_sweep() -> Result<(), String> {
     let _one = SWEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let (list, complete) = match ask(None) {
-        Ok(found) => found,
-        Err(e) => {
-            eprintln!("viewer sandbox: {e}");
-            return;
-        }
-    };
+    let (list, complete) = ask(None)?;
     for entry in &list {
         if let Err(e) = ready(entry) {
             eprintln!("viewer sandbox: {}: {e}", entry.name);
@@ -218,7 +221,7 @@ pub fn sweep() {
         }
     }
     if !complete {
-        return;
+        return Ok(());
     }
     with_known(|m| {
         let before = m.len();
@@ -236,13 +239,50 @@ pub fn sweep() {
             }
         }
     }
+    Ok(())
 }
 
-/// A sweep now and every few minutes after (machines deleted by the service, such as disposable ones, included).
+#[derive(Debug, PartialEq)]
+enum Unanswered {
+    Wait,
+    Say,
+}
+
+// The app opens before its service answers (always on the first start after an install), and the person may keep it
+// stopped: only one that runs and still doesn't answer is an error.
+fn unanswered(state: &str, waited: Duration) -> Unanswered {
+    if state == "running" && waited >= ANSWERS_WITHIN { Unanswered::Say } else { Unanswered::Wait }
+}
+
+/// A sweep as soon as the service answers and every few minutes after (machines deleted by the service, such as
+/// disposable ones, included).
 pub fn start() {
-    std::thread::spawn(|| loop {
-        sweep();
-        std::thread::sleep(SWEEP_EVERY);
+    std::thread::spawn(|| {
+        let mut running_since = None;
+        loop {
+            let pause = match try_sweep() {
+                Err(e) if e == NOT_RUNNING => {
+                    let state = crate::service::status().state;
+                    let since = if state == "running" { *running_since.get_or_insert_with(Instant::now) } else { running_since = None; Instant::now() };
+                    match unanswered(state, since.elapsed()) {
+                        Unanswered::Wait => RETRY_EVERY,
+                        Unanswered::Say => {
+                            eprintln!("viewer sandbox: {e}");
+                            running_since = None;
+                            SWEEP_EVERY
+                        }
+                    }
+                }
+                done => {
+                    if let Err(e) = done {
+                        eprintln!("viewer sandbox: {e}");
+                    }
+                    running_since = None;
+                    SWEEP_EVERY
+                }
+            };
+            std::thread::sleep(pause);
+        }
     });
 }
 
@@ -271,6 +311,16 @@ mod tests {
         assert_eq!(out.matches("size=").count(), 3, "{out}");
         assert!(one_host(INI, "CCCC-3").is_none());
         assert!(one_host("[General]\nuuid=BBBB-2\n", "BBBB-2").is_none(), "only a host's id counts");
+    }
+
+    #[test]
+    fn a_service_still_starting_with_the_app_is_waited_for_without_a_line() {
+        let after = |secs| Duration::from_secs(secs);
+        assert_eq!(unanswered("stopped", after(0)), Unanswered::Wait, "the first start after an install");
+        assert_eq!(unanswered("starting", after(20)), Unanswered::Wait);
+        assert_eq!(unanswered("running", after(1)), Unanswered::Wait, "its pipe opens a moment after it says it runs");
+        assert_eq!(unanswered("stopped", after(3600)), Unanswered::Wait, "stopped by the person: a state, not an error");
+        assert_eq!(unanswered("running", ANSWERS_WITHIN), Unanswered::Say, "up and still not answering");
     }
 
     #[test]

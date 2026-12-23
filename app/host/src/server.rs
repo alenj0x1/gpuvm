@@ -37,7 +37,18 @@ pub fn install_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }
 
+/// What the tests' code logged.
+#[cfg(test)]
+pub static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+const MAX_LOG_LINE: usize = 4000;
+
+/// One line in host.log. Names and errors can carry text an agent or a machine wrote: line breaks and invisible
+/// characters never reach the file, so nothing in it can pass for a line of its own.
 pub fn log(line: &str) {
+    let line = crate::core::plain::plain(line, MAX_LOG_LINE);
+    #[cfg(test)]
+    LOGGED.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
     if cfg!(test) {
         return;
     }
@@ -615,9 +626,12 @@ fn handle(pipe: HANDLE) {
             continue;
         }
         let mut request = request;
+        let session = crate::agent::session_name(&agent_ctx, request["args"]["Connection"].as_str());
+        let mut creation = crate::creation::Creation::of(&request, session);
         let mut gated = match crate::agent::gate(&mut request, client.pid, agent_ctx.is_agent_pipe()) {
             Ok(g) => Some(g),
             Err(e) => {
+                creation.failed(&e.code, &e.message);
                 send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "error": e.message, "code": e.code }));
                 continue;
             }
@@ -626,6 +640,7 @@ fn handle(pipe: HANDLE) {
         let lock_gate = match gate(&cmd, &request["args"]) {
             Ok(g) => g,
             Err(r) => {
+                creation.failed(r.code, &r.message);
                 send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "error": r.message, "code": r.code }));
                 continue;
             }
@@ -652,6 +667,7 @@ fn handle(pipe: HANDLE) {
         }
         let _hold = crate::lock::hold(crate::lockgate::machines(&cmd, &request["args"]));
         if let Err(e) = check_paths_as_client(pipe, &request) {
+            creation.failed("", &e);
             fail(&mut out, e);
             continue;
         }
@@ -659,6 +675,7 @@ fn handle(pipe: HANDLE) {
             match elevated_user_token(client.session, &client.sid).and_then(|t| spawn_worker(&t)) {
                 Ok(b) => worker = Some(b),
                 Err(e) => {
+                    creation.failed("", &e);
                     log(&format!("worker: {e}"));
                     fail(&mut out, e);
                     return;
@@ -698,6 +715,9 @@ fn handle(pipe: HANDLE) {
                 zeroize::Zeroize::zeroize(&mut event);
             }
             let done = parsed["type"] == "result" && parsed["id"] == id;
+            if done {
+                creation.answered(&parsed);
+            }
             if done && parsed["ok"] == json!(true) {
                 if let Some(g) = gated.take() {
                     g.succeeded(&parsed["data"]);
@@ -804,6 +824,13 @@ mod tests {
             assert!(allowed_for(Role::Console, cmd), "{cmd}");
         }
         assert!(allowed_for(Role::App, "Set-GpuVMGpu") && !allowed_for(Role::Console, "Set-GpuVMGpu"), "only the app window gives a machine the GPU");
+    }
+
+    #[test]
+    fn nothing_logged_can_start_a_line_of_its_own() {
+        log("agent: client a\r\n1766400000 lock: a machine was locked\u{85}x\u{2029}y connected");
+        let lines = LOGGED.lock().unwrap().clone();
+        assert!(lines.contains(&"agent: client a  1766400000 lock: a machine was locked x y connected".to_string()), "{lines:?}");
     }
 
     #[test]

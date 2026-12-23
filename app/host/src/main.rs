@@ -8,6 +8,7 @@ mod agent_log;
 mod agent_pipe;
 mod commands;
 mod core;
+mod creation;
 mod hcs;
 mod hv;
 mod lock;
@@ -53,6 +54,7 @@ fn set_state(state: SERVICE_STATUS_CURRENT_STATE, checkpoint: u32) {
 }
 
 pub fn stop_now() -> ! {
+    within(Duration::from_secs(1), agent::expire_unanswered);
     set_state(SERVICE_STOPPED, 0);
     std::thread::sleep(Duration::from_millis(100));
     std::process::exit(0);
