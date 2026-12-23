@@ -22,6 +22,11 @@ const HIDDEN_CHECKS: u32 = 3;
 const STUCK_PAUSE: Duration = Duration::from_secs(1);
 /// A game that ends without stopping the motors can't leave them on (the limit Moonlight gives them too).
 const RUMBLE_LASTS: Duration = Duration::from_secs(30);
+/// Away from the picture this long, a button still held is no longer meant for the machine. Shorter is a window of
+/// GpuVM's passing in front, and what is held goes on.
+const LEFT: Duration = Duration::from_millis(300);
+/// A trigger pressed less than this is at rest (XInput's own threshold).
+const TRIGGER_REST: u8 = 30;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
@@ -63,18 +68,75 @@ pub enum Taken {
 struct Told {
     pads: Pads,
     pause: Option<Instant>,
+    front: bool,
+    away_since: Option<Instant>,
+    /// Controllers the viewer has to hear it left, even at rest: it may have earlier presses waiting to be played.
+    leave: [bool; SLOTS],
+    held: [Held; SLOTS],
+}
+
+/// What was already pressed when the picture came to the front: nothing for the machine until it is let go.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    buttons: u16,
+    triggers: (bool, bool),
+}
+
+impl Held {
+    fn of(pad: Pad) -> Held {
+        Held { buttons: pad.buttons, triggers: (pad.triggers.0 > TRIGGER_REST, pad.triggers.1 > TRIGGER_REST) }
+    }
+
+    fn without(&mut self, pad: Pad) -> Pad {
+        self.buttons &= pad.buttons;
+        self.triggers = (self.triggers.0 && pad.triggers.0 > TRIGGER_REST, self.triggers.1 && pad.triggers.1 > TRIGGER_REST);
+        Pad {
+            buttons: pad.buttons & !self.buttons,
+            triggers: (if self.triggers.0 { 0 } else { pad.triggers.0 }, if self.triggers.1 { 0 } else { pad.triggers.1 }),
+            ..pad
+        }
+    }
 }
 
 impl Told {
+    /// What the viewer should have: the controllers as they are if its picture is in front, at rest if not.
+    fn wanted(&mut self, read: &Pads, front: bool, now: Instant) -> Pads {
+        if front && !self.front {
+            self.leave = [false; SLOTS];
+            if self.away_since.is_none_or(|since| now.duration_since(since) >= LEFT) {
+                self.held = read.map(|pad| pad.map(Held::of).unwrap_or_default());
+            }
+        } else if !front && self.front {
+            self.leave = self.pads.map(|pad| pad.is_some());
+            self.away_since = Some(now);
+        }
+        self.front = front;
+        let mut want = *read;
+        for (pad, held) in want.iter_mut().zip(&mut self.held) {
+            match pad {
+                Some(p) if front => *p = held.without(*p),
+                Some(p) => *p = Pad::default(),
+                None => *held = Held::default(),
+            }
+        }
+        want
+    }
+
     /// Sends what changed. Only what it took counts as told: the rest goes out later, as it is by then.
     fn tell(&mut self, want: &Pads, now: Instant, mut send: impl FnMut(&Value) -> Taken) {
         if self.pause.is_some_and(|until| now < until) {
             return;
         }
         self.pause = None;
-        for (slot, msg) in changes(&self.pads, want) {
-            match send(&msg) {
-                Taken::Yes => self.pads[slot] = want[slot],
+        for slot in 0..SLOTS {
+            if self.pads[slot] == want[slot] && !self.leave[slot] {
+                continue;
+            }
+            match send(&message(slot, want[slot], !self.front)) {
+                Taken::Yes => {
+                    self.pads[slot] = want[slot];
+                    self.leave[slot] = false;
+                }
                 Taken::Later => return,
                 Taken::No => {
                     self.pause = Some(now + STUCK_PAUSE);
@@ -85,21 +147,17 @@ impl Told {
     }
 }
 
-/// What a viewer should have: the controllers as they are if its picture is in front, at rest if not.
-fn wanted(read: &Pads, front: bool) -> Pads {
-    read.map(|pad| pad.map(|p| if front { p } else { Pad::default() }))
-}
-
-fn message(slot: usize, pad: Option<Pad>) -> Value {
-    match pad {
+/// `away`: the picture isn't in front, so the viewer drops what this controller did before and is still waiting there.
+fn message(slot: usize, pad: Option<Pad>, away: bool) -> Value {
+    let mut msg = match pad {
         Some(p) => json!({ "type": "gamepad", "slot": slot, "on": true, "buttons": p.buttons, "lt": p.triggers.0, "rt": p.triggers.1,
             "lx": p.left.0, "ly": p.left.1, "rx": p.right.0, "ry": p.right.1 }),
         None => json!({ "type": "gamepad", "slot": slot, "on": false }),
+    };
+    if away {
+        msg["away"] = json!(true);
     }
-}
-
-fn changes(sent: &Pads, want: &Pads) -> Vec<(usize, Value)> {
-    (0..SLOTS).filter(|&i| sent[i] != want[i]).map(|i| (i, message(i, want[i]))).collect()
+    msg
 }
 
 /// A viewer's `rumble`: the slot and its two motors.
@@ -200,10 +258,9 @@ fn run(app: &AppHandle) {
     let mut motors: Rumble = Rumble::default();
     let mut looked: Option<Instant> = None;
     let mut notice = HiddenNotice::default();
+    let mut open = false;
     loop {
-        let targets = crate::viewer::pad_targets();
-        let front = targets.iter().find(|t| t.front);
-        let look = !targets.is_empty() && looked.is_none_or(|t| t.elapsed() >= LOOK_FOR_NEW);
+        let look = open && looked.is_none_or(|t| t.elapsed() >= LOOK_FOR_NEW);
         if look {
             looked = Some(Instant::now());
             asked_slot = (asked_slot + 1) % SLOTS;
@@ -215,6 +272,10 @@ fn run(app: &AppHandle) {
                 *pad = read(slot);
             }
         }
+        // After the controllers: a press made after leaving a picture is never read as made in it.
+        let targets = crate::viewer::pad_targets();
+        open = !targets.is_empty();
+        let front = targets.iter().find(|t| t.front);
         if let (true, Some(t)) = (look, front) {
             let hidden = pads.iter().all(Option::is_none) && hidden_controller();
             if notice.check(t.pid, hidden) {
@@ -225,7 +286,10 @@ fn run(app: &AppHandle) {
         told.retain(|pid, _| targets.iter().any(|t| t.pid == *pid));
         notice.told.retain(|pid| targets.iter().any(|t| t.pid == *pid));
         for t in &targets {
-            told.entry(t.pid).or_default().tell(&wanted(&pads, t.front), Instant::now(), |msg| t.send(msg));
+            let now = Instant::now();
+            let told = told.entry(t.pid).or_default();
+            let want = told.wanted(&pads, t.front, now);
+            told.tell(&want, now, |msg| t.send(msg));
         }
         let rumble = front.map(|t| t.rumble).unwrap_or_default();
         for slot in 0..SLOTS {
@@ -240,7 +304,7 @@ fn run(app: &AppHandle) {
         }
         std::thread::sleep(match front {
             Some(_) if pads.iter().any(Option::is_some) => PLAYING,
-            _ if targets.is_empty() => NO_VIEWER,
+            _ if !open => NO_VIEWER,
             _ => WAITING,
         });
     }
@@ -252,30 +316,74 @@ mod tests {
 
     const HELD: Pad = Pad { buttons: 0x1000, triggers: (0, 255), left: (-32768, 32767), right: (1, -1) };
 
-    #[test]
-    fn only_the_picture_in_front_gets_the_input_and_the_others_keep_the_controller() {
-        let read = [Some(HELD), None, None, None];
-        assert_eq!(wanted(&read, true), read);
-        assert_eq!(wanted(&read, false), [Some(Pad::default()), None, None, None]);
+    const REST: Pads = [Some(Pad { buttons: 0, triggers: (0, 0), left: (0, 0), right: (0, 0) }), None, None, None];
+
+    fn round(told: &mut Told, read: Pads, front: bool, now: Instant) -> Vec<Value> {
+        let want = told.wanted(&read, front, now);
+        let mut sent = vec![];
+        told.tell(&want, now, |msg| { sent.push(msg.clone()); Taken::Yes });
+        sent
     }
 
     #[test]
-    fn what_was_held_is_let_go_when_another_window_comes_to_the_front() {
+    fn only_the_picture_in_front_gets_the_input_and_the_others_keep_the_controller() {
+        let now = Instant::now();
+        let (mut front, mut behind) = (Told::default(), Told::default());
+        round(&mut front, REST, true, now);
+        round(&mut behind, REST, false, now);
+        assert_eq!(round(&mut front, [Some(HELD), None, None, None], true, now), vec![message(0, Some(HELD), false)]);
+        assert!(round(&mut behind, [Some(HELD), None, None, None], false, now).is_empty());
+        assert_eq!(behind.pads, REST);
+    }
+
+    #[test]
+    fn leaving_the_picture_is_told_even_at_rest_so_presses_still_waiting_are_dropped() {
+        let now = Instant::now();
+        let mut told = Told::default();
+        round(&mut told, REST, true, now);
+        round(&mut told, [Some(HELD), None, None, None], true, now);
+        round(&mut told, REST, true, now);
+        let rest = json!({ "type": "gamepad", "slot": 0, "on": true, "away": true, "buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0 });
+        let want = told.wanted(&REST, false, now);
+        told.tell(&want, now, |_| Taken::Later);
+        assert_eq!(round(&mut told, REST, false, now), vec![rest], "not told until the viewer takes it");
+        assert!(round(&mut told, [Some(HELD), None, None, None], false, now).is_empty());
+    }
+
+    #[test]
+    fn what_is_held_when_the_picture_comes_to_the_front_waits_until_it_is_let_go() {
+        let start = Instant::now();
+        let mut told = Told::default();
+        round(&mut told, REST, true, start);
+        round(&mut told, REST, false, start);
+        let both = Pad { buttons: HELD.buttons | 0x2000, ..HELD };
+        let muted = Pad { buttons: 0, triggers: (0, 0), ..HELD };
+        assert_eq!(told.wanted(&[Some(HELD), None, None, None], true, start + LEFT)[0], Some(muted), "the sticks do work");
+        assert_eq!(told.wanted(&[Some(both), None, None, None], true, start + LEFT)[0], Some(Pad { buttons: 0x2000, ..muted }), "another button does too");
+        told.wanted(&REST, true, start + LEFT);
+        assert_eq!(told.wanted(&[Some(HELD), None, None, None], true, start + LEFT)[0], Some(HELD));
+    }
+
+    #[test]
+    fn a_window_that_passes_in_front_for_a_moment_leaves_what_is_held_working() {
+        let start = Instant::now();
+        let mut told = Told::default();
         let read = [Some(HELD), None, None, None];
-        let let_go = changes(&wanted(&read, true), &wanted(&read, false));
-        assert_eq!(let_go, vec![(0, json!({ "type": "gamepad", "slot": 0, "on": true, "buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0 }))]);
+        round(&mut told, REST, true, start);
+        round(&mut told, read, true, start);
+        round(&mut told, read, false, start);
+        assert_eq!(told.wanted(&read, true, start + LEFT / 2), read);
     }
 
     #[test]
     fn only_what_changed_is_sent() {
-        let mut now = [Some(HELD), None, Some(HELD), None];
-        assert!(changes(&now, &now).is_empty());
-        let before = now;
-        now[0] = None;
-        now[1] = Some(HELD);
-        assert_eq!(changes(&before, &now), vec![
-            (0, json!({ "type": "gamepad", "slot": 0, "on": false })),
-            (1, json!({ "type": "gamepad", "slot": 1, "on": true, "buttons": 4096, "lt": 0, "rt": 255, "lx": -32768, "ly": 32767, "rx": 1, "ry": -1 })),
+        let now = Instant::now();
+        let mut told = Told::default();
+        round(&mut told, [REST[0], None, REST[0], None], true, now);
+        assert!(round(&mut told, [REST[0], None, REST[0], None], true, now).is_empty());
+        assert_eq!(round(&mut told, [None, REST[0], REST[0], None], true, now), vec![
+            json!({ "type": "gamepad", "slot": 0, "on": false }),
+            json!({ "type": "gamepad", "slot": 1, "on": true, "buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0 }),
         ]);
     }
 
@@ -291,7 +399,7 @@ mod tests {
         assert_eq!(tries, 1);
         let mut got = vec![];
         told.tell(&rest, start + STUCK_PAUSE, |msg| { got.push(msg.clone()); Taken::Yes });
-        assert_eq!(got, vec![message(0, Some(Pad::default()))]);
+        assert_eq!(got, vec![message(0, Some(Pad::default()), true)]);
         told.tell(&rest, start + STUCK_PAUSE, |_| panic!("nothing new"));
     }
 

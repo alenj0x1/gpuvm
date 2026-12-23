@@ -2052,10 +2052,13 @@ impl PadTarget {
 }
 
 pub fn pad_targets() -> Vec<PadTarget> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    // SAFETY: reading the foreground window has no preconditions.
-    let foreground = unsafe { GetForegroundWindow() } as isize;
-    let is_front = |v: &Viewer| foreground != 0 && v.hwnd.load(Ordering::Relaxed) == foreground && window_of(foreground, v.child.pid);
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindowVisible};
+    // SAFETY: only reads the foreground window and its state.
+    let (foreground, on_screen) = unsafe {
+        let h = GetForegroundWindow();
+        (h as isize, IsWindowVisible(h) != 0 && IsIconic(h) == 0)
+    };
+    let is_front = |v: &Viewer| on_screen && v.hwnd.load(Ordering::Relaxed) == foreground && window_of(foreground, v.child.pid);
     let list: Vec<(String, Arc<Viewer>)> = viewers().as_ref().map(|v| v.iter().map(|(vm, x)| (vm.clone(), x.clone())).collect()).unwrap_or_default();
     // Either window of a machine with two screens; its main one has the controllers.
     let second = seconds().as_ref().and_then(|v| v.iter().find(|(_, x)| is_front(x)).map(|(vm, _)| vm.clone()));
