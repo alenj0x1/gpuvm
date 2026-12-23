@@ -1,6 +1,6 @@
 // Files of this PC sent into a running machine, to Desktop\Received of the user signed in there, as one tar archive
 // through the agent (big files go straight to their place). This PC's files are listed and opened with the person's
-// rights (this process's token with Administrators deny-only and no privileges), never through a link, and each one
+// rights (this process's token with the administrator groups deny-only and no privileges), never through a link, and each one
 // is checked to still be under the folder that was chosen.
 
 use std::fs::File;
@@ -47,7 +47,11 @@ const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const ATTR_DIRECTORY: u32 = 0x10;
 const ATTR_REPARSE: u32 = 0x400;
 
-// The person's token: Administrators deny-only and every privilege off, made once.
+// The groups that make someone an administrator, as Windows turns them off in a token that isn't elevated:
+// Administrators, and "Local account and member of Administrators group".
+const ADMIN_GROUPS: [&str; 2] = ["S-1-5-32-544", "S-1-5-114"];
+
+// The person's token: the administrator groups deny-only and every privilege off, made once.
 fn token() -> Result<HANDLE, String> {
     static TOKEN: OnceLock<usize> = OnceLock::new();
     if let Some(t) = TOKEN.get() {
@@ -58,18 +62,14 @@ fn token() -> Result<HANDLE, String> {
         if OpenProcessToken(GetCurrentProcess(), 0x000F_01FF, &mut own) == 0 {
             return Err("Couldn't read the process's token.".into());
         }
-        let mut admins = std::ptr::null_mut();
-        if ConvertStringSidToSidW(wide("S-1-5-32-544").as_ptr(), &mut admins) == 0 {
-            windows_sys::Win32::Foundation::CloseHandle(own);
-            return Err("The Administrators SID isn't valid.".into());
-        }
-        let deny = [SID_AND_ATTRIBUTES { Sid: admins, Attributes: 0 }];
+        let mut deny = ADMIN_GROUPS.map(|_| SID_AND_ATTRIBUTES { Sid: std::ptr::null_mut(), Attributes: 0 });
+        let valid = ADMIN_GROUPS.iter().zip(&mut deny).all(|(sid, group)| ConvertStringSidToSidW(wide(sid).as_ptr(), &mut group.Sid) != 0);
         let mut restricted: HANDLE = std::ptr::null_mut();
-        let ok = CreateRestrictedToken(own, 1, 1, deny.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted);
+        let made = valid && CreateRestrictedToken(own, 1, deny.len() as u32, deny.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted) != 0;
         let error = GetLastError();
-        LocalFree(admins.cast());
+        deny.iter().for_each(|group| { LocalFree(group.Sid.cast()); });
         windows_sys::Win32::Foundation::CloseHandle(own);
-        if ok == 0 {
+        if !made {
             return Err(format!("Couldn't create the user's token ({error})."));
         }
         Ok(*TOKEN.get_or_init(|| restricted as usize) as HANDLE)
@@ -907,10 +907,13 @@ mod tests {
         std::fs::write(&f, "x").unwrap();
         // The user's own entry goes too: some temporary folders give their files one that isn't inherited.
         let user = format!("*{}", crate::win::own_sid().unwrap());
-        for change in [&["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", "/Q"][..], &["/remove:g", &user, "/Q"]] {
-            assert!(std::process::Command::new("icacls.exe").arg(&f).args(change).output().unwrap().status.success(), "{change:?}");
-        }
+        let change = |args: &[&str]| assert!(std::process::Command::new("icacls.exe").arg(&f).args(args).output().unwrap().status.success(), "{args:?}");
+        change(&["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", "/Q"]);
+        change(&["/remove:g", &user, "/Q"]);
         let path = f.display().to_string();
+        assert!(root_of(&path, false).unwrap_err().contains("can't access"));
+        // Windows' other group for the administrators with an account of this PC.
+        change(&["/grant", "*S-1-5-114:F", "/Q"]);
         assert!(root_of(&path, false).unwrap_err().contains("can't access"));
         std::fs::remove_dir_all(&d).unwrap();
     }
