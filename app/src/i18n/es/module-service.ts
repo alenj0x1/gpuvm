@@ -3,6 +3,16 @@ export default {
   "Unknown agent connection.": "Esa conexión de agente no existe.",
   "That screenshot is no longer kept.": "Esa captura ya no se conserva.",
   "No such request.": "Esa solicitud ya no existe.",
+  "This request is already allowed.": "Esta solicitud ya está permitida.",
+  "This request is already denied.": "Esta solicitud ya está rechazada.",
+  "This request is already expired.": "Esta solicitud ya venció.",
+  "This request is already withdrawn.": "El agente ya no espera esta solicitud.",
+  "No such offer.": "Esa entrega ya no existe.",
+  "This offer is already copying.": "Esta entrega ya se está copiando.",
+  "This offer is already accepted.": "Esta entrega ya está aceptada.",
+  "This offer is already refused.": "Esta entrega ya está rechazada.",
+  "This offer is already expired.": "Esta entrega ya venció.",
+  "This offer is already failed.": "Esta entrega ya falló.",
   "The agent isn't connected.": "El agente no está conectado.",
   "Removing the agent from the machine": "Quitando el agente de la máquina",
   "Restarting Windows in the machine to finish": "Reiniciando Windows en la máquina para terminar",
@@ -12,6 +22,7 @@ export default {
 } as Record<string, string>;
 
 export const patterns: [RegExp, string][] = [
+  [/^'(.+?)' isn't held by that agent session\.$/, "Esa sesión de agente no tiene la máquina '$1'."],
   [/^not a machine id: (.+)$/s, "no es un identificador de máquina: $1"],
   [/^(RegCreateKeyExW|RegSetValueExW) failed \((\d+)\)$/, "falló $1 ($2)"],
   [/^No agent on '(.+?)'\.$/, "'$1' no tiene agente."],

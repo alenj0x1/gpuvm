@@ -228,7 +228,11 @@ fn note_wait(root: &Path, wait: Option<&Wait>, ctx: &mut Ctx) {
     if js::read(&path).is_ok_and(|d| d["kind"].as_str() == Some(w.kind())) {
         return;
     }
-    crate::server::log(&format!("templates: {text} GpuVM tries again later."));
+    let logged = match w {
+        Wait::Disposable(n) => crate::creation::without(&text, n),
+        _ => text,
+    };
+    crate::server::log(&format!("templates: {logged} GpuVM tries again later."));
     let _ = state::write(&path, &json!({ "kind": w.kind(), "at": time::utc_iso(std::time::SystemTime::now()), "reason": w.text() }));
 }
 

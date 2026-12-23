@@ -47,6 +47,12 @@ impl Drop for Conn {
 }
 
 impl Conn {
+    /// A connection to a service that says `replies`, whatever it is asked.
+    #[cfg(test)]
+    pub fn scripted(replies: &str) -> Conn {
+        Conn { reader: BufReader::new(Box::new(std::io::Cursor::new(replies.to_string()))), writer: Box::new(std::io::sink()), abort: Aborter(0), child: None }
+    }
+
     pub fn send(&mut self, request: &Value) -> Result<(), String> {
         writeln!(self.writer, "{request}").and_then(|_| self.writer.flush()).map_err(|_| "GpuVM stopped responding.".to_string())
     }

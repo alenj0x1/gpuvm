@@ -70,6 +70,11 @@ impl Machine {
         self.system.clone().unwrap_or_else(|| system_id(&self.name))
     }
 
+    /// How the service's log names it: never by its name, which a lock taken later hides.
+    pub fn log_id(&self) -> &str {
+        self.vm_id.as_deref().unwrap_or("without an id yet")
+    }
+
     pub fn to_json(&self) -> Value {
         json!({ "name": self.name, "memoryMB": self.memory_mb, "cpus": self.cpus, "mac": self.mac, "gpu": self.gpu, "services": self.services, "endpoint": self.endpoint, "vmId": self.vm_id, "isolated": self.isolated, "ip": self.ip,
             "systemId": self.system, "disks": self.disks.iter().map(|d| json!({ "path": d.path, "slot": d.slot })).collect::<Vec<_>>(), "repairOff": self.repair_off })
@@ -434,7 +439,7 @@ pub fn start(m: &mut Machine) -> Result<Started, String> {
         if gpu.is_err() || attempt >= START_ATTEMPTS || !stuck_waiting_for_gpu(&system) {
             return Ok(Started { system, endpoint, gpu });
         }
-        crate::server::log(&format!("hcs: {} hasn't run {} s after its start (its GPU is held); starting it again", m.name, STUCK_AFTER.as_secs()));
+        crate::server::log(&format!("hcs: VM {} hasn't run {} s after its start (its GPU is held); starting it again", m.log_id(), STUCK_AFTER.as_secs()));
         let _ = system.terminate();
         drop(system);
         wait_gone(&m.system_id());
@@ -640,7 +645,7 @@ fn power_off_then(m: &mut Machine) -> Result<(), String> {
         // (only when it held the port: an address of a machine already off may be another machine's by now).
         if let Some(ip) = m.ip.as_deref().filter(|_| m.isolated).and_then(|i| i.parse().ok()) {
             if let Err(e) = platform::revoke_address(ip) {
-                crate::server::log(&format!("viewer: {}'s permit to {ip} stays until the slot's next start: {e}", m.name));
+                crate::server::log(&format!("viewer: VM {}'s permit to {ip} stays until the slot's next start: {e}", m.log_id()));
             }
         }
     }

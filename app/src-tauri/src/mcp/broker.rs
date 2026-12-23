@@ -41,6 +41,7 @@ pub trait Broker: Send + Sync {
 pub struct PipeBroker {
     conn: Mutex<Option<crate::backend::Conn>>,
     next: std::sync::atomic::AtomicU64,
+    desktop: Box<dyn super::tell::Desktop + Send + Sync>,
 }
 
 pub const HELLO: &str = "Register-GpuVMAgentPipe";
@@ -73,7 +74,7 @@ pub fn list(v: Value) -> Vec<Value> {
 
 impl PipeBroker {
     pub fn new() -> Self {
-        PipeBroker { conn: Mutex::new(None), next: std::sync::atomic::AtomicU64::new(1) }
+        PipeBroker { conn: Mutex::new(None), next: std::sync::atomic::AtomicU64::new(1), desktop: Box::new(super::tell::Windows) }
     }
 
     fn request(&self, cmd: &str, args: Value) -> Value {
@@ -216,7 +217,7 @@ impl PipeBroker {
 impl Broker for PipeBroker {
     fn call(&self, op: &str, args: Value) -> Result<Reply> {
         let reply = self.dispatch(op, args)?;
-        super::tell::person(op, &reply.data, &super::tell::Windows,
+        super::tell::person(op, &reply.data, self.desktop.as_ref(),
             &|id| self.dispatch("approval.get", json!({ "requestId": id })).is_ok_and(|r| r.data["state"] == "pending"));
         Ok(reply)
     }
@@ -426,6 +427,39 @@ mod tests {
         assert_eq!(r.data["format"], "webp");
         assert_eq!(r.blob.unwrap(), vec![0, 1, 2]);
         assert!(unwrap_reply(json!({"ok": false, "error": {"code": "timeout", "message": "t"}})).is_err());
+    }
+
+    #[test]
+    fn what_waits_for_the_person_starts_gpuvm_once_the_service_took_it() {
+        struct Closed(std::sync::Arc<std::sync::atomic::AtomicU32>);
+        impl super::super::tell::Desktop for Closed {
+            fn app_runs(&self) -> bool {
+                false
+            }
+            fn start_app(&self) -> std::result::Result<(), String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let starts = |op: &str, args: Value, replies: &[Value]| {
+            let started = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let lines: String = replies.iter().enumerate().map(|(i, r)| {
+                let mut r = r.clone();
+                r["type"] = json!("result");
+                r["id"] = json!(format!("mcp-{}", i + 1));
+                format!("{r}\n")
+            }).collect();
+            let b = PipeBroker { conn: Mutex::new(Some(crate::backend::Conn::scripted(&lines))), desktop: Box::new(Closed(started.clone())), ..PipeBroker::new() };
+            let ok = b.call(op, args).is_ok();
+            (ok, started.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let offer = json!({ "name": "t1", "path": "Desktop\\Outbox\\a.txt" });
+        assert_eq!(starts("offer.create", offer.clone(), &[json!({ "ok": true, "data": [{ "offerId": "o1" }] })]), (true, 1));
+        assert_eq!(starts("offer.create", offer, &[json!({ "ok": false, "code": "not_taken", "error": "Take 't1' first." })]), (false, 0));
+        let asked = json!({ "ok": true, "data": [{ "requestId": "r1" }] });
+        for (state, times) in [("pending", 1), ("allowed", 0)] {
+            assert_eq!(starts("approval.request", json!({ "name": "t1", "kind": "other" }), &[asked.clone(), json!({ "ok": true, "data": [{ "id": "r1", "state": state }] })]), (true, times), "{state}");
+        }
     }
 
     type Calls = std::sync::Arc<Mutex<Vec<(String, Value)>>>;

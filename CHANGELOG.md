@@ -13,14 +13,15 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - The **Agents** page lists under **Requests** the ones that ran out of time without your answer (the last five of the last day, while the GpuVM service keeps running), marked **No answer**. Deliveries already showed theirs as **Expired**.
 
 ### Changed
-- The service's log, which **Settings → Service → Save report** includes, now says when a machine was created (for you or for which agent, from which template and how long it took), when a creation failed and why, and when an agent's request or file offer expired with no answer. It never writes the machine's name, the file's name or the agent's words, and nothing an agent writes can pass for a line of the log.
+- The service's log, which **Settings → Service → Save report** includes, now says when a machine was created (for you, for which agent or from the console, from which template and how long it took), when a creation failed and why (at most 30 an hour of the ones you didn't ask for), and when an agent's request or file offer expired with no answer. Those lines never carry the machine's name, the file's name or what the agent wrote in its request, and nothing an agent writes can pass for a line of the log.
+- The service's log tells which machine a line is about by its id instead of its name, so a machine you lock later doesn't leave its name there. The report's power log still uses names.
 
 ### Fixed
 - Controllers work in the machines again. Since the viewer runs in its sandbox, Windows gives it no controller; the GpuVM app now reads them (Xbox controllers and those that act as one, up to four) and hands them to the viewer, with rumble. Only the machine whose picture is in front gets the input. What you pressed before leaving the picture never arrives later, and a button you are already holding as you come to it counts once you press it again.
 - When an agent asked for permission, offered a file or needed you while GpuVM was closed, nobody told you and the request expired in silence. GpuVM now starts in the tray, without opening its window or taking the focus, and shows its usual notification. Nothing is approved from there: you still answer in GpuVM.
-- Stopping an agent's session withdraws what it had asked, instead of leaving it as expired.
+- What an agent had asked is withdrawn when you stop its session or it closes, instead of waiting and ending as expired; a stopped agent is told so.
 - The first start after an install no longer writes "viewer sandbox: The GpuVM service isn't running." in GpuVM's log: it waits for the service, which starts with the app, and writes it only when the service runs and still doesn't answer.
-- Some messages about agents, their machines and the network filters showed in English with the app in Spanish.
+- Some messages about agents and their requests, their machines, the lock and the network filters showed in English with the app in Spanish.
 
 ## [1.6.1] - 2026-12-09
 

@@ -13,14 +13,15 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - La página **Agentes** muestra en **Solicitudes** las que se quedaron sin tiempo y sin tu respuesta (las últimas cinco del último día, mientras el servicio de GpuVM siga en marcha), marcadas **Sin respuesta**. Las entregas ya mostraban las suyas como **Vencido**.
 
 ### Cambiado
-- El registro del servicio, que va en **Ajustes → Servicio → Guardar informe**, ahora dice cuándo se creó una máquina (para ti o para qué agente, con qué plantilla y cuánto tardó), cuándo falló una creación y por qué, y cuándo venció sin respuesta una solicitud o una entrega de un agente. Nunca escribe el nombre de la máquina, el del archivo ni las palabras del agente, y nada que escriba un agente puede pasar por una línea del registro.
+- El registro del servicio, que va en **Ajustes → Servicio → Guardar informe**, ahora dice cuándo se creó una máquina (para ti, para qué agente o desde la consola, con qué plantilla y cuánto tardó), cuándo falló una creación y por qué (como máximo 30 por hora de las que no pediste tú), y cuándo venció sin respuesta una solicitud o una entrega de un agente. Esas líneas nunca llevan el nombre de la máquina, el del archivo ni lo que el agente escribió en su solicitud, y nada que escriba un agente puede pasar por una línea del registro.
+- El registro del servicio dice de qué máquina habla cada línea por su identificador y no por su nombre, así una máquina que bloquees después no deja ahí su nombre. El registro de energía del informe sigue usando los nombres.
 
 ### Corregido
 - Los controles vuelven a funcionar en las máquinas. Desde que el visor corre en su sandbox, Windows no le entrega ningún control; ahora la app de GpuVM los lee (los de Xbox y los que se presentan como uno, hasta cuatro) y se los pasa al visor, con vibración. Solo la máquina cuya imagen está al frente recibe lo que presionas. Lo que presionaste antes de salir de la imagen nunca llega después, y un botón que ya tienes presionado al volver a ella cuenta cuando lo presionas otra vez.
 - Cuando un agente pedía permiso, ofrecía un archivo o te necesitaba con GpuVM cerrado, nadie te avisaba y la solicitud vencía en silencio. Ahora GpuVM arranca en la bandeja, sin abrir su ventana ni quitarte el foco, y muestra su notificación de siempre. Desde ahí no se aprueba nada: sigues respondiendo en GpuVM.
-- Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
+- Lo que un agente había pedido se retira cuando detienes su sesión o cuando el agente se cierra, en vez de seguir esperando y terminar como vencido; al agente detenido se le dice eso.
 - El primer arranque después de instalar ya no escribe "viewer sandbox: The GpuVM service isn't running." en el registro de GpuVM: espera al servicio, que arranca con la app, y solo lo escribe si el servicio está en marcha y aun así no responde.
-- Algunos mensajes sobre los agentes, sus máquinas y los filtros de red salían en inglés con la app en español.
+- Algunos mensajes sobre los agentes y sus solicitudes, sus máquinas, el bloqueo y los filtros de red salían en inglés con la app en español.
 
 ## [1.6.1] - 2026-12-09
 

@@ -99,6 +99,11 @@ pub fn machines(cmd: &str, args: &Value) -> Vec<String> {
     out
 }
 
+/// The name a command gives a machine, when it makes or renames one.
+pub fn new_name(cmd: &str, args: &Value) -> Option<String> {
+    NEW_NAME_ARGS.iter().filter(|(c, _)| *c == cmd).find_map(|(_, k)| text(args, k)).map(str::to_string)
+}
+
 /// Whether a command names a machine or something a locked machine may stand on: what the gate has to look at.
 fn touches_machines(cmd: &str, args: &Value) -> bool {
     !machines(cmd, args).is_empty() || NEW_NAME_ARGS.iter().any(|(c, _)| *c == cmd) || SHARED_DISK_ARGS.iter().any(|(c, _)| *c == cmd)

@@ -744,6 +744,11 @@ fn init_agent_use(root: &Path, name: &str, user: &str, ctx: &mut Ctx) -> Result<
     Ok(())
 }
 
+/// The name of a disposable copy nobody named (with a number after it when it is taken).
+pub fn copy_name(template: &str) -> String {
+    format!("{}-desechable", template.chars().take(29).collect::<String>())
+}
+
 pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "IsoPath", "Profile", "Override", "Edition", "Credential", "Template", "Start", "Disposable", "Use", "AgentUser", "ForAgent", "Gpu", "Confirm", "WhatIf"])?;
     let whatif = flag(args, "WhatIf");
@@ -789,7 +794,7 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if disposable {
         let Some(t) = &template else { return Err("A disposable machine is made from a template (-Template).".into()) };
         if name.is_empty() {
-            name = super::transfer::free_name(&root, &format!("{}-desechable", t.chars().take(29).collect::<String>()))?;
+            name = super::transfer::free_name(&root, &copy_name(t))?;
         }
         start = true;
     }
