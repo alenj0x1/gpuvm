@@ -167,7 +167,7 @@ export default {
   "Windows as it comes. Turn it on to set it up for games.": "Windows 保持原样。开启后会针对游戏进行优化。",
   "On|option": "开启",
   "Off|option": "关闭",
-  "Straight to the GPU": "直通 GPU",
+  "Straight to the GPU": "直连 GPU",
   "Games draw and show each frame on the GPU, with no copy to Windows' display. More frames and less delay.": "游戏直接在 GPU 上渲染并显示每一帧，不再复制到 Windows 显示输出。帧数更高、延迟更低。",
   "Each frame is copied to Windows' display before it's shown, as Windows does by default.": "每帧显示前会先复制到 Windows 显示输出，这是 Windows 的默认行为。",
   "Setting up Windows for games": "正在为游戏优化 Windows",

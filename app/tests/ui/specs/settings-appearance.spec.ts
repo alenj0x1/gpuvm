@@ -89,6 +89,17 @@ test.describe("Settings › Appearance", () => {
     await expect(page.locator("aside").getByRole("button", { name: "Biblioteca" })).toBeVisible();
   });
 
+  test("Chinese relabels the app, marks the page as Chinese and reaches the tray and the captures", async ({ app, page }) => {
+    await app.open();
+    await openSettings(page);
+    await row(page, "Idioma").getByRole("radio", { name: "简体中文" }).click();
+    await app.sent("set_language", { lang: "zh" });
+    await app.sent("set_capture_prefs", { lang: "zh" });
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+    await expect(page.locator("aside").getByRole("button", { name: "设置" })).toBeVisible();
+    expect((await saved(page)).lang).toBe("zh");
+  });
+
   test("the accent swatches show the saved one selected and another one recolors the app", async ({ app, page }) => {
     await app.open({ prefs: { accent: "blue" } });
     await openSettings(page);

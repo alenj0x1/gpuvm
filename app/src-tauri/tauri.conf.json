@@ -48,8 +48,8 @@
       "nsis": {
         "installMode": "perMachine",
         "languages": [
-          "SimpChinese",
-          "Spanish"
+          "Spanish",
+          "SimpChinese"
         ],
         "installerHooks": "./windows/hooks.nsh"
       }

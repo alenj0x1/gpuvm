@@ -5,7 +5,7 @@ import { test, expect } from "@playwright/test";
 import { createServer } from "vite";
 
 // Every text the service and the app can send to the windows (a job's progress or error, a warning, a command's error)
-// has Spanish in src/i18n/es, or is in support/service-texts-allowlist.json with the reason it never reaches a person.
+// has Spanish and Chinese in src/i18n, or is in support/service-texts-allowlist.json with the reason it never reaches a person.
 const app = fileURLToPath(new URL("../../..", import.meta.url));
 const SOURCES = ["host/src", "src-tauri/src"];
 // What collects a text: the call or field it is handed to, then the string literal (format! or not).
@@ -52,27 +52,30 @@ function serviceTexts(): Map<string, string> {
   return found;
 }
 
-test("every text the service can show a person has Spanish", async () => {
+for (const [lang, name] of [["es", "Spanish"], ["zh", "Chinese"]] as const) test(`every text the service can show a person has ${name}`, async () => {
   // No file watcher: it would walk the whole app folder, Rust build output included, before loading anything.
-  const server = await createServer({ configFile: false, root: app, logLevel: "error", server: { middlewareMode: true, watch: null }, appType: "custom" });
+  const server = await createServer({ configFile: false, root: app, logLevel: "error", server: { middlewareMode: true, watch: null, ws: false }, appType: "custom" });
   try {
-    const { translateModule } = await server.ssrLoadModule("/src/i18n/index.ts");
+    const { setLang, translateModule } = await server.ssrLoadModule("/src/i18n/index.ts");
+    // setLang marks the page with its language; Node has no page.
+    globalThis.document ??= { documentElement: {} } as Document;
+    setLang(lang);
     const translated = (message: string) => translateModule(message) !== message;
     const texts = serviceTexts();
     expect(texts.size, "the scan found the service's texts").toBeGreaterThan(500);
     const allowed = new Map(allowlist.texts.map((a) => [a.text, a]));
 
     const missing = [...texts].filter(([s]) => !allowed.has(s) && !FILLS.some((v) => translated(fill(s, v)))).map(([s, where]) => `${where}  ${s}`);
-    expect.soft(missing, "texts with no Spanish: add them to src/i18n/es, or to the allowlist with the reason no person sees them").toEqual([]);
+    expect.soft(missing, `texts with no ${name}: add them to src/i18n/${lang}, or to the allowlist with the reason no person sees them`).toEqual([]);
 
     const unknownReason = allowlist.texts.filter((a) => !(a.reason in allowlist.reasons)).map((a) => a.text);
     expect.soft(unknownReason, "allowlist entries whose reason isn't one of its reasons").toEqual([]);
     const gone = allowlist.texts.filter((a) => !texts.has(a.text)).map((a) => a.text);
     expect.soft(gone, "allowlist entries no longer in the code: remove them").toEqual([]);
-    const nowSpanish = allowlist.texts.filter((a) => !a.examples && FILLS.some((v) => translated(fill(a.text, v)))).map((a) => a.text);
-    expect.soft(nowSpanish, "allowlist entries that have Spanish now: remove them").toEqual([]);
+    const nowTranslated = allowlist.texts.filter((a) => !a.examples && FILLS.some((v) => translated(fill(a.text, v)))).map((a) => a.text);
+    expect.soft(nowTranslated, `allowlist entries that have ${name} now: remove them`).toEqual([]);
     const examples = allowlist.texts.flatMap((a) => a.examples ?? []).filter((e) => !translated(e));
-    expect.soft(examples, "examples of fixed-value texts with no Spanish").toEqual([]);
+    expect.soft(examples, `examples of fixed-value texts with no ${name}`).toEqual([]);
   } finally {
     await server.close();
   }

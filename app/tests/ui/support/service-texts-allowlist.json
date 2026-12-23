@@ -1,5 +1,5 @@
 {
-  "about": "Texts the service (app/host/src) and the app (app/src-tauri/src) can return that need no Spanish, because they never reach a person in the app's windows. service-texts-spanish.spec.ts fails for any other text without a Spanish translation in src/i18n/es, for an entry here that is no longer in the code, and for one that has a translation now.",
+  "about": "Texts the service (app/host/src) and the app (app/src-tauri/src) can return that need no translation, because they never reach a person in the app's windows. service-texts.spec.ts fails for any other text without a Spanish or Chinese translation in src/i18n, for an entry here that is no longer in the code, and for one that has a translation now.",
   "reasons": {
     "powershell-argument": "A PowerShell-style argument error. The app's forms only send valid arguments: only the console or a script with wrong arguments gets it.",
     "dev-command-line": "The service binary's own command line (install, startup, hcs …), run by the installer or by a developer in a terminal.",

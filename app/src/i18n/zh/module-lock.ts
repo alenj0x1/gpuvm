@@ -1,4 +1,15 @@
 export default {
+  "The password is too long.": "密码过长。",
+  "Shut down every machine first: the wipe fills the drive for a while.": "请先关闭所有机器：擦除期间会暂时占满磁盘。",
+  "The free space is already being wiped.": "可用空间已在擦除中。",
+  "The free space of the machines' drive is being wiped: wait for it to finish (or stop it) before turning a machine on.": "正在擦除机器所在磁盘的可用空间：请等待完成（或将其停止）后再启动机器。",
+  "GpuVM couldn't read where its machines are, so it can't check their locks.": "GpuVM 无法读取机器所在的位置，因此无法检查它们的锁定状态。",
+  "That isn't a capture of the viewer.": "这不是查看器的截图或录像。",
+  "The capture is a link or has another name; it isn't moved.": "该文件是链接或名称不符，未移动。",
+  "No free name for the capture.": "没有可用于该文件的名称。",
+  "That capture isn't there.": "该截图或录像不存在。",
+  "That capture isn't a plain file.": "该截图或录像不是普通文件。",
+  "The exported file couldn't be marked as coming from a machine, so it wasn't kept.": "无法将导出的文件标记为来自机器，因此未保留。",
   "This edition of Windows has no BitLocker, which the lock uses: it needs Windows Pro, Enterprise or Education.": "此版本的 Windows 没有锁定功能所需的 BitLocker：需要 Windows 专业版、企业版或教育版。",
   "Shutting the machine down": "正在关闭机器",
   "Moving the machine into its vault": "正在加密其磁盘",
@@ -20,6 +31,19 @@ export default {
 };
 
 export const patterns: [RegExp, string][] = [
+  [/^'(.+)' is the name of a machine with a lock; choose another name\.$/, "“$1”是一台已锁定机器的名称，请使用其他名称。"],
+  [/^'(.+)' isn't a valid machine name\.$/, "“$1”不是有效的机器名称。"],
+  [/^'(.+)' is disposable: it deletes itself when it is turned off, so it has nothing to lock\.$/, "“$1”是一次性机器：关机后会自动删除，因此没有可锁定的内容。"],
+  [/^'(.+)' is busy with another task: try again when it ends\.$/, "“$1”正在执行其他任务，请在任务结束后重试。"],
+  [/^'(.+)' is running: shut it down first\.$/, "“$1”正在运行，请先将其关机。"],
+  [/^The shared disk '(.+)' is attached to '(.+)', which is locked: unlock it first\.$/, "共享磁盘“$1”已连接到处于锁定状态的“$2”，请先解锁该机器。"],
+  [/^'(.+)' is locked and may be built on it: unlock the locked machines first\.$/, "“$1”已锁定，并且可能依赖于它：请先解锁已锁定的机器。"],
+  [/^The password needs at least (\S+) characters\.$/, "密码至少需要 $1 个字符。"],
+  [/^cipher couldn't start: (.+)$/s, "无法启动 cipher：$1"],
+  [/^The capture couldn't be kept: (.+)$/s, "无法保留该截图或录像：$1"],
+  [/^The capture couldn't be exported: (.+)$/s, "无法导出该截图或录像：$1"],
+  [/^There's already a file named (.+) there\.$/s, "该位置已有名为 $1 的文件。"],
+  [/^(.+) isn't a folder on a disk of this PC\.$/s, "$1 不是此电脑磁盘上的文件夹。"],
   [/^'(.+)' is locked: it can only be deleted together with its disk \(everything in it is lost for good\), or unlocked first\.$/, "“$1”已锁定：只能连同它的磁盘一起删除（其中所有内容都将永久丢失），或者先解锁。"],
   [/^'(.+)' has a lock: take the lock off to rename it\.$/, "“$1”已加锁：请先解除锁定再重命名。"],
 

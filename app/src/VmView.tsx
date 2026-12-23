@@ -283,7 +283,7 @@ export function SharedDisks({ vm, busy, startJob }: Pick<Props, "vm" | "busy" | 
         {disks.map((d) => {
           const here = d.vm === vm.name;
           const elsewhere = !!d.vm && !here;
-          const state = here ? t("Connected") : elsewhere ? t("In {vm}", { vm: d.vm! }) : t("Free");
+          const state = here ? t("Connected") : elsewhere ? t("In {vm}", { vm: d.vm! }) : t("Free|disk");
           return (
             <div className="opt-row disk-row" key={d.name}>
               <span className="opt-icon">{d.purpose === "games" ? <IconDeviceGamepad2 size={17} /> : <IconFolders size={17} />}</span>

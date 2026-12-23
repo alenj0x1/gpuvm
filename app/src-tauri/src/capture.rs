@@ -420,9 +420,14 @@ fn recover_one(source: &Path, name: &str, base: &Path) -> Result<PathBuf, &'stat
     Ok(target)
 }
 
+// The viewer writes its capture notices in English or Spanish only: with the app in Chinese they are in English.
+fn viewer_lang(lang: &str) -> &'static str {
+    if matches!(lang, "en" | "zh") { "en" } else { "es" }
+}
+
 pub fn setup_message() -> Value {
     let p = prefs();
-    json!({ "type": "capture-setup", "replay": p.replay, "seconds": 30, "lang": if p.lang == "en" { "en" } else { "es" }, "recordFps": p.record_fps.unwrap_or(60) })
+    json!({ "type": "capture-setup", "replay": p.replay, "seconds": 30, "lang": viewer_lang(&p.lang), "recordFps": p.record_fps.unwrap_or(60) })
 }
 
 fn check_dir(dir: Option<String>) -> Result<Option<PathBuf>, String> {
@@ -497,6 +502,11 @@ pub fn capture_open_folder(video: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_viewer_gets_a_language_it_speaks() {
+        assert_eq!(["es", "en", "zh", ""].map(viewer_lang), ["es", "en", "en", "es"]);
+    }
 
     #[test]
     fn names() {
