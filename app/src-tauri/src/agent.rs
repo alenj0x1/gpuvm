@@ -923,6 +923,7 @@ async fn start_recording(app: &AppHandle, vm: &str) {
             }
             let launch = crate::viewer::launch_in(&result["data"]).ok_or("The machine didn't say how to open it.")?;
             let opened = crate::viewer::start_viewer(&mut conn, &vm2, launch, &request, |launch| crate::viewer::open_background(&app2, &vm2, launch), |_| {});
+            let opened = opened.map_err(|fail| if fail == crate::viewer::Fail::Closed { crate::viewer::why_closed(&mut conn, &vm2) } else { fail });
             match opened {
                 Ok(()) => Ok(true),
                 Err(crate::viewer::Fail::Off(_)) => Err(String::new()),
