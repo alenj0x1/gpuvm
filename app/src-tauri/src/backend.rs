@@ -275,16 +275,27 @@ fn windows_in_spanish() -> bool {
     language & 0x3ff == 0x0a
 }
 
-fn confirm(text: &str, spanish: bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answer {
+    Yes,
+    No,
+    /// Nobody answered while the service still took it.
+    Expired,
+}
+
+fn confirm(text: &str, spanish: bool, lasts: std::time::Duration) -> Answer {
+    let until = std::time::Instant::now() + lasts;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let title: Vec<u16> = if spanish { "GpuVM: confirmar como administrador" } else { "GpuVM: confirm as administrator" }.encode_utf16().chain(Some(0)).collect();
     let body: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     // The box is made topmost, yet twice in e2e runs it ended up under GpuVM's window without it (nobody saw it, the
     // delete waited); the cause wasn't found (a controlled launch keeps it topmost and in front). While it is open it is
-    // put back on top whenever it lost that.
+    // put back on top whenever it lost that. When the service no longer takes the answer it closes: a Yes there would
+    // do nothing.
     let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let expired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let watch = {
-        let (open, title) = (open.clone(), title.clone());
+        let (open, expired, title) = (open.clone(), expired.clone(), title.clone());
         std::thread::spawn(move || {
             while open.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -297,6 +308,11 @@ fn confirm(text: &str, spanish: bool) -> bool {
                     }
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(h, &mut pid);
+                    if pid == std::process::id() && std::time::Instant::now() >= until {
+                        expired.store(true, std::sync::atomic::Ordering::Relaxed);
+                        PostMessageW(h, WM_COMMAND, IDNO as usize, 0);
+                        continue;
+                    }
                     if pid == std::process::id() && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
                         SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                     }
@@ -310,11 +326,19 @@ fn confirm(text: &str, spanish: bool) -> bool {
     };
     open.store(false, std::sync::atomic::Ordering::Relaxed);
     let _ = watch.join();
-    answer == IDYES
+    match answer {
+        IDYES => Answer::Yes,
+        _ if expired.load(std::sync::atomic::Ordering::Relaxed) => Answer::Expired,
+        _ => Answer::No,
+    }
 }
 
 pub fn consent_refused(exit: u32) -> String {
-    if exit == 2 { "You answered No; nothing was changed.".into() } else { "Couldn't confirm the administrator permission; nothing was deleted.".into() }
+    match exit {
+        2 => "You answered No; nothing was changed.".into(),
+        3 => "The confirmation ran out of time; nothing was changed. Try again.".into(),
+        _ => "Couldn't confirm the administrator permission; nothing was deleted.".into(),
+    }
 }
 
 // The elevated confirmation: it shows what the service has waiting under this code and approves only on Yes.
@@ -323,11 +347,18 @@ pub fn consent(code: &str) -> i32 {
     if conn.send(&json!({ "consentInfo": code })).is_err() {
         return 1;
     }
-    let Some(info) = conn.next_event().filter(|r| r["type"] == "consentInfo" && r["ok"] == true) else { return 1 };
+    let Some(info) = conn.next_event().filter(|r| r["type"] == "consentInfo") else { return 1 };
+    if info["ok"] != true {
+        return 3;
+    }
     let spanish = windows_in_spanish();
     let Some(text) = consent_text(&info, spanish) else { return 1 };
-    if !confirm(&text, spanish) {
-        return 2;
+    // A little less than the service gives, for the answer to reach it.
+    let lasts = std::time::Duration::from_secs(info["secondsLeft"].as_u64().unwrap_or(110).saturating_sub(3));
+    match confirm(&text, spanish, lasts) {
+        Answer::Yes => {}
+        Answer::No => return 2,
+        Answer::Expired => return 3,
     }
     if conn.send(&json!({ "consent": code })).is_err() {
         return 1;
@@ -341,6 +372,21 @@ pub fn consent(code: &str) -> i32 {
 #[cfg(test)]
 mod consent_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "shows a real window for a second and takes the keyboard"]
+    fn a_confirmation_nobody_answers_closes_when_its_time_ends() {
+        let start = std::time::Instant::now();
+        assert_eq!(confirm("GpuVM test: this box closes by itself.", false, std::time::Duration::from_secs(1)), Answer::Expired);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn each_way_of_not_confirming_says_its_own() {
+        assert!(consent_refused(1).starts_with("Couldn't confirm"));
+        assert!(consent_refused(2).starts_with("You answered No"));
+        assert!(consent_refused(3).contains("ran out of time"));
+    }
 
     #[test]
     fn the_confirmation_names_the_action_and_its_target() {

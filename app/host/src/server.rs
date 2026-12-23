@@ -114,7 +114,11 @@ fn describe(request: &Value) -> Value {
 
 fn consent_description(nonce: &str, sid: &str) -> Option<Value> {
     let guard = PENDING.lock().unwrap();
-    guard.as_ref()?.get(nonce).filter(|p| p.sid == sid && p.created.elapsed() < CONSENT_TTL && !p.approved).map(|p| p.described.clone())
+    guard.as_ref()?.get(nonce).filter(|p| p.sid == sid && p.created.elapsed() < CONSENT_TTL && !p.approved).map(|p| {
+        let mut info = p.described.clone();
+        info["secondsLeft"] = json!(CONSENT_TTL.saturating_sub(p.created.elapsed()).as_secs());
+        info
+    })
 }
 
 static PENDING: Mutex<Option<HashMap<String, Pending>>> = Mutex::new(None);
@@ -554,7 +558,7 @@ fn answer(pipe: HANDLE, client: Client, mut worker: Option<Worker>) {
         if let Some(nonce) = request["consentInfo"].as_str().filter(|_| request["cmd"].is_null()) {
             let info = (client.elevated && client.role == Role::Consent).then(|| consent_description(nonce, &client.sid)).flatten();
             send(&mut out, &match info {
-                Some(d) => json!({ "type": "consentInfo", "ok": true, "action": d["action"], "name": d["name"], "detail": d["detail"] }),
+                Some(d) => json!({ "type": "consentInfo", "ok": true, "action": d["action"], "name": d["name"], "detail": d["detail"], "secondsLeft": d["secondsLeft"] }),
                 None => json!({ "type": "consentInfo", "ok": false }),
             });
             continue;
@@ -962,7 +966,10 @@ mod tests {
     fn a_confirmation_names_what_it_deletes_to_its_owner_only() {
         let request = json!({ "cmd": "Remove-GpuVM", "args": { "Name": "win11", "DeleteDisk": true } });
         let nonce = new_consent(1, "S-1-5-21-1", &request);
-        assert_eq!(consent_description(&nonce, "S-1-5-21-1").unwrap(), json!({ "action": "delete-machine-and-disk", "name": "win11", "detail": "" }));
+        let mut info = consent_description(&nonce, "S-1-5-21-1").unwrap();
+        let left = info.as_object_mut().unwrap().remove("secondsLeft").unwrap().as_u64().unwrap();
+        assert!((CONSENT_TTL.as_secs() - 5..=CONSENT_TTL.as_secs()).contains(&left), "{left}");
+        assert_eq!(info, json!({ "action": "delete-machine-and-disk", "name": "win11", "detail": "" }));
         assert!(consent_description(&nonce, "S-1-5-21-2").is_none());
         assert!(consent_description("nope", "S-1-5-21-1").is_none());
         assert!(approve_consent(&nonce, "S-1-5-21-1"));
