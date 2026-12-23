@@ -138,6 +138,13 @@ fn list(v: Result<Value, String>) -> Option<Vec<Value>> {
 pub fn start(app: AppHandle) {
     let _ = app.run_on_main_thread(toast::clear_all);
     tauri::async_runtime::spawn(async move {
+        // Started to notify, before its page says the person's language: the notification waits for it.
+        for _ in 0..100 {
+            if !crate::in_tray() || crate::LANGUAGE_KNOWN.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         let (mut round, mut settings, mut broker) = (0u64, Value::Null, Value::Null);
         loop {
             let viewing = crate::viewer::any_open();

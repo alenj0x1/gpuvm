@@ -39,6 +39,8 @@ export default {
 
   "Requests": "Solicitudes",
   "An agent waits for your answer. With no answer, it's refused.": "Un agente espera tu respuesta. Sin respuesta, se rechaza.",
+  "Time ran out without your answer, so they were refused.": "Se acabó el tiempo sin tu respuesta, así que se rechazaron.",
+  "No answer": "Sin respuesta",
   "View": "Ver",
   "{name} needs you": "{name} te necesita",
   "{name} wants to copy to {machine}": "{name} quiere copiar a {machine}",

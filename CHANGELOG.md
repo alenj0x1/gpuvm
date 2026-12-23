@@ -10,9 +10,12 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ### Added
 - When a controller is connected but another program hides it from the others (HidHide), the picture says **Another program is hiding your controller**, instead of the controller just not working in the machine.
+- The **Agents** page lists under **Requests** the ones that ran out of time without your answer (the last five of the last day, while the GpuVM service keeps running), marked **No answer**. Deliveries already showed theirs as **Expired**.
 
 ### Fixed
 - Controllers work in the machines again. Since the viewer runs in its sandbox, Windows gives it no controller; the GpuVM app now reads them (Xbox controllers and those that act as one, up to four) and hands them to the viewer, with rumble. Only the machine whose picture is in front gets the input.
+- When an agent asked for permission, offered a file or needed you while GpuVM was closed, nobody told you and the request expired in silence. GpuVM now starts in the tray, without opening its window or taking the focus, and shows its usual notification. Nothing is approved from there: you still answer in GpuVM.
+- Stopping an agent's session withdraws what it had asked, instead of leaving it as expired.
 
 ## [1.6.1] - 2026-12-09
 

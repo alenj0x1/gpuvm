@@ -2,6 +2,7 @@ pub mod broker;
 pub mod fake;
 pub mod geometry;
 pub mod server;
+pub mod tell;
 pub mod tools;
 
 #[cfg(test)]

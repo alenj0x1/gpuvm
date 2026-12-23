@@ -251,6 +251,22 @@ export function RequestRow({ r, showMachine = true, onView }: { r: AgentRequest;
   );
 }
 
+function MissedRow({ r }: { r: AgentRequest }) {
+  const I = REQUEST_ICON[r.kind];
+  return (
+    <div className="ag-request expired">
+      <span className="ag-request-icon"><I size={17} /></span>
+      <div className="ag-request-text">
+        <strong className="ellipsis">{r.kind === "send" ? t("{name} wants to copy to {machine}", { name: r.clientName, machine: r.machine }) : translateModule(r.title)}</strong>
+        {r.send?.paths.map((p) => <span key={p} className="ag-request-path" title={p}>{middlePath(p)}</span>)}
+        <span className="ellipsis">{[r.clientName, r.machine, since(r.expiresAt)].join(" · ")}</span>
+        <AgentSaid text={r.reason} />
+      </div>
+      <span className="ag-request-left">{t("No answer")}</span>
+    </div>
+  );
+}
+
 function Menu({ at, items, onClose }: { at: { x: number; y: number }; items: { icon: Icon; label: string; run: () => void }[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -546,10 +562,15 @@ export function AgentsView({ onOpenVm, onViewMachine }: { onOpenVm: (name: strin
           <div className="grow">{t("Agents can't reach their machines: {error}", { error: snap.broker.error ? translateModule(snap.broker.error) : t("the channel isn't open") })}</div>
         </div>
       )}
-      {snap.requests.length > 0 && (
+      {snap.requests.length + snap.missed.length > 0 && (
         <section className="ag-section">
-          {head(<IconShieldLock size={17} />, t("Requests"), t("An agent waits for your answer. With no answer, it's refused."))}
-          <div className="card ag-requests">{snap.requests.map((r) => <RequestRow key={r.id} r={r} onView={onViewMachine} />)}</div>
+          {head(<IconShieldLock size={17} />, t("Requests"), snap.requests.length
+            ? t("An agent waits for your answer. With no answer, it's refused.")
+            : t("Time ran out without your answer, so they were refused."))}
+          <div className="card ag-requests">
+            {snap.requests.map((r) => <RequestRow key={r.id} r={r} onView={onViewMachine} />)}
+            {snap.missed.map((r) => <MissedRow key={r.id} r={r} />)}
+          </div>
         </section>
       )}
       <section className="ag-section">

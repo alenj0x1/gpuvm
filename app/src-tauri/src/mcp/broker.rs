@@ -152,10 +152,8 @@ impl PipeBroker {
     fn runner(&self) -> impl Fn(&str, Value, bool) -> Result<(Reply, Vec<String>)> + '_ {
         move |cmd: &str, args: Value, long: bool| self.exec(cmd, args, long)
     }
-}
 
-impl Broker for PipeBroker {
-    fn call(&self, op: &str, args: Value) -> Result<Reply> {
+    fn dispatch(&self, op: &str, args: Value) -> Result<Reply> {
         let name = s(&args, "name");
         let connection = s(&args, "connection");
         match op {
@@ -212,6 +210,15 @@ impl Broker for PipeBroker {
             "viewer.open" => open_viewer(name.as_str().unwrap_or("")),
             _ => Err(BrokerError::new("internal", format!("Unknown operation {op}."))),
         }
+    }
+}
+
+impl Broker for PipeBroker {
+    fn call(&self, op: &str, args: Value) -> Result<Reply> {
+        let reply = self.dispatch(op, args)?;
+        super::tell::person(op, &reply.data, &super::tell::Windows,
+            &|id| self.dispatch("approval.get", json!({ "requestId": id })).is_ok_and(|r| r.data["state"] == "pending"));
+        Ok(reply)
     }
 
     fn call_long(&self, op: &str, args: Value) -> Result<Reply> {
