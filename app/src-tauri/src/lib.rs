@@ -291,6 +291,7 @@ pub(crate) const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,ms
 pub(crate) fn show_main(app: &AppHandle) {
     use tauri::Manager;
     notices::leave(app);
+    leave_tray_start(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
@@ -304,6 +305,7 @@ pub(crate) fn raise_main_quietly(app: &AppHandle) {
     use tauri::Manager;
     let Some(window) = app.get_webview_window("main") else { return };
     let Ok(hwnd) = window.hwnd() else { return };
+    leave_tray_start(app);
     viewer::raise_without_focus(hwnd.0 as isize, !window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false));
     let _ = window.emit("app-raised", ());
 }
@@ -315,11 +317,45 @@ fn view_arg(args: &[String]) -> Option<String> {
     (!name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then(|| name.clone())
 }
 
+/// Starts GpuVM in the tray, with no window: an agent asks something and the app was closed (mcp/tell.rs).
+pub(crate) const TRAY_ARG: &str = "--tray";
+
+// Started that way, until its window first opens.
+static IN_TRAY: AtomicBool = AtomicBool::new(false);
+
+fn tray_start(args: &[String]) -> bool {
+    args.len() == 2 && args[1] == TRAY_ARG
+}
+
+fn start_hidden(window: &mut tauri::utils::config::WindowConfig) {
+    window.visible = false;
+    window.focus = false;
+}
+
+pub(crate) fn in_tray() -> bool {
+    IN_TRAY.load(Ordering::Relaxed)
+}
+
+// The window opens: from here on GpuVM is as if the person had started it.
+fn leave_tray_start(app: &AppHandle) {
+    if IN_TRAY.swap(false, Ordering::Relaxed) {
+        refresh_tray(app);
+    }
+}
+
+// The tray icon to show: the notices-only one (true), GpuVM's (false) or none.
+fn tray_wanted(notices: bool, close_to_tray: bool, in_tray: bool) -> Option<bool> {
+    if notices { Some(true) } else if close_to_tray || in_tray { Some(false) } else { None }
+}
+
 pub(crate) static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// The page said which language the person uses.
+pub(crate) static LANGUAGE_KNOWN: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 fn set_language(app: AppHandle, lang: String) -> Result<(), String> {
     ENGLISH.store(lang == "en", Ordering::Relaxed);
+    LANGUAGE_KNOWN.store(true, Ordering::Relaxed);
     if app.tray_by_id(TRAY_ID).is_some() {
         app.remove_tray_by_id(TRAY_ID);
     }
@@ -329,7 +365,7 @@ fn set_language(app: AppHandle, lang: String) -> Result<(), String> {
 
 pub(crate) fn refresh_tray(app: &AppHandle) {
     use tauri::Manager;
-    let wanted = if notices::active() { Some(true) } else if app.state::<AppState>().close_to_tray.load(Ordering::Relaxed) { Some(false) } else { None };
+    let wanted = tray_wanted(notices::active(), app.state::<AppState>().close_to_tray.load(Ordering::Relaxed), in_tray());
     let current = *TRAY_KIND.lock().unwrap_or_else(|e| e.into_inner());
     if app.tray_by_id(TRAY_ID).is_some() && current == wanted {
         return;
@@ -504,7 +540,7 @@ fn log_to_file() {
     }
 }
 
-fn elevated() -> bool {
+pub(crate) fn elevated() -> bool {
     use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     // SAFETY: queries this process's own token into a local struct; the handle is closed.
@@ -574,11 +610,20 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     log_to_file();
     carry_old_app_data();
+    let mut context = tauri::generate_context!();
+    if tray_start(&std::env::args().collect::<Vec<_>>()) {
+        IN_TRAY.store(true, Ordering::Relaxed);
+        context.config_mut().app.windows.iter_mut().for_each(start_hidden);
+    }
     tauri::Builder::default()
         // The plugin calls this from its window's WM_COPYDATA, which Windows delivers while the main thread waits on
         // another window, also inside Tauri's own handlers (a window being destroyed): a window call made right here
         // re-entered Tauri and panicked ("RefCell already mutably borrowed"). Queued to the event loop instead.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // Asked to notify while GpuVM already runs: it does by itself, and its window stays as it is.
+            if tray_start(&args) {
+                return;
+            }
             let view = view_arg(&args);
             let app = app.clone();
             std::thread::spawn(move || {
@@ -619,6 +664,7 @@ pub fn run() {
             crate::overlay::mark_main_thread();
         crate::viewer::reset_states();
             crate::viewer::watch_main(app.handle());
+            refresh_tray(app.handle());
             prompt::start(app.handle().clone());
             agent::start(app.handle().clone());
             status::start(app.handle());
@@ -633,7 +679,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![ps, job, prompt::admin_prompts, prompt::card_answer, agent::agent_dock_request, agent::agent_dock_answer, agent::agent_dock_resume, status::status_resize, status::status_state, status::status_action, status::set_status_prefs, agent::set_agent_prefs, agent::mcp_exe_path, agent::agent_recordings, agent::pending_agent_view, agent::agent_view_taken, claude::claude_code_state, claude::connect_claude_code, agent::agent_settings_changed, viewer::viewer_send, viewer::viewer_is_open, viewer::viewer_home, viewer::viewer_disconnect, viewer::viewer_show, viewer::viewer_list, viewer::viewer_gone, viewer::viewer_reveal, viewer::viewer_covered, overlay::viewer_panel_resize, overlay::viewer_panel_close, overlay::viewer_panel_vm, dropzone::transfer_start, dropzone::transfer_cancel, dropzone::transfer_list, dropzone::viewer_drop_hide, dropzone::viewer_drop_state, clipboard::clipboard_items, clipboard::clipboard_send, clipboard::clipboard_auto, clipboard::clipboard_clear, clipboard::copy_secret, capture::set_capture_prefs, capture::capture_folders, capture::capture_open, capture::capture_reveal, capture::capture_open_folder, capture::capture_state, lock::forget_locked_machine, lock::lock_ps, lock::lock_save_key, repair_service, relaunch_as_admin, service_status, start_service, stop_service, set_service_mode, set_service_startup, set_close_to_tray, set_stop_vms_on_quit, set_language, notices::set_notices_after_quit, diag::log_ui_error, diag::save_diagnostics])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to start GpuVM")
         .run(|app, event| {
             use tauri::Manager;
@@ -659,7 +705,37 @@ pub fn run() {
 
 #[cfg(test)]
 mod tray_tests {
-    use super::with_dot;
+    use super::{start_hidden, tray_start, tray_wanted, with_dot, TRAY_ARG};
+
+    #[test]
+    fn only_the_tray_argument_alone_starts_without_a_window() {
+        let args = |rest: &[&str]| std::iter::once("gpuvm.exe").chain(rest.iter().copied()).map(str::to_string).collect::<Vec<_>>();
+        assert!(tray_start(&args(&[TRAY_ARG])));
+        for normal in [&[][..], &["--view", "win11"], &["--tray", "x"], &["--view", "--tray"]] {
+            assert!(!tray_start(&args(normal)), "{normal:?}");
+        }
+        assert!(!super::is_cli_command(TRAY_ARG));
+        assert_eq!(super::view_arg(&args(&[TRAY_ARG])), None);
+    }
+
+    #[test]
+    fn started_in_the_tray_the_window_is_made_hidden_and_never_takes_the_focus() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut window: tauri::utils::config::WindowConfig = serde_json::from_value(config["app"]["windows"][0].clone()).unwrap();
+        assert!(window.visible && window.focus, "a normal start shows it");
+        start_hidden(&mut window);
+        assert!(!window.visible && !window.focus);
+    }
+
+    #[test]
+    fn started_in_the_tray_there_is_an_icon_whatever_closing_does() {
+        assert_eq!(tray_wanted(false, false, true), Some(false), "with no window and no icon it couldn't be opened or quit");
+        assert_eq!(tray_wanted(false, false, false), None, "once its window opens, the setting decides");
+        assert_eq!(tray_wanted(false, true, false), Some(false));
+        for (close, start) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(tray_wanted(true, close, start), Some(true), "watching administrator prompts comes first");
+        }
+    }
 
     #[test]
     fn the_mark_is_a_dot_in_the_corner_and_leaves_the_rest() {

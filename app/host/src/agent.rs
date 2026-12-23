@@ -1434,7 +1434,8 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
             for id in &stopped {
                 release_and_cancel(id, "killed", "The person stopped this agent session.");
                 for r in lock(&broker().requests).iter_mut().filter(|r| &r.connection == id && r.state == "pending") {
-                    r.state = "expired".into();
+                    r.state = "withdrawn".into();
+                    r.resolved = Some(now_ms());
                 }
             }
             Ok(json!({ "stopped": stopped }))
@@ -3526,6 +3527,18 @@ pub(crate) mod tests {
         assert_eq!(lasts_ms(&ask(&mut a, &conn, "Time1", "other")), 60_000);
         let short = command("New-GpuVMAgentRequest", &json!({ "Name": "Time1", "Connection": conn, "Kind": "other", "TimeoutSec": 10 }), &mut a).unwrap();
         assert_eq!(lasts_ms(short["requestId"].as_str().unwrap()), 60_000, "an agent can't ask for less either");
+    }
+
+    #[test]
+    fn stopping_a_session_withdraws_what_it_asked_instead_of_leaving_it_as_unanswered() {
+        let agents = TestAgents::new();
+        agents.machine("Stop1", "2a7f6c9e-8b0d-4e1f-8a5b-6c7d8e9fa0b1");
+        let (mut a, conn) = session(542);
+        take(&mut a, &conn, "Stop1");
+        let asked = ask(&mut a, &conn, "Stop1", "network");
+        command("Stop-GpuVMAgentClient", &json!({ "Connection": conn }), &mut person()).unwrap();
+        assert_eq!(shown(&asked)["state"], "withdrawn");
+        assert_eq!(code(command("Resolve-GpuVMAgentRequest", &json!({ "Id": asked, "Allow": true }), &mut person())), "bad_request");
     }
 
     #[cfg(feature = "fake-platform")]

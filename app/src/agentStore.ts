@@ -3,7 +3,7 @@ import { agents, inTauri } from "./api";
 import type { AgentAction, AgentClient, AgentOffer, AgentRecording, AgentRequest, AgentState } from "./types";
 
 export interface AgentSnapshot {
-  clients: AgentClient[]; requests: AgentRequest[]; offers: AgentOffer[];
+  clients: AgentClient[]; requests: AgentRequest[]; missed: AgentRequest[]; offers: AgentOffer[];
   broker: { listening: boolean; error?: string | null } | null;
   recordings: AgentRecording[];
   approvalTimeoutSec: number | null;
@@ -46,6 +46,15 @@ export function middlePath(path: string, max = 64) {
   return `${path.slice(0, head)}…${path.slice(path.length - tail)}`;
 }
 
+const MISSED_FOR = 24 * 3600e3, MISSED_MAX = 5;
+
+const requestOf = (r: Record<string, unknown>): AgentRequest => ({
+  id: String(r.id), client: String(r.connection ?? r.client ?? ""), clientName: str(r.clientName) ?? "Agent", machine: String(r.machine ?? ""),
+  kind: (["admin", "network", "revert", "delete", "deliver", "send", "take", "other"].includes(String(r.kind)) ? r.kind : "other") as AgentRequest["kind"],
+  title: String(r.title ?? ""), reason: str(r.reason), createdAt: iso(r.createdAt), expiresAt: iso(r.expiresAt),
+  send: r.kind === "send" ? sendOf(r) : null,
+});
+
 export function fromBroker(raw: BrokerState): Omit<AgentSnapshot, "loaded" | "error"> {
   const approvals = raw.settings?.clients ?? {};
   const clients: AgentClient[] = (raw.clients ?? []).map((c) => {
@@ -62,12 +71,9 @@ export function fromBroker(raw: BrokerState): Omit<AgentSnapshot, "loaded" | "er
       actions, clientApprovals: approvals[name]?.clientApprovals === true,
     };
   });
-  const requests: AgentRequest[] = (raw.requests ?? []).filter((r) => (r.state ?? "pending") === "pending").map((r) => ({
-    id: String(r.id), client: String(r.connection ?? r.client ?? ""), clientName: str(r.clientName) ?? "Agent", machine: String(r.machine ?? ""),
-    kind: (["admin", "network", "revert", "delete", "deliver", "send", "take", "other"].includes(String(r.kind)) ? r.kind : "other") as AgentRequest["kind"],
-    title: String(r.title ?? ""), reason: str(r.reason), createdAt: iso(r.createdAt), expiresAt: iso(r.expiresAt),
-    send: r.kind === "send" ? sendOf(r as Record<string, unknown>) : null,
-  }));
+  const requests: AgentRequest[] = (raw.requests ?? []).filter((r) => (r.state ?? "pending") === "pending").map(requestOf);
+  const missed = (raw.requests ?? []).filter((r) => r.state === "expired" && num(r.expiresAt) > Date.now() - MISSED_FOR)
+    .sort((a, b) => num(b.expiresAt) - num(a.expiresAt)).slice(0, MISSED_MAX).map(requestOf);
   for (const c of clients.filter((x) => x.state === "human" && x.machine)) {
     requests.push({ id: `human:${c.id}`, client: c.id, clientName: c.name, machine: c.machine!, kind: "admin", title: c.reason ?? "Windows needs you",
       reason: null, createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 3600e3).toISOString(), human: true });
@@ -90,10 +96,10 @@ export function fromBroker(raw: BrokerState): Omit<AgentSnapshot, "loaded" | "er
     if (!name) continue;
     machineAgents[name] = { state: STATES_M.includes(m.state as MachineAgentState) ? (m.state as MachineAgentState) : "no-agent", error: str(m.lastError) };
   }
-  return { clients, requests, offers, broker: raw.broker ?? null, recordings, approvalTimeoutSec: typeof timeout === "number" && timeout > 0 ? timeout : null, maxMinutes: typeof raw.settings?.maxMinutes === "number" ? raw.settings.maxMinutes : 0, machineAgents };
+  return { clients, requests, missed, offers, broker: raw.broker ?? null, recordings, approvalTimeoutSec: typeof timeout === "number" && timeout > 0 ? timeout : null, maxMinutes: typeof raw.settings?.maxMinutes === "number" ? raw.settings.maxMinutes : 0, machineAgents };
 }
 
-let snap: AgentSnapshot = { clients: [], requests: [], offers: [], broker: null, recordings: [], approvalTimeoutSec: null, maxMinutes: 0, machineAgents: {}, loaded: false, error: null };
+let snap: AgentSnapshot = { clients: [], requests: [], missed: [], offers: [], broker: null, recordings: [], approvalTimeoutSec: null, maxMinutes: 0, machineAgents: {}, loaded: false, error: null };
 let json = "";
 const subs = new Set<() => void>();
 let users = 0;

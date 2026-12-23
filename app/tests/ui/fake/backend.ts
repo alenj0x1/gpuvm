@@ -178,7 +178,7 @@ export function createFake(config: FakeConfig = {}) {
           if ((m.takenBy as { connection?: string } | null)?.connection === c.id) m.takenBy = null;
           if ((m.paused as { by?: string; connection?: string } | null)?.by === "agent" && (m.paused as { connection?: string }).connection === c.id) m.paused = null;
         }
-        for (const r of world.agents.requests) if (r.connection === c.id && r.state === "pending") r.state = "expired";
+        for (const r of world.agents.requests) if (r.connection === c.id && r.state === "pending") r.state = "withdrawn";
       }
       return [{ stopped: stopped.map((c) => c.id) }];
     },

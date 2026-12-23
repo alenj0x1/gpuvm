@@ -6,6 +6,15 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Agregado
+- La página **Agentes** muestra en **Solicitudes** las que se quedaron sin tiempo y sin tu respuesta (las últimas cinco del último día, mientras el servicio de GpuVM siga en marcha), marcadas **Sin respuesta**. Las entregas ya mostraban las suyas como **Vencido**.
+
+### Corregido
+- Cuando un agente pedía permiso, ofrecía un archivo o te necesitaba con GpuVM cerrado, nadie te avisaba y la solicitud vencía en silencio. Ahora GpuVM arranca en la bandeja, sin abrir su ventana ni quitarte el foco, y muestra su notificación de siempre. Desde ahí no se aprueba nada: sigues respondiendo en GpuVM.
+- Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
+
 ## [1.6.1] - 2026-12-09
 
 ### Cambiado

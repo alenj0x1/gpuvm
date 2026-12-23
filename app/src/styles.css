@@ -1603,6 +1603,7 @@ html.prompt-window body::after, html.drop-window body::after { display: none; }
 .ag-request-icon, .ag-offer-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--tint-bg); color: var(--tint-fg); flex: none; }
 .ag-request-icon svg, .ag-offer-icon svg { display: block; }
 .ag-request.risky .ag-request-icon { background: var(--danger-bg); color: var(--danger); }
+.ag-request.expired .ag-request-icon { background: var(--surface-2); color: var(--faint); }
 .ag-request.human .ag-request-icon { background: var(--warn-bg); color: var(--warn); }
 .ag-request-text, .ag-offer-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .ag-request-text strong, .ag-offer-text strong { font-weight: 500; white-space: nowrap; }

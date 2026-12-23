@@ -229,6 +229,50 @@ test.describe("the Agents page", () => {
   });
 });
 
+test.describe("requests nobody answered", () => {
+  const missed = (over: Record<string, unknown> = {}) => req({ id: "r-missed", state: "expired", createdAt: now - 25 * 60_000, expiresAt: now - 15 * 60_000, ...over });
+
+  test("one that ran out stays listed as unanswered, with nothing left to answer", async ({ app, page }) => {
+    await app.open({ world: agentsWorld({ requests: [missed()] }) });
+    await openAgents(page);
+    const section = page.locator(".ag-section", { has: page.getByText("Solicitudes", { exact: true }) });
+    await expect(section).toContainText("Se acabó el tiempo sin tu respuesta, así que se rechazaron.");
+    const row = section.locator(".ag-request.expired");
+    await expect(row).toContainText("Conectarse a github.com");
+    await expect(row).toContainText("Claude Code · win10 · 15 min");
+    await expect(row).toContainText("Sin respuesta");
+    await expect(row.getByRole("button")).toHaveCount(0);
+    await expect(page.locator("aside").first().getByRole("button", { name: "Agentes" })).toHaveText("Agentes");
+  });
+
+  test("they come after what still waits, the latest five of the last day", async ({ app, page }) => {
+    const old = Array.from({ length: 7 }, (_, i) => missed({ id: `r-${i}`, title: `Paso ${i}`, expiresAt: now - (i + 1) * 60_000 }));
+    await app.open({ world: agentsWorld({ clients: [client({ state: "waiting" })], requests: [
+      missed({ id: "r-days", title: "Paso viejo", expiresAt: now - 25 * 3600e3 }), ...old, missed({ id: "r-no", title: "Paso retirado", state: "withdrawn" }), req(),
+    ] }) });
+    await openAgents(page);
+    const rows = page.locator(".ag-request");
+    await expect(rows).toHaveCount(6);
+    await expect(rows.nth(0)).toContainText("Conectarse a github.com");
+    await expect(rows.nth(0).getByRole("button", { name: "Permitir" })).toBeVisible();
+    for (let i = 0; i < 5; i++) await expect(rows.nth(i + 1)).toContainText(`Paso ${i}`);
+    await expect(page.locator(".ag-section", { has: page.getByText("Solicitudes", { exact: true }) })).toContainText("Un agente espera tu respuesta.");
+  });
+
+  test("a copy from the PC nobody answered names its files, and one of a stopped session isn't listed", async ({ app, page }) => {
+    await app.open({ world: agentsWorld({ clients: [client({ state: "waiting" })], requests: [
+      missed({ kind: "send", title: "Send", paths: ["C:\\Users\\you\\report.docx"], bytes: 18_432, files: 1 }), req(),
+    ] }) });
+    await openAgents(page);
+    await expect(page.locator(".ag-request.expired")).toContainText("Claude Code quiere copiar a win10");
+    await expect(page.locator(".ag-request.expired")).toContainText("C:\\Users\\you\\report.docx");
+    await page.locator(".ag-client").getByRole("button", { name: "Detener" }).click();
+    await app.sent("ps:Stop-GpuVMAgentClient", { Connection: "c1" });
+    await expect(page.locator(".ag-request")).toHaveCount(1);
+    await expect(page.locator(".ag-request.expired")).toHaveCount(1);
+  });
+});
+
 test.describe("deliveries, recordings and history", () => {
   test("a pending delivery is accepted once armed", async ({ app, page }) => {
     await app.open({ world: agentsWorld({ offers: [offer()] }) });

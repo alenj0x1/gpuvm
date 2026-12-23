@@ -427,6 +427,7 @@ enum Role {
 fn role_of(args: &[String]) -> Role {
     match args.get(1).map(String::as_str) {
         None | Some("--view") => Role::App,
+        Some("--tray") if args.len() == 2 => Role::App,
         Some("--consent") if args.len() == 3 => Role::Consent,
         _ => Role::Console,
     }
@@ -787,9 +788,10 @@ mod tests {
         let role = |rest: &str| role_of(&split_arguments(&format!("{exe} {rest}")));
         assert_eq!(role(""), Role::App);
         assert_eq!(role("--view win11"), Role::App);
+        assert_eq!(role("--tray"), Role::App, "started in the tray for an agent's request");
         assert_eq!(role("--consent 0123abcd"), Role::Consent);
         for console in ["call Resolve-GpuVMAdminPrompt -Name a -Answer Allow", "call Resolve-GpuVMAgentOffer '{\"Id\":\"x\",\"Accept\":true}'",
-            "list", "--mcp", "--consent", "--consent a b", "help", "--View x"] {
+            "list", "--mcp", "--consent", "--consent a b", "help", "--View x", "--tray list", "--Tray"] {
             assert_eq!(role(console), Role::Console, "{console}");
         }
         for cmd in ["Get-GpuVMGuestPassword", "Reset-GpuVMGuestPassword"] {

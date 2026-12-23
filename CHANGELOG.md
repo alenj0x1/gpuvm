@@ -6,6 +6,15 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Added
+- The **Agents** page lists under **Requests** the ones that ran out of time without your answer (the last five of the last day, while the GpuVM service keeps running), marked **No answer**. Deliveries already showed theirs as **Expired**.
+
+### Fixed
+- When an agent asked for permission, offered a file or needed you while GpuVM was closed, nobody told you and the request expired in silence. GpuVM now starts in the tray, without opening its window or taking the focus, and shows its usual notification. Nothing is approved from there: you still answer in GpuVM.
+- Stopping an agent's session withdraws what it had asked, instead of leaving it as expired.
+
 ## [1.6.1] - 2026-12-09
 
 ### Changed
