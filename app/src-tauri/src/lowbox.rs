@@ -968,10 +968,9 @@ mod tests {
         // What the viewer would have written, and a copy of its end still open elsewhere: the read doesn't wait for it.
         let mut viewer_end = std::mem::ManuallyDrop::new(super::ChildPipe { child: std::ptr::null_mut(), ours: pipe.child });
         assert!(viewer_end.write_all(b"identity"));
-        for _ in 0..50 {
-            if !child.running() {
-                break;
-            }
+        let started = std::time::Instant::now();
+        while child.running() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "`cmd /c exit` still running after 20 s");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert_eq!(pipe.read_written(&child, 1024).as_deref(), Some(&b"identity"[..]));

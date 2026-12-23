@@ -20,7 +20,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Cuando un agente pedía permiso, ofrecía un archivo o te necesitaba con GpuVM cerrado, nadie te avisaba y la solicitud vencía en silencio. Ahora GpuVM arranca en la bandeja, sin abrir su ventana ni quitarte el foco, y muestra su notificación de siempre. Desde ahí no se aprueba nada: sigues respondiendo en GpuVM.
 - Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
 - El primer arranque después de instalar ya no escribe "viewer sandbox: The GpuVM service isn't running." en el registro de GpuVM: espera al servicio, que arranca con la app, y solo lo escribe si el servicio está en marcha y aun así no responde.
-
+- Algunos mensajes sobre los agentes, sus máquinas y los filtros de red salían en inglés con la app en español.
 ## [1.6.1] - 2026-12-09
 
 ### Cambiado
