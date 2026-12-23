@@ -349,7 +349,7 @@ fn stop_cleanly(root: &Path, name: &str, ctx: &mut Ctx) -> Result<bool, String> 
         return Ok(true);
     }
     if let Err(e) = crate::core::broker::agent(name, "sys.power", json!({ "action": "shutdown" }), 15) {
-        crate::core::power::log(&format!("{name}'s agent didn't take the shutdown ({e})"));
+        crate::core::power::log(name, &format!("didn't take the shutdown ({e})"));
     }
     if off(120) {
         return Ok(true);

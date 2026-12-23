@@ -157,7 +157,7 @@ pub fn stop_all(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     for m in &running {
         if let Err(e) = broker::agent(&m.name, "sys.power", json!({ "action": "shutdown" }), 15) {
-            crate::core::power::log(&format!("{}'s agent didn't take the shutdown ({e})", m.name));
+            crate::core::power::log(&m.name, &format!("didn't take the shutdown ({e})"));
         }
     }
     let deadline = Instant::now() + Duration::from_secs(timeout);

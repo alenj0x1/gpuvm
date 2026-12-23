@@ -14,7 +14,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ### Changed
 - The service's log, which **Settings → Service → Save report** includes, now says when a machine was created (for you, for which agent or from the console, from which template and how long it took), when a creation failed and why (at most 30 an hour of the ones you didn't ask for), and when an agent's request or file offer expired with no answer. Those lines never carry the machine's name, the file's name or what the agent wrote in its request, and nothing an agent writes can pass for a line of the log.
-- The service's log tells which machine a line is about by its id instead of its name, so a machine you lock later doesn't leave its name there. The report's power log still uses names.
+- The service's log and its power log tell which machine a line is about by its id instead of its name, so a machine you lock later doesn't leave its name there.
 
 ### Fixed
 - Controllers work in the machines again. Since the viewer runs in its sandbox, Windows gives it no controller; the GpuVM app now reads them (Xbox controllers and those that act as one, up to four) and hands them to the viewer, with rumble. Only the machine whose picture is in front gets the input. What you pressed before leaving the picture never arrives later, and a button you are already holding as you come to it counts once you press it again.
