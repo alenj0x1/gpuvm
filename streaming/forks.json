@@ -3,9 +3,9 @@
     "description": "GpuVM's viewer, a fork of Moonlight PC (GPL-3.0). Its gpuvm\\publish.ps1 copies the build into viewer\\ and updates this entry.",
     "repo": "alenj0x1/gpuvm-viewer",
     "folder": "viewer",
-    "version": "v6.2.0+gpuvm.b11514dd",
+    "version": "v6.2.0+gpuvm.dae84e2e",
     "sha256": {
-      "GpuVMViewer.exe": "4c69f9f50302d906267740f8356f0f3a663b3a420f1ef1910a05ba82b1adf756"
+      "GpuVMViewer.exe": "cc0e63866246e6666df6938d1def903c40f4a63aa8376274606be8f22fff6c27"
     }
   },
   "sunshine": {
