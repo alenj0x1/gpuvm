@@ -111,7 +111,7 @@ From a key, click, mouse move or gamepad button on the host to the change in the
 
 ## Gamepads
 
-The viewer forwards the controllers connected to the host, and Sunshine creates them inside the VM on [ViGEmBus](https://github.com/nefarius/ViGEmBus), so Windows in the VM sees an Xbox 360 controller. GpuVM downloads the driver on the host, checks its SHA-256, copies it into the VM and installs it the first time the VM opens; Sunshine restarts to see it. A button press reaches the picture in about 17 ms.
+The GpuVM app reads the controllers connected to the host with XInput, up to four, and hands them to the viewer over their private pipe, since the viewer's sandbox gets no controller from Windows; only the machine whose picture is in front gets their input. The viewer forwards them, and Sunshine creates them inside the VM on [ViGEmBus](https://github.com/nefarius/ViGEmBus), so Windows in the VM sees an Xbox 360 controller. GpuVM downloads the driver on the host, checks its SHA-256, copies it into the VM and installs it the first time the VM opens; Sunshine restarts to see it. A button press reaches the picture in about 17 ms.
 
 ## Audio
 

@@ -44,6 +44,10 @@ Not anymore: in fullscreen, Alt+F4, Alt+Tab and the Windows key go to the VM. To
 
 GpuVM installs the gamepad driver (ViGEmBus) the first time it opens the VM, with the guest password saved; Sunshine then restarts to use it. If a controller doesn't respond, open the VM again from GpuVM, and check that the controller works on this PC.
 
+- GpuVM reads Xbox controllers and the ones that act as one (XInput). A PlayStation or Switch controller needs a program that presents it as an Xbox controller.
+- The machine gets the controller while its picture is in front.
+- **Another program is hiding your controller**: a program on this PC keeps it from the others, usually with [HidHide](https://github.com/nefarius/HidHide). Close that program or let the controller through in HidHide's settings; GpuVM picks it up in a second.
+
 ## Driver sync
 
 The guest has to use **the same driver version as the host**. After updating the NVIDIA driver:

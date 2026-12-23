@@ -80,7 +80,7 @@ test.describe("the status notch", () => {
   test("each notice says what happened", async ({ app, page }) => {
     await app.open({ label: "status-notch", answers: { status_state: state({ id: "notice:1", kind: "notice", key: "shot" }) } });
     const notch = page.getByRole("status");
-    const notices: [string, string][] = [["shot", "Captura guardada"], ["replay", "Clip guardado"], ["replay-off", "Activa los últimos 30 s en Ajustes"], ["disk-full", "No hay espacio en el disco"], ["error", "No se pudo guardar"]];
+    const notices: [string, string][] = [["shot", "Captura guardada"], ["replay", "Clip guardado"], ["replay-off", "Activa los últimos 30 s en Ajustes"], ["disk-full", "No hay espacio en el disco"], ["error", "No se pudo guardar"], ["pad-hidden", "Otro programa oculta tu control"]];
     for (const [key, text] of notices) {
       await app.emit("status-notch", state({ id: `notice:${key}`, kind: "notice", key }));
       await expect(notch).toHaveText(text);

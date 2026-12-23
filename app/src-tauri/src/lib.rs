@@ -8,6 +8,7 @@ mod service;
 mod lowbox;
 mod overlay;
 mod dropzone;
+mod gamepad;
 mod clipboard;
 mod viewer;
 mod sandbox;
@@ -644,6 +645,7 @@ pub fn run() {
                 }
             }
             if let tauri::RunEvent::Exit = event {
+                gamepad::stop();
                 let state = app.state::<AppState>();
                 if state.stop_vms_on_quit.load(Ordering::Relaxed) {
                     stop_vms_in_background();

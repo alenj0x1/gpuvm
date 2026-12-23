@@ -44,6 +44,10 @@ Ya no: en pantalla completa, Alt+F4, Alt+Tab y la tecla Windows van a la VM. Par
 
 GpuVM instala el controlador de mandos (ViGEmBus) la primera vez que abre la VM, con la contraseña del invitado guardada; después Sunshine se reinicia para usarlo. Si un control no responde, vuelve a abrir la VM desde GpuVM y revisa que el control funcione en este equipo.
 
+- GpuVM lee los controles de Xbox y los que se presentan como uno (XInput). Un control de PlayStation o de Switch necesita un programa que lo presente como un control de Xbox.
+- La máquina recibe el control mientras su imagen está al frente.
+- **Otro programa oculta tu control**: un programa de este equipo se lo quita a los demás, casi siempre con [HidHide](https://github.com/nefarius/HidHide). Cierra ese programa o deja pasar el control en los ajustes de HidHide; GpuVM lo toma en un segundo.
+
 ## Sincronizar el driver
 
 El invitado tiene que usar **la misma versión de driver que el host**. Después de actualizar el driver de NVIDIA:

@@ -94,6 +94,7 @@ export default {
 
   "Only in the side panel": "Solo en el panel lateral",
   "Screenshot saved": "Captura guardada",
+  "Another program is hiding your controller": "Otro programa oculta tu control",
   "Recording saved": "Grabación guardada",
   "Saving the recording…": "Guardando la grabación…",
   "Clip saved": "Clip guardado",

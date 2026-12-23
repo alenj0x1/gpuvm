@@ -6,6 +6,14 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Added
+- When a controller is connected but another program hides it from the others (HidHide), the picture says **Another program is hiding your controller**, instead of the controller just not working in the machine.
+
+### Fixed
+- Controllers work in the machines again. Since the viewer runs in its sandbox, Windows gives it no controller; the GpuVM app now reads them (Xbox controllers and those that act as one, up to four) and hands them to the viewer, with rumble. Only the machine whose picture is in front gets the input.
+
 ## [1.6.1] - 2026-12-09
 
 ### Changed

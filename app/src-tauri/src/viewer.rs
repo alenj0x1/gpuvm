@@ -21,7 +21,8 @@ const FROM_VIEWER: &[&str] = &["hello", "stage", "stage-failed", "connected", "e
     "capture", "capture-error", "recording",
     "input",
     "notice",
-    "pointer-fence"];
+    "pointer-fence",
+    "rumble"];
 const TO_VIEWER: &[&str] = &["inset", "capture", "fullscreen", "stats", "quit", "focus", "screenshot", "record", "replay-save", "agent-watch", "agent-mouse"];
 
 struct Pipe(HANDLE);
@@ -55,6 +56,8 @@ struct Viewer {
     ended: std::sync::atomic::AtomicBool,
     // Where the PC's pointer stays while this window is in front (screen pixels: x, y, width, height).
     fence: Mutex<Option<[i32; 4]>>,
+    // What the machine asks of the controllers' motors.
+    rumble: Mutex<crate::gamepad::Rumble>,
 }
 
 const TITLEBAR: f64 = 40.0;
@@ -879,7 +882,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
     }
     drop(token);
 
-    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), ended: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None) });
+    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), ended: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None), rumble: Mutex::default() });
     if second.is_some() {
         seconds().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
         std::thread::spawn(move || {
@@ -926,6 +929,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
     }
     viewers().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
     crate::dropzone::watch(&app);
+    crate::gamepad::start(&app);
     let _ = app.emit("viewer", json!({ "vm": vm, "msg": { "type": "opened", "pid": pid } }));
     send_raw(&viewer, &crate::capture::setup_message());
 
@@ -972,6 +976,12 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
             if kind == "pointer-fence" {
                 *viewer.fence.lock().unwrap_or_else(|e| e.into_inner()) = fence_of(&msg);
                 start_fence();
+                continue;
+            }
+            if kind == "rumble" {
+                if let Some((slot, motors)) = crate::gamepad::rumble_of(&msg) {
+                    viewer.rumble.lock().unwrap_or_else(|e| e.into_inner())[slot] = motors;
+                }
                 continue;
             }
             if kind == "drag" {
@@ -2010,6 +2020,35 @@ pub fn foreground_vm() -> Option<String> {
     let foreground = unsafe { GetForegroundWindow() } as isize;
     let all = viewers();
     all.as_ref()?.iter().find(|(_, v)| v.hwnd.load(Ordering::Relaxed) == foreground && window_of(foreground, v.child.pid)).map(|(name, _)| name.clone())
+}
+
+/// An open machine, for its controllers.
+pub struct PadTarget {
+    pub vm: String,
+    pub pid: u32,
+    pub front: bool,
+    pub rumble: crate::gamepad::Rumble,
+    viewer: Arc<Viewer>,
+}
+
+impl PadTarget {
+    pub fn send(&self, msg: &Value) -> bool {
+        send_raw(&self.viewer, msg)
+    }
+}
+
+pub fn pad_targets() -> Vec<PadTarget> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: reading the foreground window has no preconditions.
+    let foreground = unsafe { GetForegroundWindow() } as isize;
+    let is_front = |v: &Viewer| foreground != 0 && v.hwnd.load(Ordering::Relaxed) == foreground && window_of(foreground, v.child.pid);
+    let list: Vec<(String, Arc<Viewer>)> = viewers().as_ref().map(|v| v.iter().map(|(vm, x)| (vm.clone(), x.clone())).collect()).unwrap_or_default();
+    // Either window of a machine with two screens; its main one has the controllers.
+    let second = seconds().as_ref().and_then(|v| v.iter().find(|(_, x)| is_front(x)).map(|(vm, _)| vm.clone()));
+    list.into_iter().map(|(vm, viewer)| {
+        let rumble = *viewer.rumble.lock().unwrap_or_else(|e| e.into_inner());
+        PadTarget { pid: viewer.child.pid, front: is_front(&viewer) || second.as_deref() == Some(vm.as_str()), rumble, vm, viewer }
+    }).collect()
 }
 
 /// The sandbox the machine's open viewer runs in.

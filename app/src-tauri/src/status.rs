@@ -8,8 +8,10 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPARENT};
 
 pub const LABEL: &str = "status-notch";
-const NOTICES: &[&str] = &["shot", "recording", "saving", "replay", "replay-off", "disk-full", "error"];
+const NOTICES: &[&str] = &["shot", "recording", "saving", "replay", "replay-off", "disk-full", "error", "pad-hidden"];
 const NOTICE_MS: u64 = 2500;
+/// A notice with something to do about it, not just seen.
+const LONG_NOTICE_MS: u64 = 8000;
 const RECORDING_NOTICE_WAIT_MS: u64 = 1200;
 /// When each machine's viewer last closed or lost its stream.
 static CLOSED: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -90,8 +92,9 @@ pub fn flash(app: &AppHandle, vm: &str, key: &str) {
     refresh(app);
     let app = app.clone();
     let vm = vm.to_string();
+    let shown = if key == "pad-hidden" { LONG_NOTICE_MS } else { NOTICE_MS };
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(NOTICE_MS));
+        std::thread::sleep(Duration::from_millis(shown));
         with(|s| { if let Some(l) = s.items.get_mut(&vm) { l.retain(|i| i["id"] != id.as_str()); } });
         refresh(&app);
     });

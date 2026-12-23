@@ -111,7 +111,7 @@ De una tecla, un clic, un movimiento del mouse o un botón del mando en el equip
 
 ## Mandos
 
-El visor reenvía los controles conectados al equipo, y Sunshine los crea dentro de la VM sobre [ViGEmBus](https://github.com/nefarius/ViGEmBus), así Windows en la VM ve un control de Xbox 360. GpuVM descarga el controlador en el equipo, comprueba su SHA-256, lo copia a la VM y lo instala la primera vez que se abre; Sunshine se reinicia para verlo. Un botón del mando llega a la imagen en unos 17 ms.
+La app de GpuVM lee con XInput los controles conectados al equipo, hasta cuatro, y se los pasa al visor por su tubería privada, porque el sandbox del visor no recibe ningún control de Windows; solo la máquina cuya imagen está al frente recibe lo que presionas. El visor los reenvía, y Sunshine los crea dentro de la VM sobre [ViGEmBus](https://github.com/nefarius/ViGEmBus), así Windows en la VM ve un control de Xbox 360. GpuVM descarga el controlador en el equipo, comprueba su SHA-256, lo copia a la VM y lo instala la primera vez que se abre; Sunshine se reinicia para verlo. Un botón del mando llega a la imagen en unos 17 ms.
 
 ## Audio
 

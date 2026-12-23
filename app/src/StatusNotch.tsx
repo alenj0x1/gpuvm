@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { IconAlertTriangle, IconCamera, IconCheck, IconHandFinger, IconHandStop, IconHistoryOff, IconLoader2, IconMovie, IconPlayerPause, IconPlayerPlay, IconRobot, IconVideo, type Icon } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCamera, IconCheck, IconDeviceGamepad2, IconHandFinger, IconHandStop, IconHistoryOff, IconLoader2, IconMovie, IconPlayerPause, IconPlayerPlay, IconRobot, IconVideo, type Icon } from "@tabler/icons-react";
 import { inTauri } from "./api";
 import { cornersAt, edgesOf, usePrefs } from "./prefs";
 import { humanError } from "./ui";
@@ -40,6 +40,7 @@ const NOTICE: Record<string, { text: () => string; icon: Icon; warn?: boolean }>
   "replay-off": { text: () => t("Turn on the last 30 s in Settings"), icon: IconHistoryOff, warn: true },
   "disk-full": { text: () => t("The disk is full"), icon: IconAlertTriangle, warn: true },
   error: { text: () => t("Couldn't save"), icon: IconAlertTriangle, warn: true },
+  "pad-hidden": { text: () => t("Another program is hiding your controller"), icon: IconDeviceGamepad2, warn: true },
 };
 
 const clock = (ms: number) => {

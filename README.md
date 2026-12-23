@@ -41,7 +41,7 @@ English | [Español](README.es.md)
 - **Low latency, at your monitor's rate.** From a key, click, mouse move or gamepad button to the change on screen takes about 16.6 ms at 120 FPS or more, about 11 ms more than playing locally. The VM streams at your monitor's refresh rate, where V-Sync adds no latency and stutters halve.
 - **A use for each machine.** Games, Movies and video or Work set the frame rate, V-Sync, frame pacing and mouse; codec, image quality and the rest can be tuned per machine.
 - **Games mode.** One switch sets up a machine's Windows for games: frames straight on the GPU, processors that don't sleep, OpenGL and Vulkan on the GPU, and NVIDIA DLSS.
-- **Gamepads.** Controllers connected to your PC reach the VM as an Xbox 360 controller (ViGEmBus, installed by GpuVM).
+- **Gamepads.** Xbox controllers (XInput) connected to your PC reach the VM as an Xbox 360 controller (ViGEmBus, installed by GpuVM).
 - **Fixes itself.** It copies the GPU driver again when the host driver changes, puts the Windows session back on the GPU display and matches the display resolution to the picture.
 - **Create machines without the installer.** Pick an official Windows ISO and a profile: the image is applied straight to a disk and set up unattended.
 - **Stats and options.** Live CPU, memory and GPU usage; processors, memory, disk and stream quality for each VM.

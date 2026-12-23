@@ -6,6 +6,14 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Agregado
+- Cuando hay un control conectado pero otro programa lo oculta a los demás (HidHide), la imagen avisa **Otro programa oculta tu control**, en vez de que el control simplemente no funcione en la máquina.
+
+### Corregido
+- Los controles vuelven a funcionar en las máquinas. Desde que el visor corre en su sandbox, Windows no le entrega ningún control; ahora la app de GpuVM los lee (los de Xbox y los que se presentan como uno, hasta cuatro) y se los pasa al visor, con vibración. Solo la máquina cuya imagen está al frente recibe lo que presionas.
+
 ## [1.6.1] - 2026-12-09
 
 ### Cambiado
