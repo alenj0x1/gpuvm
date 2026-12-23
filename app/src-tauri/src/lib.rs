@@ -38,12 +38,15 @@ pub(crate) fn next_id(state: &AppState) -> String {
     format!("q{}", state.counter.fetch_add(1, Ordering::Relaxed) + 1)
 }
 
+const QUERY_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 pub(crate) async fn query(state: &AppState, request: Value) -> Result<Value, String> {
     let conn = state.conn.clone();
+    let until = std::time::Instant::now() + QUERY_LIMIT;
     let aborter: Arc<std::sync::Mutex<Option<backend::Aborter>>> = Arc::default();
     let waiting = aborter.clone();
     let work = tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = turn(&conn, until)?;
         for attempt in 0..2 {
             if guard.is_none() {
                 *guard = Some(backend::connect()?);
@@ -65,16 +68,24 @@ pub(crate) async fn query(state: &AppState, request: Value) -> Result<Value, Str
         }
         Err("GpuVM stopped responding.".to_string())
     });
-    match tokio::time::timeout(std::time::Duration::from_secs(180), work).await {
+    match tokio::time::timeout(QUERY_LIMIT, work).await {
         Ok(Ok(result)) => result,
         Ok(Err(_)) => Err("GpuVM stopped responding.".into()),
         Err(_) => {
             if let Some(a) = aborter.lock().unwrap().take() {
                 a.abort();
             }
-            Err("That took too long; try again.".into())
+            Err(TOO_LONG.into())
         }
     }
+}
+
+const TOO_LONG: &str = "That took too long; try again.";
+
+// A request still queued behind a slow one when the person was told it took too long must not run afterwards.
+fn turn<T>(conn: &std::sync::Mutex<T>, until: std::time::Instant) -> Result<std::sync::MutexGuard<'_, T>, String> {
+    let guard = conn.lock().unwrap_or_else(|e| e.into_inner());
+    if std::time::Instant::now() >= until { Err(TOO_LONG.into()) } else { Ok(guard) }
 }
 
 pub(crate) fn recv_result(conn: &mut backend::Conn, request: &Value) -> Result<Value, String> {
@@ -773,6 +784,27 @@ mod ps_tests {
         for w in ["agent-dock", "status-notch", "drop-zone", ""] {
             assert!(!ps_allowed(w, "Get-GpuVMOverview"), "{w}");
         }
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::{turn, TOO_LONG};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_request_the_person_was_told_took_too_long_never_runs_afterwards() {
+        let conn = Mutex::new(());
+        let until = Instant::now() + Duration::from_millis(50);
+        std::thread::scope(|s| {
+            let slow = conn.lock().unwrap();
+            let queued = s.spawn(|| turn(&conn, until).map(|_| ()));
+            std::thread::sleep(Duration::from_millis(120));
+            drop(slow);
+            assert_eq!(queued.join().unwrap(), Err(TOO_LONG.to_string()));
+        });
+        assert!(turn(&conn, Instant::now() + Duration::from_secs(5)).is_ok());
     }
 }
 

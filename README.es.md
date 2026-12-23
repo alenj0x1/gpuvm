@@ -119,7 +119,7 @@ Guía completa, referencia de la CLI, arquitectura y solución de problemas: **[
 ```powershell
 npm --prefix app install
 npm --prefix app run dev          # interfaz con datos de ejemplo en el navegador (?mock=empty, ?mock=noservice, ?vms=30)
-npm --prefix app run i18n         # cada texto en español tiene su inglés (app/src/i18n/en)
+npm --prefix app run i18n         # cada texto en inglés tiene su español (app/src/i18n/es)
 node tools/screenshots/shoot.mjs  # capturas para el README, la doc y el sitio (con la interfaz en :1430)
 npm --prefix app run tauri build  # instalador en app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # pruebas del servicio
