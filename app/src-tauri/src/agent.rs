@@ -912,7 +912,7 @@ async fn start_recording(app: &AppHandle, vm: &str) {
         let app2 = app.clone();
         let opened = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
             let lock = crate::viewer::opening_lock(&vm2);
-            let _opening = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let opening = lock.lock().unwrap_or_else(|e| e.into_inner());
             if crate::viewer::viewer_running(vm2.clone()) {
                 return Ok(false);
             }
@@ -930,6 +930,7 @@ async fn start_recording(app: &AppHandle, vm: &str) {
             }
             let launch = crate::viewer::launch_in(&result["data"]).ok_or("The machine didn't say how to open it.")?;
             let opened = crate::viewer::start_viewer(&mut conn, &vm2, launch, &request, |launch| crate::viewer::open_background(&app2, &vm2, launch), |_| {});
+            drop(opening);
             let opened = opened.map_err(|fail| if fail == crate::viewer::Fail::Closed { crate::viewer::why_closed(&mut conn, &vm2) } else { fail });
             match opened {
                 Ok(()) => Ok(true),
