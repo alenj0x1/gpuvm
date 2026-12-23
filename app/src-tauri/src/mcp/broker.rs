@@ -368,9 +368,7 @@ fn open_viewer(name: &str) -> Result<Reply> {
     if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(BrokerError::new("bad_request", "That isn't a machine name."));
     }
-    let exe = std::env::current_exe().map_err(|e| BrokerError::new("internal", e.to_string()))?;
-    std::process::Command::new(exe).args(["--view", name]).spawn()
-        .map_err(|e| BrokerError::new("internal", format!("Couldn't open GpuVM: {e}")))?;
+    super::tell::view(name).map_err(|e| BrokerError::new("internal", format!("Couldn't open GpuVM: {e}")))?;
     Ok(Reply::of(json!({ "open": true })))
 }
 
