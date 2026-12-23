@@ -7,7 +7,7 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 <Steps>
 
-1. **下载安装包**（NSIS `.exe`）：从 [GitHub Releases](https://github.com/alenj0x1/gpuvm/releases) 下载并运行。安装时可选择“简体中文”。
+1. **下载安装包**（NSIS `.exe`）：从 [GitHub Releases](https://github.com/alenj0x1/gpuvm/releases) 下载并运行。
 
 2. **打开 GpuVM。** 无需管理员权限即可打开。
 
@@ -17,10 +17,10 @@ import { Aside, Steps } from '@astrojs/starlight/components';
 
 ## 安装程序做了什么
 
-- 将 GpuVM **为整台电脑**安装到 **Program Files**，同时安装：GpuVM 查看器（显示机器画面）、GpuVM 自有的 Sunshine（放入每台机器内）、命令行（与 `gpuvm.exe` 同目录的 `gpuvm.com`，见 [CLI](/docs/cli/)）、配置、访客脚本、`unattend.xml` 模板以及串流组件列表。
+- 将 GpuVM **为整台电脑**安装到 **Program Files**，同时安装：GpuVM 查看器（显示机器画面）、GpuVM 自有的 Sunshine（放入每台机器内）、命令行（与 `gpuvm.exe` 同目录的 `gpuvm.com`，见 [CLI](/docs/cli/)）、配置、客户机脚本、`unattend.xml` 模板以及串流组件列表。
 - 注册 **GpuVM** 服务（`gpuvm-host.exe`），由它为应用运行机器。默认在应用打开时启动、退出时停止（见[设置](/docs/using-the-app/#settings)）。卸载时会一并移除。
 - 会变化的数据（实验记录与下载的安装包）存放在 **`%ProgramData%\GpuVM`**，该目录同样只允许管理员访问。
-- 安装程序支持简体中文与西班牙语。应用默认跟随 Windows 显示语言（简体中文、西班牙语，其他语言使用英语）；可在**设置 → 外观 → 语言**中修改。
+- 安装程序跟随 Windows 显示语言：Windows 为简体中文时显示简体中文，其他语言一律显示西班牙语。应用默认跟随 Windows 显示语言（简体中文、西班牙语，其他语言使用英语）；可在**设置 → 外观 → 语言**中修改。
 
 <Aside type="note" title="为什么装在 Program Files">
 GpuVM 服务以管理员权限运行，因此它只运行来自 Program Files 的自身代码，而该目录只有管理员能修改。GpuVM 不安装 PowerShell，命令也不在其中运行；更新时会移除旧版本安装的 PowerShell 7 和模块文件夹。唯一的例外是从 Hyper-V 迁移机器：服务会调用 Windows 自带的 PowerShell 5.1 读取该机器的设置并将其从 Hyper-V 中移除。参见[架构](/docs/architecture/#security)。

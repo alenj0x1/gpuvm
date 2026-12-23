@@ -9,7 +9,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ## [Unreleased]
 
 ### Added
-- **Simplified Chinese.** GpuVM speaks Chinese as well as English and Spanish: the app, the tray, notifications, the administrator consent prompt, the installer and the README follow Windows' language or the one chosen in **Settings → Appearance → Language**. The docs site adds Chinese pages for the introduction, requirements and installation.
+- **Simplified Chinese.** GpuVM speaks Chinese as well as English and Spanish: the app, the tray and the notifications follow Windows' language or the one chosen in **Settings → Appearance → Language**, and the administrator's confirmation and the installer follow Windows'. The README and the documentation's introduction, requirements and installation pages are in Chinese too. Thanks to [SkyearGuan](https://github.com/SkyearGuan) ([#50](https://github.com/alenj0x1/gpuvm/pull/50)).
 
 ## [1.6.2] - 2026-12-23
 

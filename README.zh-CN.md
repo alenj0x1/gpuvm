@@ -101,7 +101,7 @@ GpuVM 支持简体中文、英文和西班牙语：默认跟随 Windows 语言�
 
 ## 文档
 
-完整指南、CLI 参考、架构与故障排查：**[gpuvm.alenj.dev/docs](https://gpuvm.alenj.dev/docs/)**（英文、西班牙语和简体中文）。
+完整指南、CLI 参考、架构与故障排查：**[gpuvm.alenj.dev/docs](https://gpuvm.alenj.dev/docs/)**（英文和西班牙语；前几页另有简体中文）。
 
 ## 工作原理
 
@@ -119,7 +119,7 @@ GpuVM 支持简体中文、英文和西班牙语：默认跟随 Windows 语言�
 ```powershell
 npm --prefix app install
 npm --prefix app run dev          # 浏览器中带示例数据的界面（?mock=empty、?mock=noservice、?vms=30）
-npm --prefix app run i18n         # 每个西班牙语文本都有对应的英语和简体中文（app/src/i18n/en、app/src/i18n/zh）
+npm --prefix app run i18n         # 每个英语文本都有对应的西班牙语和简体中文（app/src/i18n/es、app/src/i18n/zh）
 node tools/screenshots/shoot.mjs  # README、文档与官网的截图（需要 :1430 上的开发服务器）
 npm --prefix app run tauri build  # 在 app/src-tauri/target/release/bundle/nsis/ 生成安装包
 cargo test --manifest-path app/host/Cargo.toml       # 服务测试

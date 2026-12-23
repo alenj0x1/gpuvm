@@ -101,7 +101,7 @@ GpuVM speaks English, Spanish and Chinese: it follows Windows' language, and **S
 
 ## Documentation
 
-Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/docs](https://gpuvm.alenj.dev/docs/)** (English, Spanish and Chinese).
+Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/docs](https://gpuvm.alenj.dev/docs/)** (English and Spanish; the first pages also in Chinese).
 
 ## How it works
 
