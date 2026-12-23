@@ -139,6 +139,17 @@ test.describe("apps", () => {
     expect(await app.count("job:Uninstall-GpuVMApp")).toBe(0);
   });
 
+  test("an app's menu stays when a scroll from before it opened ends, and closes when its button moves", async ({ app, page }) => {
+    await openWindowsTab(app, page, "win10");
+    const main = page.locator(".main");
+    await mine(page).getByRole("button", { name: "Opciones de Discord" }).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await main.evaluate((el) => { el.dispatchEvent(new Event("scroll")); });
+    await expect(page.getByRole("menu")).toBeVisible();
+    await main.evaluate((el) => { el.scrollTop -= 80; });
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+
   test("Reinstalar sends Install-GpuVMApp with Reinstall", async ({ app, page }) => {
     await openWindowsTab(app, page, "win10");
     await mine(page).getByRole("button", { name: "Opciones de Discord" }).click();

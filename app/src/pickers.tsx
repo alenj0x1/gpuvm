@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "./api";
 import type { AppInfo, CleanupLevel, CleanupLevelId, HostMonitor, IsoFile, MouseMode, ProfileSettings } from "./types";
-import { CheckMark, Dropdown, Segmented, portalRoot, useScrollFade, type DropdownOption } from "./ui";
+import { CheckMark, Dropdown, Segmented, onAnchorMoved, portalRoot, useScrollFade, type DropdownOption } from "./ui";
 import { getLang, t, tn, translateModule } from "./i18n";
 
 export const RESOLUTIONS = ["1280x720", "1920x1080", "2560x1440", "3840x2160"];
@@ -92,7 +92,7 @@ interface AppPickerProps {
 
 export function AppPicker({ apps, value, onChange, scroll = true, installed = [], onReinstall, onUninstall, locked }: AppPickerProps) {
   const [query, setQuery] = useState("");
-  const [menu, setMenu] = useState<{ app: AppInfo; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ app: AppInfo; anchor: HTMLElement; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -103,10 +103,10 @@ export function AppPicker({ apps, value, onChange, scroll = true, installed = []
     window.addEventListener("pointerdown", close, true);
     window.addEventListener("keydown", key);
     window.addEventListener("resize", away);
-    window.addEventListener("scroll", away, true);
+    const still = onAnchorMoved(menu.anchor, away);
     return () => {
       window.removeEventListener("pointerdown", close, true); window.removeEventListener("keydown", key);
-      window.removeEventListener("resize", away); window.removeEventListener("scroll", away, true);
+      window.removeEventListener("resize", away); still();
     };
   }, [menu]);
   const openMenu = (app: AppInfo, target: HTMLElement, point?: { x: number; y: number }) => {
@@ -115,7 +115,7 @@ export function AppPicker({ apps, value, onChange, scroll = true, installed = []
     const x = Math.min(point?.x ?? box.right - width, window.innerWidth - width - 8);
     const below = (point?.y ?? box.bottom) + 6;
     const y = below + 96 > window.innerHeight ? Math.max(8, (point?.y ?? box.top) - 96 - 6) : below;
-    setMenu({ app, x: Math.max(8, x), y });
+    setMenu({ app, anchor: target, x: Math.max(8, x), y });
   };
   const [category, setCategory] = useState<string | null>(null);
   const categories = useMemo(() => {
@@ -309,11 +309,11 @@ export function ScreensPicker({ monitors, main, second, inherited, max, onChange
     const close = () => setOpen(null);
     window.addEventListener("pointerdown", outside, true);
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    const still = onAnchorMoved(button.current!, close);
     return () => {
       window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
+      still();
     };
   }, [open]);
   // A click on a monitor turns its screen on or off; the main screen goes off only when another takes its place.

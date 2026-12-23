@@ -99,6 +99,20 @@ export interface DropdownOption<T extends string> {
   tone?: "accent" | "ok" | "warn";
 }
 
+/**
+ * Calls `close` when a scroll moves what a floating list hangs from. A scroll that began before the list opened can
+ * still report its end afterwards, with nothing moved: that one doesn't close it.
+ */
+export function onAnchorMoved(anchor: Element, close: () => void): () => void {
+  const at = anchor.getBoundingClientRect();
+  const check = () => {
+    const now = anchor.getBoundingClientRect();
+    if (Math.abs(now.top - at.top) > 1 || Math.abs(now.left - at.left) > 1) close();
+  };
+  window.addEventListener("scroll", check, true);
+  return () => window.removeEventListener("scroll", check, true);
+}
+
 export function Dropdown<T extends string>({ value, options, onChange, label, short }: {
   value: T; options: DropdownOption<T>[]; onChange: (v: T) => void; label: string;
   short?: boolean;
@@ -130,11 +144,11 @@ export function Dropdown<T extends string>({ value, options, onChange, label, sh
     const close = () => setOpen(null);
     window.addEventListener("pointerdown", outside, true);
     window.addEventListener("resize", close);
-    window.addEventListener("scroll", close, true);
+    const still = onAnchorMoved(button.current!, close);
     return () => {
       window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("resize", close);
-      window.removeEventListener("scroll", close, true);
+      still();
     };
   }, [open]);
   const pick = (v: T) => { onChange(v); setOpen(null); button.current?.focus(); };

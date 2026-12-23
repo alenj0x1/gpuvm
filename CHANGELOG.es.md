@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Una lista o un menú abierto justo después de desplazar la página podía cerrarse solo antes de que eligieras algo. Ahora se cierra únicamente cuando la página se mueve debajo.
+
 ## [1.6.2] - 2026-12-23
 
 ### Agregado

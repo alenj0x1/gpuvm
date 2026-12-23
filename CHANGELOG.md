@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- A list or menu opened just after the page scrolled could close by itself before you chose anything. It now closes only when the page moves under it.
+
 ## [1.6.2] - 2026-12-23
 
 ### Added

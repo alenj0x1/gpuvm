@@ -87,6 +87,13 @@ test.describe("picture and control settings", () => {
     expect((await app.calls("ps:Set-GpuVMStreamingClient")).map((c) => c.args)).toEqual([{ Name: "win11-pruebas", SecondMonitor: "mon-a" }]);
   });
 
+  test("the list of monitors stays when a scroll from before it opened ends", async ({ app, page }) => {
+    await openPictureTab(app, page, "win11-pruebas");
+    await row(page, /^Monitores$/).getByRole("button", { name: "Monitores" }).click();
+    await page.locator(".main").evaluate((el) => { el.dispatchEvent(new Event("scroll")); });
+    await expect(page.getByRole("listbox", { name: "Monitores" })).toBeVisible();
+  });
+
   test("making the other monitor the main one saves both monitors", async ({ app, page }) => {
     await openPictureTab(app, page, "win11-pruebas");
     await row(page, /^Monitores$/).getByRole("button", { name: "Monitores" }).click();
