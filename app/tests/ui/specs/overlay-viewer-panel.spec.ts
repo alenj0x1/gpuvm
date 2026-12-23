@@ -276,7 +276,7 @@ test.describe("the viewer's side panel", () => {
     expect(await app.count("transfer_start")).toBe(0);
     await app.answer("ps:Get-GpuVMExplorerSelection", [{ name: VM, paths: ["C:\\Users\\gpuvm\\Desktop\\informe.pdf"], names: ["informe.pdf"] }]);
     await files.getByRole("button", { name: "win11-pruebas" }).click();
-    await app.sent("transfer_start", { vm: "win11-pruebas", paths: ["C:\\Users\\gpuvm\\Desktop\\informe.pdf"], folder: "Recibidos", from: VM });
+    await app.sent("transfer_start", { vm: "win11-pruebas", paths: ["C:\\Users\\gpuvm\\Desktop\\informe.pdf"], folder: "Received", from: VM });
   });
 
   test("Clipboard lists what was copied on the PC and pastes an entry into the machine", async ({ app, page }) => {
@@ -287,7 +287,7 @@ test.describe("the viewer's side panel", () => {
     await app.emit("clipboard", [{ id: 3, kind: "files", names: ["informe.docx", "fotos"], count: 2, bytes: 14_680_064 }, ...items]);
     await expect(clip.locator("li").first()).toHaveText("informe.docx y 1 más · 14 MB");
     await clip.getByRole("button", { name: "Pegar en win10" }).nth(1).click();
-    await app.sent("clipboard_send", { vm: VM, id: 1, folder: "Recibidos" });
+    await app.sent("clipboard_send", { vm: VM, id: 1, folder: "Received" });
   });
 
   test("Clipboard: On copy sends what is copied on its own, and Clear empties it", async ({ app, page }) => {

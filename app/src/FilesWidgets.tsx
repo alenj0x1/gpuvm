@@ -3,7 +3,7 @@ import { IconAlignLeft, IconBolt, IconCheck, IconClipboard, IconDownload, IconFi
 import { api, inTauri } from "./api";
 import { locale, t } from "./i18n";
 import { humanError } from "./ui";
-import { cancelTransfer, startTransfer, transferAmount, useTransfers, type Transfer } from "./transfers";
+import { cancelTransfer, RECEIVED, startTransfer, transferAmount, useTransfers, type Transfer } from "./transfers";
 import type { VmOverview } from "./types";
 import type { WidgetSize } from "./ViewerWidgets";
 
@@ -23,7 +23,7 @@ export const namesOf = (names: string[]) => names.length <= 1 ? names[0] ?? "" :
 export function TransferRow({ tr }: { tr: Transfer }) {
   const running = tr.state === "running";
   const sub = running ? (transferAmount(tr) || t("Preparing…"))
-    : tr.state === "done" ? t("In {vm} › {folder}", { vm: tr.vm, folder: !tr.folder || tr.folder === "Received" ? t("Received") : tr.folder })
+    : tr.state === "done" ? t("In {vm} › {folder}", { vm: tr.vm, folder: !tr.folder || tr.folder === RECEIVED ? t("Received") : tr.folder })
       : tr.state === "cancelled" ? t("Cancelled") : humanError(tr.error ?? "");
   return (
     <li className={`vp-transfer ${tr.state}`}>
@@ -57,7 +57,7 @@ export function FilesWidget({ vm, vms, size }: { vm: string; vms: VmOverview[]; 
     try {
       const sel = await api.explorerSelection(vm);
       if (!sel?.paths?.length) setError(t("Select files in {vm}'s File Explorer.", { vm }));
-      else await startTransfer(target, sel.paths, t("Received"), vm);
+      else await startTransfer(target, sel.paths, RECEIVED, vm);
     } catch (e) { setError(humanError(e)); }
     setBusy("");
   };
@@ -137,7 +137,7 @@ export function ClipboardWidget({ vm, size }: { vm: string; size: WidgetSize }) 
   const send = async (it: ClipItem) => {
     setState((s) => ({ ...s, [it.id]: "busy" }));
     try {
-      await invoke("clipboard_send", { vm, id: it.id, folder: t("Received") });
+      await invoke("clipboard_send", { vm, id: it.id, folder: RECEIVED });
       setState((s) => ({ ...s, [it.id]: "done" }));
     } catch (e) { setState((s) => ({ ...s, [it.id]: humanError(e) })); }
   };
