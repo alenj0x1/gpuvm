@@ -621,7 +621,10 @@ fn listen_loop() {
     hv::startup();
     std::thread::spawn(|| loop {
         sweep_registrations();
-        std::thread::sleep(Duration::from_secs(3600));
+        for _ in 0..60 {
+            expire_unanswered();
+            std::thread::sleep(Duration::from_secs(60));
+        }
     });
     if let Err(e) = register_service_id() {
         log(&format!("agent: couldn't register the service id: {e}"));
@@ -1517,10 +1520,7 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
             let regs = registrations();
             let filter_vm = s("Name").map(|n| reg_by_name(n).map(|r| r.vm_id).unwrap_or_default());
             let mut offers = lock(&broker().offers);
-            let now = now_ms();
-            for o in offers.iter_mut().filter(|o| o.state == "pending" && o.expires <= now) {
-                o.state = "expired".into();
-            }
+            expire_offers(offers.iter_mut());
             let own = own_scope(ctx);
             let list: Vec<Value> = offers.iter()
                 .filter(|o| s("Id").is_none_or(|id| o.id == id) && filter_vm.as_ref().is_none_or(|vm| &o.vm_id == vm)
@@ -1633,12 +1633,43 @@ fn expire(list: &mut Vec<Request>) {
     for r in list.iter_mut() {
         if r.state == "pending" && r.expires <= now {
             r.state = "expired".into();
+            log_expired(&format!("request {} ({})", r.id, r.kind), Some(&r.client_name), r.expires - r.created);
         }
     }
     if list.len() > 500 {
         let drop_n = list.len() - 500;
         list.drain(..drop_n);
     }
+}
+
+fn expire_offers<'a>(offers: impl Iterator<Item = &'a mut Offer>) {
+    let now = now_ms();
+    for o in offers.filter(|o| o.state == "pending" && o.expires <= now) {
+        o.state = "expired".into();
+        log_expired(&format!("offer {}", o.id), o.client_name.as_deref(), o.expires - o.created);
+    }
+}
+
+// Once each: only what turns a pending one into expired, with its list locked, calls it. The id finds the machine in its
+// own agent.log (in its vault, if it has a lock); its name, the file and the agent's words stay out.
+fn log_expired(what: &str, client: Option<&str>, lasted_ms: u64) {
+    log(&format!("agent: {what} from client {} expired unanswered after {} s", client.unwrap_or("unknown"), lasted_ms / 1000));
+}
+
+/// Marks what ran out unanswered, so its line is written when it happens and not when someone next asks for the lists.
+pub fn expire_unanswered() {
+    expire(&mut lock(&broker().requests));
+    expire_offers(lock(&broker().offers).iter_mut());
+}
+
+/// The agent session a request acts for: the one it names, or the only one of its process. None for the person.
+pub fn session_name(ctx: &Ctx, connection: Option<&str>) -> Option<String> {
+    let name = {
+        let clients = lock(&broker().clients);
+        let mine: Vec<(&String, &Client)> = clients.iter().filter(|(_, c)| c.pid == ctx.pid).collect();
+        mine.iter().find(|(id, _)| Some(id.as_str()) == connection).or(mine.first().filter(|_| mine.len() == 1)).map(|(_, c)| c.name.clone())
+    };
+    name.or_else(|| ctx.is_agent_side().then(|| "unknown".into()))
 }
 
 // "Allow for this task" lasts while the session holds the machine: once it lets go, the grant covers nothing more.
@@ -2787,9 +2818,7 @@ pub(crate) fn take_offer(id: &str, approve: bool) -> Result<Option<OfferJob>, Cm
     let (vm_id, path, file_name, size) = {
         let mut offers = lock(&broker().offers);
         let Some(o) = offers.iter_mut().find(|o| o.id == id) else { return err("not_found", "No such offer.") };
-        if o.state == "pending" && o.expires <= now_ms() {
-            o.state = "expired".into();
-        }
+        expire_offers(std::iter::once(&mut *o));
         if o.state != "pending" {
             return err("bad_request", format!("This offer is already {}.", o.state));
         }
@@ -3526,6 +3555,51 @@ pub(crate) mod tests {
         assert_eq!(lasts_ms(&ask(&mut a, &conn, "Time1", "other")), 60_000);
         let short = command("New-GpuVMAgentRequest", &json!({ "Name": "Time1", "Connection": conn, "Kind": "other", "TimeoutSec": 10 }), &mut a).unwrap();
         assert_eq!(lasts_ms(short["requestId"].as_str().unwrap()), 60_000, "an agent can't ask for less either");
+    }
+
+    #[cfg(feature = "fake-platform")]
+    #[test]
+    fn each_request_or_offer_that_expires_is_logged_once_without_its_machine_or_words() {
+        use crate::hcs::fake_platform as fake;
+        let agents = TestAgents::new();
+        let vm = "1f6e5b8d-7a9c-4d0e-9f4a-5b6c7d8e9fa0";
+        agents.machine("Diary", vm);
+        command("Set-GpuVMAgentSettings", &json!({ "ApprovalTimeoutSec": 60 }), &mut person()).unwrap();
+        let (mut a, conn) = session(541);
+        take(&mut a, &conn, "Diary");
+        let logged = |id: &str| crate::server::LOGGED.lock().unwrap().iter().filter(|l| l.contains(id)).cloned().collect::<Vec<_>>();
+
+        let asked = command("New-GpuVMAgentRequest", &json!({ "Name": "Diary", "Connection": conn, "Kind": "other", "Title": "Read the letters", "Reason": "for the will" }), &mut a)
+            .unwrap()["requestId"].as_str().unwrap().to_string();
+        let now = now_ms();
+        for id in ["offer-seen", "offer-answered"] {
+            lock(&broker().offers).push(Offer { id: id.into(), vm_id: vm.into(), path: r"Desktop\Outbox\letters.txt".into(), file_name: "letters.txt".into(), size: Some(1),
+                note: "private".into(), state: "pending".into(), created: now, expires: now + 60_000, host_path: None, error: None, client: Some(conn.clone()), client_name: Some("lab".into()) });
+        }
+        let stopped = ask(&mut a, &conn, "Diary", "network");
+        command("Revoke-GpuVMAgentRequest", &json!({ "Id": stopped, "Connection": conn }), &mut a).unwrap();
+        fake::advance(Duration::from_millis(59_999));
+        expire_unanswered();
+        assert!(logged(&asked).is_empty() && logged("offer-seen").is_empty(), "still waiting");
+        fake::advance(Duration::from_millis(1));
+        // Answering too late finds this one expired, the list the other.
+        assert_eq!(take_offer("offer-answered", true).err().unwrap().code, "bad_request");
+        for _ in 0..3 {
+            shown(&asked);
+            command("Get-GpuVMAgentOffer", &json!({}), &mut person()).unwrap();
+            assert_eq!(code(command("Resolve-GpuVMAgentRequest", &json!({ "Id": asked, "Allow": true }), &mut person())), "bad_request");
+            expire_unanswered();
+        }
+        let client = shown(&asked)["clientName"].as_str().unwrap().to_string();
+        assert_eq!(logged(&asked), [format!("agent: request {asked} (other) from client {client} expired unanswered after 60 s")]);
+        for id in ["offer-seen", "offer-answered"] {
+            assert_eq!(logged(id), [format!("agent: offer {id} from client lab expired unanswered after 60 s")]);
+        }
+        assert!(logged(&stopped).is_empty(), "withdrawn, not unanswered");
+        let all = crate::server::LOGGED.lock().unwrap().join("|");
+        for private in ["Diary", "letters", "Read the", "will", "private"] {
+            assert!(!all.contains(private), "{private}: {all}");
+        }
     }
 
     #[cfg(feature = "fake-platform")]

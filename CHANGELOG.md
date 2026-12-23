@@ -6,6 +6,14 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Changed
+- The service's log, which **Settings → Service → Save report** includes, now says when a machine was created (for you or for which agent, from which template and how long it took), when a creation failed and why, and when an agent's request or file offer expired with no answer. It never writes the machine's name, the file's name or the agent's words, and nothing an agent writes can pass for a line of the log.
+
+### Fixed
+- The first start after an install no longer writes "viewer sandbox: The GpuVM service isn't running." in GpuVM's log: it waits for the service, which starts with the app, and writes it only when the service runs and still doesn't answer.
+
 ## [1.6.1] - 2026-12-09
 
 ### Changed

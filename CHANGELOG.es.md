@@ -6,6 +6,14 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Cambiado
+- El registro del servicio, que va en **Ajustes → Servicio → Guardar informe**, ahora dice cuándo se creó una máquina (para ti o para qué agente, con qué plantilla y cuánto tardó), cuándo falló una creación y por qué, y cuándo venció sin respuesta una solicitud o una entrega de un agente. Nunca escribe el nombre de la máquina, el del archivo ni las palabras del agente, y nada que escriba un agente puede pasar por una línea del registro.
+
+### Corregido
+- El primer arranque después de instalar ya no escribe "viewer sandbox: The GpuVM service isn't running." en el registro de GpuVM: espera al servicio, que arranca con la app, y solo lo escribe si el servicio está en marcha y aun así no responde.
+
 ## [1.6.1] - 2026-12-09
 
 ### Cambiado

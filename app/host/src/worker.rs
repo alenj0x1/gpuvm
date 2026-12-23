@@ -112,7 +112,8 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
             (Some(native), Some(args)) => catch_unwind(AssertUnwindSafe(|| native(args, &mut Ctx { id: &id, out: &mut *out })))
                 .unwrap_or_else(|_| Err(format!("{cmd} failed unexpectedly."))),
         };
-        if let Some(e) = outcome.as_ref().err().filter(|e| !gone_on_read(cmd, e)) {
+        // A failed creation has its own line, written by the service without the machine's name (creation.rs).
+        if let Some(e) = outcome.as_ref().err().filter(|e| !gone_on_read(cmd, e) && cmd != "New-GpuVM") {
             crate::server::log(&format!("worker: {cmd}: {e}"));
         }
         if SECRET_COMMANDS.contains(&cmd) {
