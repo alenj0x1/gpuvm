@@ -14,6 +14,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ### Fixed
 - The first start after an install no longer writes "viewer sandbox: The GpuVM service isn't running." in GpuVM's log: it waits for the service, which starts with the app, and writes it only when the service runs and still doesn't answer.
 - Some messages about agents, their machines and the network filters showed in English with the app in Spanish.
+
 ## [1.6.1] - 2026-12-09
 
 ### Changed
