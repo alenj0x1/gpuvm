@@ -26,7 +26,6 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Opening a machine, or the agent's recording of it, just after its Windows started could fail with "Failed to initialize video capture/encoding. Is a display connected and turned on? (Error 503)", because the machine's screen wasn't ready yet. GpuVM now waits a moment and opens it once more before showing the error.
 - Deleting or turning off a machine while the agent's recording was still opening it no longer leaves "The viewer closed before showing the picture" as an error in GpuVM's log.
 - After GpuVM ended unexpectedly with a machine on screen, an agent that opened that machine again was told that you already saw it while GpuVM was still starting. It now waits for the picture.
-- Stopping an agent's session withdraws what it had asked, instead of leaving it as expired.
 - When an agent opened a machine set to full screen while you were in another program, GpuVM's window could stay empty over the picture. The picture now comes out on top.
 
 ## [1.6.1] - 2026-12-09
