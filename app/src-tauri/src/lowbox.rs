@@ -716,8 +716,14 @@ mod tests {
 
     // From an elevated process a console program ends at once in this sandbox (0xC0000142: its token has Administrators
     // denied; the viewer is a windowed program and runs), but its process object keeps the token, mitigations and job
-    // these tests read.
+    // these tests read. Without Windows' error box, which stays on the person's screen after the test: a child takes this
+    // process's error mode.
     fn idle_child_in(sandbox: &str, tag: &str) -> super::LowChild {
+        extern "system" {
+            fn SetErrorMode(mode: u32) -> u32;
+        }
+        // SAFETY: only sets this test process's error mode (SEM_FAILCRITICALERRORS).
+        unsafe { SetErrorMode(1) };
         super::prepare(sandbox).unwrap();
         super::spawn_low(sandbox, &system32("waitfor.exe"), &["/t".into(), "5".into(), tag.into()], &[], &[]).expect("spawn")
     }
@@ -816,6 +822,9 @@ mod tests {
         use windows_sys::Win32::Security::*;
         use windows_sys::Win32::System::Threading::*;
         let child = idle_child("GpuVMLowboxSd");
+        // SAFETY: opened before anything else, since the child may end at once; closed below.
+        let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION | 0x0002_0000 /* READ_CONTROL */, 0, child.tid) };
+        assert!(!thread.is_null());
         let package = super::package_sid(&test_sandbox()).unwrap();
         // The DACL as text, and whether this user's programs (this token, its privileges aside: the test may run with
         // SeDebugPrivilege) would get `access`.
@@ -850,15 +859,11 @@ mod tests {
             assert!(!check(child.handle(), access, process_map).1, "the user's programs can {what}");
         }
         assert!(check(child.handle(), PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, process_map).1, "the user can't end or wait on the viewer");
-        // SAFETY: opens and closes a handle to the child's first thread.
-        unsafe {
-            let thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION | 0x0002_0000 /* READ_CONTROL */, 0, child.tid);
-            assert!(!thread.is_null());
-            let (text, context) = check(thread, THREAD_SET_CONTEXT, thread_map);
-            CloseHandle(thread);
-            assert!(text.starts_with("D:P(A;;0x1fffff;;;SY)(A;;0x100800;;;S-1-5-21-") && text.ends_with(&format!("(A;;0x100800;;;{package})")), "{text}");
-            assert!(!context, "the user's programs can redirect its first thread");
-        }
+        let (text, context) = check(thread, THREAD_SET_CONTEXT, thread_map);
+        // SAFETY: opened above.
+        unsafe { CloseHandle(thread) };
+        assert!(text.starts_with("D:P(A;;0x1fffff;;;SY)(A;;0x100800;;;S-1-5-21-") && text.ends_with(&format!("(A;;0x100800;;;{package})")), "{text}");
+        assert!(!context, "the user's programs can redirect its first thread");
     }
 
     #[test]
