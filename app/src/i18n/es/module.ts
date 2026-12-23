@@ -11,6 +11,8 @@ export default {
   "That took too long; try again.": "La operación tardó demasiado; vuelve a intentarlo.",
   "You canceled the administrator permission; nothing was deleted.": "Cancelaste el permiso de administrador; no se borró nada.",
   "Couldn't confirm the administrator permission; nothing was deleted.": "No se pudo confirmar el permiso de administrador; no se borró nada.",
+  "You answered No; nothing was changed.": "Respondiste que no; no se cambió nada.",
+  "The confirmation ran out of time; nothing was changed. Try again.": "La confirmación venció sin respuesta; no se cambió nada. Inténtalo otra vez.",
   "The job ended without an answer.": "El trabajo terminó sin respuesta.",
   "Some GpuVM files are missing. Install it again.": "Faltan archivos de GpuVM. Vuelve a instalarlo.",
   "You canceled the administrator permission.": "Cancelaste el permiso de administrador.",
