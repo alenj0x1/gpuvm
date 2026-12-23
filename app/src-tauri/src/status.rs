@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
@@ -9,6 +9,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_HWNDPA
 
 pub const LABEL: &str = "status-notch";
 const NOTICES: &[&str] = &["shot", "recording", "saving", "replay", "replay-off", "disk-full", "error", "pad-hidden"];
+/// Only the app says this one: a viewer could use it to have the person open up a controller for others.
+const FROM_APP: &str = "pad-hidden";
+/// Notices waiting to end, each with its thread: a viewer sending them without end can't pile them up.
+const MAX_WAITING: usize = 32;
+static WAITING: AtomicUsize = AtomicUsize::new(0);
 const NOTICE_MS: u64 = 2500;
 /// A notice with something to do about it, not just seen.
 const LONG_NOTICE_MS: u64 = 8000;
@@ -74,10 +79,26 @@ pub fn set(app: &AppHandle, vm: &str, id: &str, item: Option<Value>) {
     refresh(app);
 }
 
+struct Waiting;
+
+impl Waiting {
+    fn start() -> Option<Self> {
+        let waiting = Self;
+        (WAITING.fetch_add(1, Ordering::Relaxed) < MAX_WAITING).then_some(waiting)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub fn flash(app: &AppHandle, vm: &str, key: &str) {
     if !NOTICES.contains(&key) {
         return;
     }
+    let Some(waiting) = Waiting::start() else { return };
     let id = with(|s| {
         s.next += 1;
         let id = format!("notice:{}", s.next);
@@ -92,8 +113,9 @@ pub fn flash(app: &AppHandle, vm: &str, key: &str) {
     refresh(app);
     let app = app.clone();
     let vm = vm.to_string();
-    let shown = if key == "pad-hidden" { LONG_NOTICE_MS } else { NOTICE_MS };
+    let shown = if key == FROM_APP { LONG_NOTICE_MS } else { NOTICE_MS };
     std::thread::spawn(move || {
+        let _waiting = waiting;
         std::thread::sleep(Duration::from_millis(shown));
         with(|s| { if let Some(l) = s.items.get_mut(&vm) { l.retain(|i| i["id"] != id.as_str()); } });
         refresh(&app);
@@ -108,14 +130,19 @@ pub fn on_viewer(app: &AppHandle, vm: &str, msg: &Value) {
         }
         "notice" => {
             let key = msg["key"].as_str().unwrap_or("").to_string();
+            if key == FROM_APP {
+                return;
+            }
             if key != "recording" {
                 return flash(app, vm, &key);
             }
             // A recording that ends because the machine went away (an agent shut it down) is saved as the viewer
             // closes: shown then, the notice flashed for a moment. It waits a little and is dropped if the viewer
             // closed meanwhile.
+            let Some(waiting) = Waiting::start() else { return };
             let (app, vm, at) = (app.clone(), vm.to_string(), Instant::now());
             std::thread::spawn(move || {
+                let _waiting = waiting;
                 std::thread::sleep(Duration::from_millis(RECORDING_NOTICE_WAIT_MS));
                 let closed = CLOSED.lock().unwrap_or_else(|e| e.into_inner()).get(&vm).is_some_and(|t| *t >= at);
                 if !closed {

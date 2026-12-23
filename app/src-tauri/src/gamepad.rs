@@ -3,7 +3,8 @@
 //! is in front gets their input and drives their rumble.
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use windows_sys::Win32::UI::Input::XboxController::{XInputGetState, XInputSetState, XINPUT_STATE, XINPUT_VIBRATION};
@@ -17,6 +18,10 @@ const LOOK_FOR_NEW: Duration = Duration::from_secs(1);
 /// Checks in a row that must find a hidden controller before saying so: a program that is just handing it over
 /// takes a moment.
 const HIDDEN_CHECKS: u32 = 3;
+/// A viewer that doesn't take what it is sent is left alone this long, so it can't hold back the others.
+const STUCK_PAUSE: Duration = Duration::from_secs(1);
+/// A game that ends without stopping the motors can't leave them on (the limit Moonlight gives them too).
+const RUMBLE_LASTS: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pad {
@@ -28,6 +33,57 @@ pub struct Pad {
 
 pub type Pads = [Option<Pad>; SLOTS];
 pub type Rumble = [(u16, u16); SLOTS];
+
+/// What a viewer last asked of each controller's motors, and when.
+#[derive(Clone, Copy, Default)]
+pub struct Motors([Option<((u16, u16), Instant)>; SLOTS]);
+
+impl Motors {
+    pub fn ask(&mut self, slot: usize, motors: (u16, u16), at: Instant) {
+        self.0[slot] = Some((motors, at));
+    }
+
+    pub fn at(&self, now: Instant) -> Rumble {
+        self.0.map(|asked| asked.filter(|(_, at)| now.duration_since(*at) < RUMBLE_LASTS).map(|(motors, _)| motors).unwrap_or_default())
+    }
+}
+
+/// How a viewer took a message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Taken {
+    Yes,
+    /// Another message is going out: the next round.
+    Later,
+    /// It isn't reading.
+    No,
+}
+
+/// What a viewer has been told so far.
+#[derive(Default)]
+struct Told {
+    pads: Pads,
+    pause: Option<Instant>,
+}
+
+impl Told {
+    /// Sends what changed. Only what it took counts as told: the rest goes out later, as it is by then.
+    fn tell(&mut self, want: &Pads, now: Instant, mut send: impl FnMut(&Value) -> Taken) {
+        if self.pause.is_some_and(|until| now < until) {
+            return;
+        }
+        self.pause = None;
+        for (slot, msg) in changes(&self.pads, want) {
+            match send(&msg) {
+                Taken::Yes => self.pads[slot] = want[slot],
+                Taken::Later => return,
+                Taken::No => {
+                    self.pause = Some(now + STUCK_PAUSE);
+                    return;
+                }
+            }
+        }
+    }
+}
 
 /// What a viewer should have: the controllers as they are if its picture is in front, at rest if not.
 fn wanted(read: &Pads, front: bool) -> Pads {
@@ -42,8 +98,8 @@ fn message(slot: usize, pad: Option<Pad>) -> Value {
     }
 }
 
-fn changes(sent: &Pads, want: &Pads) -> Vec<Value> {
-    (0..SLOTS).filter(|&i| sent[i] != want[i]).map(|i| message(i, want[i])).collect()
+fn changes(sent: &Pads, want: &Pads) -> Vec<(usize, Value)> {
+    (0..SLOTS).filter(|&i| sent[i] != want[i]).map(|i| (i, message(i, want[i]))).collect()
 }
 
 /// A viewer's `rumble`: the slot and its two motors.
@@ -106,25 +162,25 @@ fn hidden_controller() -> bool {
 #[derive(Default)]
 struct HiddenNotice {
     checks: u32,
-    told: Option<u32>,
+    told: HashSet<u32>,
 }
 
 impl HiddenNotice {
     fn check(&mut self, viewer: u32, hidden: bool) -> bool {
         self.checks = if hidden { self.checks + 1 } else { 0 };
-        if self.checks < HIDDEN_CHECKS || self.told == Some(viewer) {
-            return false;
-        }
-        self.told = Some(viewer);
-        true
+        self.checks >= HIDDEN_CHECKS && self.told.insert(viewer)
     }
 }
 
 static STARTED: std::sync::Once = std::sync::Once::new();
+/// True once the app is ending: the motors stay off.
+static ENDING: Mutex<bool> = Mutex::new(false);
 
 /// The motors keep what they were last told, also after the program that told them ends.
 pub fn stop() {
     if STARTED.is_completed() {
+        let mut ending = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+        *ending = true;
         (0..SLOTS).for_each(|slot| set_rumble(slot, (0, 0)));
     }
 }
@@ -139,7 +195,8 @@ pub fn start(app: &AppHandle) {
 
 fn run(app: &AppHandle) {
     let mut pads: Pads = [None; SLOTS];
-    let mut sent: HashMap<u32, Pads> = HashMap::new();
+    let mut told: HashMap<u32, Told> = HashMap::new();
+    let mut asked_slot = 0;
     let mut motors: Rumble = Rumble::default();
     let mut looked: Option<Instant> = None;
     let mut notice = HiddenNotice::default();
@@ -149,9 +206,12 @@ fn run(app: &AppHandle) {
         let look = !targets.is_empty() && looked.is_none_or(|t| t.elapsed() >= LOOK_FOR_NEW);
         if look {
             looked = Some(Instant::now());
+            asked_slot = (asked_slot + 1) % SLOTS;
         }
+        // While one is in use, a single empty slot at a time, so its input is never late.
+        let one_by_one = pads.iter().any(Option::is_some);
         for (slot, pad) in pads.iter_mut().enumerate() {
-            if look || pad.is_some() {
+            if pad.is_some() || look && (!one_by_one || slot == asked_slot) {
                 *pad = read(slot);
             }
         }
@@ -162,21 +222,19 @@ fn run(app: &AppHandle) {
                 crate::status::flash(app, &t.vm, "pad-hidden");
             }
         }
-        sent.retain(|pid, _| targets.iter().any(|t| t.pid == *pid));
+        told.retain(|pid, _| targets.iter().any(|t| t.pid == *pid));
+        notice.told.retain(|pid| targets.iter().any(|t| t.pid == *pid));
         for t in &targets {
-            let want = wanted(&pads, t.front);
-            let had = sent.entry(t.pid).or_default();
-            // Marked as sent either way: a viewer that doesn't take it is on its way out.
-            for msg in changes(had, &want) {
-                t.send(&msg);
-            }
-            *had = want;
+            told.entry(t.pid).or_default().tell(&wanted(&pads, t.front), Instant::now(), |msg| t.send(msg));
         }
         let rumble = front.map(|t| t.rumble).unwrap_or_default();
         for slot in 0..SLOTS {
             let ask = if pads[slot].is_some() { rumble[slot] } else { (0, 0) };
             if motors[slot] != ask {
-                set_rumble(slot, ask);
+                let ending = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+                if !*ending {
+                    set_rumble(slot, ask);
+                }
                 motors[slot] = ask;
             }
         }
@@ -205,7 +263,7 @@ mod tests {
     fn what_was_held_is_let_go_when_another_window_comes_to_the_front() {
         let read = [Some(HELD), None, None, None];
         let let_go = changes(&wanted(&read, true), &wanted(&read, false));
-        assert_eq!(let_go, vec![json!({ "type": "gamepad", "slot": 0, "on": true, "buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0 })]);
+        assert_eq!(let_go, vec![(0, json!({ "type": "gamepad", "slot": 0, "on": true, "buttons": 0, "lt": 0, "rt": 0, "lx": 0, "ly": 0, "rx": 0, "ry": 0 }))]);
     }
 
     #[test]
@@ -216,9 +274,47 @@ mod tests {
         now[0] = None;
         now[1] = Some(HELD);
         assert_eq!(changes(&before, &now), vec![
-            json!({ "type": "gamepad", "slot": 0, "on": false }),
-            json!({ "type": "gamepad", "slot": 1, "on": true, "buttons": 4096, "lt": 0, "rt": 255, "lx": -32768, "ly": 32767, "rx": 1, "ry": -1 }),
+            (0, json!({ "type": "gamepad", "slot": 0, "on": false })),
+            (1, json!({ "type": "gamepad", "slot": 1, "on": true, "buttons": 4096, "lt": 0, "rt": 255, "lx": -32768, "ly": 32767, "rx": 1, "ry": -1 })),
         ]);
+    }
+
+    #[test]
+    fn a_viewer_that_stops_reading_is_left_alone_and_told_the_latest_when_it_reads_again() {
+        let start = Instant::now();
+        let mut told = Told::default();
+        told.tell(&[Some(HELD), None, None, None], start, |_| Taken::Yes);
+        let rest = [Some(Pad::default()), None, None, None];
+        let mut tries = 0;
+        told.tell(&rest, start, |_| { tries += 1; Taken::No });
+        told.tell(&rest, start + STUCK_PAUSE / 2, |_| { tries += 1; Taken::No });
+        assert_eq!(tries, 1);
+        let mut got = vec![];
+        told.tell(&rest, start + STUCK_PAUSE, |msg| { got.push(msg.clone()); Taken::Yes });
+        assert_eq!(got, vec![message(0, Some(Pad::default()))]);
+        told.tell(&rest, start + STUCK_PAUSE, |_| panic!("nothing new"));
+    }
+
+    #[test]
+    fn a_message_that_has_to_wait_goes_out_in_the_next_round() {
+        let now = Instant::now();
+        let mut told = Told::default();
+        let want = [Some(HELD), Some(HELD), None, None];
+        let mut answers = [Taken::Yes, Taken::Later].into_iter();
+        told.tell(&want, now, |_| answers.next().unwrap());
+        let mut got = vec![];
+        told.tell(&want, now, |msg| { got.push(msg["slot"].clone()); Taken::Yes });
+        assert_eq!(got, vec![json!(1)]);
+    }
+
+    #[test]
+    fn a_rumble_nobody_ends_stops_by_itself() {
+        let start = Instant::now();
+        let mut motors = Motors::default();
+        assert_eq!(motors.at(start), Rumble::default());
+        motors.ask(2, (100, 200), start);
+        assert_eq!(motors.at(start + RUMBLE_LASTS / 2)[2], (100, 200));
+        assert_eq!(motors.at(start + RUMBLE_LASTS), Rumble::default());
     }
 
     #[test]
@@ -242,5 +338,6 @@ mod tests {
         assert!(!n.check(1, true));
         assert!(n.check(2, true));
         assert!(!n.check(2, true));
+        assert!(!n.check(1, true), "back to the first machine");
     }
 }

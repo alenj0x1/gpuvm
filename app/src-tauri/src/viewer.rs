@@ -57,7 +57,7 @@ struct Viewer {
     // Where the PC's pointer stays while this window is in front (screen pixels: x, y, width, height).
     fence: Mutex<Option<[i32; 4]>>,
     // What the machine asks of the controllers' motors.
-    rumble: Mutex<crate::gamepad::Rumble>,
+    rumble: Mutex<crate::gamepad::Motors>,
 }
 
 const TITLEBAR: f64 = 40.0;
@@ -980,7 +980,7 @@ fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, argument
             }
             if kind == "rumble" {
                 if let Some((slot, motors)) = crate::gamepad::rumble_of(&msg) {
-                    viewer.rumble.lock().unwrap_or_else(|e| e.into_inner())[slot] = motors;
+                    viewer.rumble.lock().unwrap_or_else(|e| e.into_inner()).ask(slot, motors, Instant::now());
                 }
                 continue;
             }
@@ -1427,9 +1427,13 @@ fn start_fence() {
     });
 }
 
+/// Starts on a new line too: one cut short by its time limit doesn't spoil the next (the viewer skips empty ones).
+fn line_of(msg: &Value) -> Vec<u8> {
+    format!("\n{msg}\n").into_bytes()
+}
+
 fn send_raw(viewer: &Viewer, msg: &Value) -> bool {
-    let mut line = msg.to_string().into_bytes();
-    line.push(b'\n');
+    let line = line_of(msg);
     let _guard = viewer.write.lock().unwrap_or_else(|e| e.into_inner());
     overlapped_io(viewer.pipe.0, Some(&line), None, Some(Duration::from_secs(2))).is_ok()
 }
@@ -2032,8 +2036,18 @@ pub struct PadTarget {
 }
 
 impl PadTarget {
-    pub fn send(&self, msg: &Value) -> bool {
-        send_raw(&self.viewer, msg)
+    /// Never waits for a viewer that isn't reading, nor for another message on its way to it.
+    pub fn send(&self, msg: &Value) -> crate::gamepad::Taken {
+        use crate::gamepad::Taken;
+        let _guard = match self.viewer.write.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Taken::Later,
+        };
+        match overlapped_io(self.viewer.pipe.0, Some(&line_of(msg)), None, Some(Duration::from_millis(20))) {
+            Ok(_) => Taken::Yes,
+            Err(()) => Taken::No,
+        }
     }
 }
 
@@ -2046,7 +2060,7 @@ pub fn pad_targets() -> Vec<PadTarget> {
     // Either window of a machine with two screens; its main one has the controllers.
     let second = seconds().as_ref().and_then(|v| v.iter().find(|(_, x)| is_front(x)).map(|(vm, _)| vm.clone()));
     list.into_iter().map(|(vm, viewer)| {
-        let rumble = *viewer.rumble.lock().unwrap_or_else(|e| e.into_inner());
+        let rumble = viewer.rumble.lock().unwrap_or_else(|e| e.into_inner()).at(Instant::now());
         PadTarget { pid: viewer.child.pid, front: is_front(&viewer) || second.as_deref() == Some(vm.as_str()), rumble, vm, viewer }
     }).collect()
 }
