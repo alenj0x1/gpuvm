@@ -28,6 +28,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - After GpuVM ended unexpectedly with a machine on screen, an agent that opened that machine again was told that you already saw it while GpuVM was still starting. It now waits for the picture.
 - When an agent opened a machine set to full screen while you were in another program, GpuVM's window could stay empty over the picture. The picture now comes out on top.
 - The administrator's confirmation for a delete stayed on screen after its two minutes, when answering **Yes** no longer did anything and the error didn't say why. It now closes by itself, and GpuVM says that it ran out of time.
+- With the app in Spanish, files sent from a machine's **Files** and **Clipboard** panels arrived in a second folder, **Recibidos**, instead of the machine's own **Received** folder.
 
 ## [1.6.1] - 2026-12-09
 

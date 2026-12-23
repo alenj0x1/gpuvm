@@ -14,6 +14,9 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return core.invoke<T>(cmd, args);
 }
 
+/** The folder on the machine's desktop, by its real name: Windows shows it translated there. */
+export const RECEIVED = "Received";
+
 export const startTransfer = (vm: string, paths: string[], folder: string, from?: string) =>
   invoke<string>("transfer_start", { vm, paths, folder, from: from ?? null });
 export const cancelTransfer = (id: string) => invoke("transfer_cancel", { id });
