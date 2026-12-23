@@ -986,6 +986,10 @@ fn request_approval_times_out_and_withdraws() {
     let t = T::held();
     t.hook(|op, args, _| (op == "approval.get").then(|| Ok(Reply::of(json!({ "id": args["requestId"], "state": "expired" })))));
     assert_eq!(t.err("request_approval", json!({ "machine": "t1", "kind": "other", "title": "x", "reason": "y" })), "The request expired without an answer.");
+    let t = T::held();
+    t.hook(|op, args, _| (op == "approval.get").then(|| Ok(Reply::of(json!({ "id": args["requestId"], "state": "withdrawn" })))));
+    let r = t.err("request_approval", json!({ "machine": "t1", "kind": "other", "title": "x", "reason": "y" }));
+    assert_eq!(r, format!("The request ({}) was withdrawn before the person answered it.", request_id(&t.sent())), "the person stopped the session");
 }
 
 #[test]

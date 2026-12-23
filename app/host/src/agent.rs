@@ -1442,10 +1442,6 @@ pub fn command(cmd: &str, args: &Value, ctx: &mut Ctx) -> Result<Value, CmdError
             };
             for id in &stopped {
                 release_and_cancel(id, "killed", "The person stopped this agent session.");
-                for r in lock(&broker().requests).iter_mut().filter(|r| &r.connection == id && r.state == "pending") {
-                    r.state = "withdrawn".into();
-                    r.resolved = Some(now_ms());
-                }
             }
             Ok(json!({ "stopped": stopped }))
         }
@@ -2433,7 +2429,16 @@ fn own_client(id: &str, ctx: &Ctx) -> Result<(), CmdError> {
     }
 }
 
+// The end of a session: nobody waits any more for what it asked. A file it offered stays for the person to take.
 fn release_and_cancel(id: &str, code: &str, message: &str) {
+    {
+        let mut list = lock(&broker().requests);
+        expire(&mut list);
+        for r in list.iter_mut().filter(|r| r.connection == id && r.state == "pending") {
+            r.state = "withdrawn".into();
+            r.resolved = Some(now_ms());
+        }
+    }
     lock(&broker().claims).retain(|_, c| c != id);
     lock(&broker().made).retain(|_, c| c != id);
     for m in lock(&broker().machines).values_mut() {
@@ -3584,6 +3589,23 @@ pub(crate) mod tests {
         command("Stop-GpuVMAgentClient", &json!({ "Connection": conn }), &mut person()).unwrap();
         assert_eq!(shown(&asked)["state"], "withdrawn");
         assert_eq!(code(command("Resolve-GpuVMAgentRequest", &json!({ "Id": asked, "Allow": true }), &mut person())), "bad_request");
+    }
+
+    #[test]
+    fn an_agent_that_closes_withdraws_what_it_asked_and_only_that() {
+        let agents = TestAgents::new();
+        agents.machine("Gone1", "3b8a7d0f-9c1e-4f2a-9b6c-7d8e9fa0b1c2");
+        agents.machine("Stays1", "4c9b8e1a-0d2f-4a3b-8c7d-8e9fa0b1c2d3");
+        let ((mut a, conn_a), (mut b, conn_b)) = (session(543), session(544));
+        take(&mut a, &conn_a, "Gone1");
+        take(&mut b, &conn_b, "Stays1");
+        let answered = ask(&mut a, &conn_a, "Gone1", "network");
+        answer(&answered, false, false);
+        let (asked, other) = (ask(&mut a, &conn_a, "Gone1", "other"), ask(&mut b, &conn_b, "Stays1", "other"));
+        drop(a);
+        assert_eq!(shown(&asked)["state"], "withdrawn");
+        assert_eq!(shown(&answered)["state"], "denied", "what the person said stays");
+        assert_eq!(shown(&other)["state"], "pending");
     }
 
     #[cfg(feature = "fake-platform")]

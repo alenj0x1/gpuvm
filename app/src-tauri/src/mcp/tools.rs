@@ -1431,6 +1431,8 @@ impl Tool<'_> {
             Ok(state != "pending")
         })?;
         let expired = || Err("The request expired without an answer.".to_string());
+        // By the person, who stopped the session, or by the agent itself from another call.
+        let withdrawn = || Err(format!("The request ({id}) was withdrawn before the person answered it."));
         match state.as_str() {
             "allowed" => Ok(id),
             "denied" => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
@@ -1441,10 +1443,12 @@ impl Tool<'_> {
                         Some("allowed") => Ok(id),
                         Some("denied") => Err(format!("The person said no in GpuVM to: {title}. Don't try again; ask them what to do instead.")),
                         Some("expired") => expired(),
+                        Some("withdrawn") => withdrawn(),
                         _ => Err(format!("The person hasn't answered in GpuVM yet (request {id}); try again later.")),
                     },
                 }
             }
+            "withdrawn" => withdrawn(),
             _ => expired(),
         }
     }
