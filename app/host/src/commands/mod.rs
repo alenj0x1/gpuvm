@@ -2,7 +2,7 @@
 
 mod agent_setup;
 mod connect;
-mod create;
+pub(crate) mod create;
 mod driver;
 pub(crate) mod guest_password;
 mod guestops;

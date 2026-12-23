@@ -13,6 +13,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::System::Registry::*;
 
+use crate::creation::By;
 use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::hv::{self, Sock};
 use crate::server::log;
@@ -113,6 +114,11 @@ fn reg_by_id(vm_id: &str) -> Option<Reg> {
 
 fn reg_by_name(name: &str) -> Option<Reg> {
     registrations().into_iter().find(|r| r.name.eq_ignore_ascii_case(name) || r.name.to_lowercase() == name.to_lowercase())
+}
+
+/// The id of the machine called `name`, which the service's log uses instead of the name.
+pub fn id_of(name: &str) -> Option<String> {
+    reg_by_name(name).map(|r| r.vm_id)
 }
 
 // Written as SYSTEM with its final SYSTEM-only ACL, then renamed over the old one: never readable by anyone else.
@@ -529,9 +535,9 @@ fn conn_of(vm_id: &str) -> Option<Arc<Conn>> {
     lock(&broker().conns).get(vm_id).cloned()
 }
 
-/// The machines whose agent is connected now, by name and folder.
-pub fn connected() -> Vec<(String, PathBuf)> {
-    registrations().into_iter().filter(|r| conn_of(&r.vm_id).is_some()).map(|r| (r.name, r.folder)).collect()
+/// The machines whose agent is connected now: their id, name and folder.
+pub fn connected() -> Vec<(String, String, PathBuf)> {
+    registrations().into_iter().filter(|r| conn_of(&r.vm_id).is_some()).map(|r| (r.vm_id, r.name, r.folder)).collect()
 }
 
 /// A machine-level method of a connected agent, for the service's own checks.
@@ -864,7 +870,7 @@ fn blank_for(info: &Value, since: &AtomicU64, now: u64) -> Option<u64> {
 const NO_DISPLAY_AFTER_MS: u64 = 20_000;
 
 fn power_cycle(reg: Reg) {
-    log(&format!("agent: {} sees no display; turning it off and on", reg.name));
+    log(&format!("agent: VM {} sees no display; turning it off and on", reg.vm_id));
     vm_log(&reg, json!({ "event": "display_repair" }));
     std::thread::spawn(move || {
         #[cfg(test)]
@@ -872,7 +878,7 @@ fn power_cycle(reg: Reg) {
         #[cfg(not(test))]
         {
             let outcome = cycle_outcome(|| crate::commands::restart_cold(&reg.name));
-            log(&format!("agent: {} turned off and on: {outcome}", reg.name));
+            log(&format!("agent: VM {} turned off and on: {}", reg.vm_id, crate::creation::without(&outcome, &reg.name)));
         }
         lock(&broker().machines).entry(reg.vm_id.clone()).or_default().display_repair = 2;
     });
@@ -1663,14 +1669,19 @@ pub fn expire_unanswered() {
     expire_offers(lock(&broker().offers).iter_mut());
 }
 
-/// The agent session a request acts for: the one it names, or the only one of its process. None for the person.
-pub fn session_name(ctx: &Ctx, connection: Option<&str>) -> Option<String> {
+/// Who a request acts for: the agent session it names or the only one of its process, the console, or the person.
+pub fn asked_by(ctx: &Ctx, connection: Option<&str>) -> By {
     let name = {
         let clients = lock(&broker().clients);
         let mine: Vec<(&String, &Client)> = clients.iter().filter(|(_, c)| c.pid == ctx.pid).collect();
         mine.iter().find(|(id, _)| Some(id.as_str()) == connection).or(mine.first().filter(|_| mine.len() == 1)).map(|(_, c)| c.name.clone())
     };
-    name.or_else(|| ctx.is_agent_side().then(|| "unknown".into()))
+    match name {
+        Some(name) => By::Agent(name),
+        None if ctx.is_agent_side() => By::Agent("unknown".into()),
+        None if ctx.console => By::Console,
+        None => By::Person,
+    }
 }
 
 // "Allow for this task" lasts while the session holds the machine: once it lets go, the grant covers nothing more.
@@ -1941,7 +1952,7 @@ impl Gated {
             let first = data.as_array().and_then(|a| a.first()).unwrap_or(data);
             match first["vmId"].as_str().and_then(hv::parse_guid) {
                 Some(id) => claim(c, &hv::fmt_guid(id)),
-                None => log(&format!("agent: New-GpuVM gave no vmId for {}; the copy isn't the session's", c.name)),
+                None => log("agent: New-GpuVM gave no vmId; the copy isn't the session's"),
             }
         }
         if let Some(id) = self.approval.take() {
@@ -2906,6 +2917,11 @@ pub(crate) mod tests {
             assert_eq!(code(command(cmd, &args, &mut console)), "person_only", "{cmd} from the console");
         }
         assert_eq!(code(command("Get-GpuVMAgentSettings", &json!({}), &mut console)), "ok");
+        assert_eq!((asked_by(&app, None), asked_by(&console, None)), (By::Person, By::Console));
+        let mut agent = Ctx::new(std::ptr::null_mut(), 312, false);
+        agent.set_console();
+        connect_client(&json!({ "name": "cursor" }), &mut agent).unwrap();
+        assert_eq!(asked_by(&agent, None), By::Agent("Cursor".into()));
     }
 
     #[test]

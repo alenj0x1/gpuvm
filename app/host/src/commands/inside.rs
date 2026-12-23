@@ -738,7 +738,8 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
     if !js::truthy(&saved["guest"]) {
         return Err("Save the VM's Windows password to paste into it.".into());
     }
-    if power_state(&load_vm(&root, name)?) != "Running" {
+    let m = load_vm(&root, name)?;
+    if power_state(&m) != "Running" {
         return Err(format!("The VM '{name}' is off."));
     }
     let (mut received, mut received_in, mut sent_payload) = (Vec::new(), String::new(), crate::wire::base64(&payload));
@@ -756,11 +757,11 @@ pub fn send_clipboard(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> 
         "ok" => ctx.progress("Ready in the VM: paste it with Ctrl+V"),
         "nosession" => return Err("No one is signed in on the VM's screen.".into()),
         a if a.starts_with("error:") => {
-            crate::server::log(&format!("clipboard {name}: {answer}"));
+            crate::server::log(&format!("clipboard: VM {}: {answer}", m.log_id()));
             return Err("The VM couldn't put it on its clipboard; try again.".into());
         }
         _ => {
-            crate::server::log(&format!("clipboard {name}: {answer}"));
+            crate::server::log(&format!("clipboard: VM {}: {answer}", m.log_id()));
             return Err("The VM didn't answer in time; try again.".into());
         }
     }

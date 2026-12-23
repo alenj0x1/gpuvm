@@ -42,8 +42,8 @@ pub fn due(saved: &Value, last: Option<Instant>, now: Instant, info: impl FnOnce
 
 fn check(tries: &mut HashMap<String, Instant>) {
     let machines = crate::agent::connected();
-    tries.retain(|name, _| machines.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)));
-    for (name, folder) in machines {
+    tries.retain(|name, _| machines.iter().any(|(_, n, _)| n.eq_ignore_ascii_case(name)));
+    for (vm_id, name, folder) in machines {
         let Some(root) = folder.parent().map(Path::to_path_buf) else { continue };
         let Ok(saved) = state::load(&root, &name) else { continue };
         let key = name.to_lowercase();
@@ -55,9 +55,9 @@ fn check(tries: &mut HashMap<String, Instant>) {
         let Some((session, sid)) = runs_as(&saved, console.as_ref()) else { continue };
         tries.insert(key, now);
         match crate::server::run_as(*session, sid, "Reset-GpuVMGuestPassword", json!({ "Name": name, "IfPending": true })) {
-            Ok(data) if data[0]["rotated"] == json!(true) => crate::server::log(&format!("password: '{name}' has its own Windows password")),
+            Ok(data) if data[0]["rotated"] == json!(true) => crate::server::log(&format!("password: VM {vm_id} has its own Windows password")),
             Ok(_) => {}
-            Err(e) => crate::server::log(&format!("password: '{name}': {}", crate::core::guest::text(&json!(e), 300))),
+            Err(e) => crate::server::log(&format!("password: VM {vm_id}: {}", crate::creation::without(&crate::core::guest::text(&json!(e), 300), &name))),
         }
     }
 }

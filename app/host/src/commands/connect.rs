@@ -424,7 +424,7 @@ pub fn ensure_viewer_net(root: &Path, name: &str, address: &str) -> Result<Strin
 pub fn forget_viewer_sandbox(m: &machine::Machine) {
     let Ok(sandbox) = sandbox_of(m) else { return };
     if let Err(e) = crate::hcs::viewer_net::forget(&sandbox) {
-        crate::server::log(&format!("viewer: couldn't remove the network filters of the deleted machine {} ({e})", m.name));
+        crate::server::log(&format!("viewer: couldn't remove the network filters of the deleted VM {} ({e})", m.log_id()));
     }
 }
 

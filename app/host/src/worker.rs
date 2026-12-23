@@ -114,7 +114,7 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
         };
         // A failed creation has its own line, written by the service without the machine's name (creation.rs).
         if let Some(e) = outcome.as_ref().err().filter(|e| !gone_on_read(cmd, e) && cmd != "New-GpuVM") {
-            crate::server::log(&format!("worker: {cmd}: {e}"));
+            crate::server::log(&failure(cmd, &request["args"], e));
         }
         if SECRET_COMMANDS.contains(&cmd) {
             secret_result(out, &id, outcome);
@@ -124,6 +124,15 @@ pub fn serve(input: impl BufRead, out: &mut dyn Write, lookup: fn(&str) -> Optio
             result(out, &id, outcome);
         }
     }
+}
+
+// Says which machine by its id: its name stays out of the log, as a lock taken later hides it.
+fn failure(cmd: &str, args: &Value, error: &str) -> String {
+    let mut names = crate::lockgate::machines(cmd, args);
+    let ids: Vec<String> = names.iter().filter_map(|n| crate::agent::id_of(n)).collect();
+    let which = if ids.is_empty() { String::new() } else { format!(" (VM {})", ids.join(", ")) };
+    names.extend(crate::lockgate::new_name(cmd, args));
+    format!("worker: {cmd}{which}: {}", names.iter().fold(error.to_string(), |e, n| crate::creation::without(&e, n)))
 }
 
 // A read about a machine that was just deleted or renamed (the app's pages still asking for it), or an opening that
@@ -209,6 +218,20 @@ mod tests {
         let mut none = Value::Null;
         typed_args("Get-GpuVM", &mut none);
         assert_eq!(none, Value::Null);
+    }
+
+    #[test]
+    fn a_failed_command_s_line_has_no_machine_name_and_a_creation_leaves_none_here() {
+        fn fails(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
+            Err(format!("The VM '{}' can't take '{}'.", args["Name"].as_str().unwrap(), args.get("NewName").and_then(Value::as_str).unwrap_or("that")))
+        }
+        let input = [("Rename-GpuVM", json!({ "Name": "taxes", "NewName": "diary" })), ("New-GpuVM", json!({ "Name": "taxes" }))]
+            .map(|(cmd, args)| json!({ "id": 1, "cmd": cmd, "args": args }).to_string()).join("\n");
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out, |_| Some(fails as Native));
+        assert!(String::from_utf8(out).unwrap().contains("The VM 'taxes' can't take 'diary'."), "the person still reads it");
+        let lines = crate::server::LOGGED.lock().unwrap().clone();
+        assert_eq!(lines, ["worker: Rename-GpuVM: The VM '…' can't take '…'."]);
     }
 
     #[test]

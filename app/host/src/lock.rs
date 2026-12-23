@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::HANDLE;
 use zeroize::Zeroizing;
 
+use crate::creation::without;
 use crate::core::vault::{self, outside, Credential, State, Vault, VaultError};
 use crate::hcs::machine;
 
@@ -486,7 +487,7 @@ fn lock_all_in(root: &Path, reason: &str, clean: Duration, which: impl Fn(&str) 
     for h in handles {
         match h.join() {
             Ok((Ok(_), _)) => locked += 1,
-            Ok((Err(e), _)) => crate::server::log(&format!("lock ({reason}): a machine couldn't be locked: {} ({})", e.message, e.code)),
+            Ok((Err(e), name)) => crate::server::log(&format!("lock ({reason}): a machine couldn't be locked: {} ({})", without(&e.message, &name), e.code)),
             Err(_) => crate::server::log(&format!("lock ({reason}): a lock failed unexpectedly")),
         }
     }
@@ -543,7 +544,7 @@ fn tick(root: &Path) {
         match lock_machine(root, &name, CLEAN_SHUTDOWN, &guard, false) {
             Ok(true) => crate::server::log(&format!("lock ({reason}): a machine was locked")),
             Ok(false) => {}
-            Err(e) => crate::server::log(&format!("lock ({reason}): {} ({})", e.message, e.code)),
+            Err(e) => crate::server::log(&format!("lock ({reason}): {} ({})", without(&e.message, &name), e.code)),
         }
     }
 }

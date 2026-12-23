@@ -626,8 +626,8 @@ fn handle(pipe: HANDLE) {
             continue;
         }
         let mut request = request;
-        let session = crate::agent::session_name(&agent_ctx, request["args"]["Connection"].as_str());
-        let mut creation = crate::creation::Creation::of(&request, session);
+        let by = crate::agent::asked_by(&agent_ctx, request["args"]["Connection"].as_str());
+        let mut creation = crate::creation::Creation::of(&request, by);
         let mut gated = match crate::agent::gate(&mut request, client.pid, agent_ctx.is_agent_pipe()) {
             Ok(g) => Some(g),
             Err(e) => {
