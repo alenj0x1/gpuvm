@@ -21,7 +21,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - When an agent asked for permission, offered a file or needed you while GpuVM was closed, nobody told you and the request expired in silence. GpuVM now starts in the tray, without opening its window or taking the focus, and shows its usual notification. Nothing is approved from there: you still answer in GpuVM.
 - What an agent had asked is withdrawn when you stop its session or it closes, instead of waiting and ending as expired; a stopped agent is told so.
 - The first start after an install no longer writes "viewer sandbox: The GpuVM service isn't running." in GpuVM's log: it waits for the service, which starts with the app, and writes it only when the service runs and still doesn't answer.
-- Some messages about agents, their machines and the network filters showed in English with the app in Spanish.
+- Some messages about agents and their requests, their machines, the lock and the network filters showed in English with the app in Spanish.
 
 ## [1.6.1] - 2026-12-09
 

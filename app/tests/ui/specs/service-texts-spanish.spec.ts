@@ -9,7 +9,7 @@ import { createServer } from "vite";
 const app = fileURLToPath(new URL("../../..", import.meta.url));
 const SOURCES = ["host/src", "src-tauri/src"];
 // What collects a text: the call or field it is handed to, then the string literal (format! or not).
-const LEAD = String.raw`(?:progress\(\s*&?format!\(|progress\(|Err\(\s*format!\(|Err\(|message:\s*format!\(|message:\s*|warn\w*\(\s*&?format!\(|ok_or_else\(\s*\|\|\s*format!\(|ok_or\(\s*format!\(|ok_or\(|map_err\(\s*\|\w+\|\s*format!\(|map_err\(\s*\|_\|)`;
+const LEAD = String.raw`(?:progress\(\s*&?format!\(|progress\(|Err\(\s*format!\(|Err\(|message:\s*format!\(|message:\s*|warn\w*\(\s*&?format!\(|ok_or_else\(\s*\|\|\s*format!\(|ok_or\(\s*format!\(|ok_or\(|(?:err|fail|refuse)\(\s*(?:"\w+"|[\w:]+),\s*(?:format!\()?|map_err\(\s*\|\w+\|\s*format!\(|map_err\(\s*\|_\|)`;
 const TEXT = new RegExp(LEAD + String.raw`\s*"((?:[^"\\]|\\.)*)"`, "g");
 // Rust's string escapes; format! braces stay as they are.
 const unescape = (s: string) => s.replace(/\\(\\|")/g, "$1");
