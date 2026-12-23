@@ -32,6 +32,8 @@ struct State {
     under_dock: bool,
     next: u64,
     dock: (f64, f64),
+    /// Counts what is sent to the pages.
+    seq: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -63,7 +65,7 @@ pub fn prewarm(app: &AppHandle) {
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let s = g.get_or_insert_with(|| State { items: HashMap::new(), placement: "picture".into(), pos: (0.5, 0.93), dock_pos: (0.5, 0.0), size: (0.0, 0.0), shown: None, under_dock: false, next: 1, dock: DOCK_DEFAULT });
+    let s = g.get_or_insert_with(|| State { items: HashMap::new(), placement: "picture".into(), pos: (0.5, 0.93), dock_pos: (0.5, 0.0), size: (0.0, 0.0), shown: None, under_dock: false, next: 1, dock: DOCK_DEFAULT, seq: 0 });
     f(s)
 }
 
@@ -168,6 +170,24 @@ fn current() -> Option<(String, Vec<Value>, String)> {
     with(|s| current_in(&s.items, &s.placement, crate::viewer::picture_on_screen))
 }
 
+// What a page shows, numbered in the order it was read: two threads can deliver theirs the other way round, and the page
+// keeps the newest. Without it, the end of the agent's command, late, covered that the person had taken control.
+fn numbered(read: impl FnOnce(&State) -> Option<(String, Vec<Value>, String)>) -> (Option<(String, Vec<Value>, String)>, Value) {
+    with(|s| {
+        s.seq += 1;
+        let now = read(s);
+        let payload = match &now {
+            Some((vm, items, placement)) => json!({ "seq": s.seq, "vm": vm, "items": items, "placement": placement }),
+            None => json!({ "seq": s.seq, "vm": Value::Null, "items": [], "placement": s.placement }),
+        };
+        (now, payload)
+    })
+}
+
+fn snapshot() -> (Option<(String, Vec<Value>, String)>, Value) {
+    numbered(|s| current_in(&s.items, &s.placement, crate::viewer::picture_on_screen))
+}
+
 fn current_in(items: &HashMap<String, Vec<Value>>, placement: &str, on_screen: impl Fn(&str) -> bool) -> Option<(String, Vec<Value>, String)> {
     items.iter().filter(|(_, l)| !l.is_empty())
         .find(|(vm, _)| on_screen(vm))
@@ -195,13 +215,12 @@ pub fn ensure(app: &AppHandle) {
 }
 
 pub fn refresh(app: &AppHandle) {
-    let now = current();
-    let payload = now.as_ref().map(|(vm, items, placement)| json!({ "vm": vm, "items": items, "placement": placement }));
-    let _ = app.emit("status-items", payload.clone().unwrap_or(json!({ "vm": Value::Null, "items": [] })));
+    let (now, payload) = snapshot();
+    let _ = app.emit("status-items", payload.clone());
     let Some(vm) = notch_vm(now.as_ref()) else {
         with(|s| s.shown = None);
         if let Some(w) = app.get_webview_window(LABEL) {
-            let _ = w.emit("status-notch", json!(null));
+            let _ = w.emit("status-notch", payload);
             let app = app.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(320));
@@ -338,7 +357,7 @@ pub fn status_resize(app: AppHandle, width: f64, height: f64) {
 
 #[tauri::command]
 pub fn status_state() -> Value {
-    current().map(|(vm, items, placement)| json!({ "vm": vm, "items": items, "placement": placement })).unwrap_or(Value::Null)
+    snapshot().1
 }
 
 #[tauri::command]
@@ -410,6 +429,15 @@ mod tests {
 
     fn notch_over(placement: &str, on_screen: impl Fn(&str) -> bool) -> Option<String> {
         notch_vm(current_in(&agent_run(), &placement_pref(placement.into()), on_screen).as_ref())
+    }
+
+    #[test]
+    fn what_a_page_shows_is_numbered_in_the_order_it_was_read() {
+        let seq = |v: &Value| v["seq"].as_u64().unwrap();
+        let (_, older) = numbered(|_| Some(("win10".into(), vec![json!({ "id": "live" })], "picture".into())));
+        let (_, newer) = numbered(|_| None);
+        assert!(seq(&newer) > seq(&older));
+        assert_eq!((&older["vm"], &newer["vm"], &newer["items"]), (&json!("win10"), &Value::Null, &json!([])));
     }
 
     #[test]
