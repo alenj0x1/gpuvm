@@ -2012,11 +2012,21 @@ pub(crate) fn start_viewer(conn: &mut crate::backend::Conn, vm: &str, launch: Va
 /// other counts as closed.
 pub(crate) fn why_closed(conn: &mut crate::backend::Conn, vm: &str) -> Fail {
     let ask = json!({ "id": format!("closed-{vm}"), "cmd": "Get-GpuVMAgent", "args": { "Name": vm } });
-    closed_with(read_look(conn.call(&ask, |_| {}), vm))
+    let conn = std::cell::RefCell::new(conn);
+    closed_with(&|| read_look(conn.borrow_mut().call(&ask, |_| {}), vm), SETTLE, TICK)
 }
 
-fn closed_with(now: Look) -> Fail {
-    now.gone.map_or(Fail::Closed, Fail::Off)
+// The viewer can close while Windows is still going down, so one look isn't enough.
+fn closed_with(look: &dyn Fn() -> Look, settle: Duration, tick: Duration) -> Fail {
+    const GOING_OFF: Duration = Duration::from_secs(60);
+    let now = look();
+    if let Some(why) = now.gone {
+        return Fail::Off(why);
+    }
+    match judge(now.run, look, settle, tick, GOING_OFF, &|_| {}) {
+        Meanwhile::Gone(why) => Fail::Off(why),
+        _ => Fail::Closed,
+    }
 }
 
 pub fn viewer_visible(vm: &str) -> bool {
@@ -2192,12 +2202,17 @@ mod restart_tests {
 
     #[test]
     fn a_viewer_closed_with_its_machine_ends_quietly_and_any_other_still_counts() {
-        let gone = off().gone.unwrap();
-        assert_eq!(closed_with(off()), Fail::Off(gone));
-        assert_eq!(closed_with(up(1)), Fail::Closed);
-        assert_eq!(closed_with(down()), Fail::Closed);
+        let closed = |seen: Vec<Look>| closed_with(&looks(seen), NO, NO);
+        let gone = Fail::Off(off().gone.unwrap());
+        assert_eq!(closed(vec![off()]), gone);
+        // Still going down when the viewer closed.
+        assert_eq!(closed(vec![down(), down(), off()]), gone);
+        assert_eq!(closed(vec![up(1), up(1), off()]), gone);
+        assert_eq!(closed(vec![up(1), down(), down(), off()]), gone);
+        assert_eq!(closed(vec![up(1), up(1), up(1)]), Fail::Closed);
+        assert_eq!(closed(vec![down(), up(2)]), Fail::Closed);
         let deleted = read_look(Ok(json!({ "ok": true, "data": [{ "name": "work", "state": "no-agent" }] })), "work");
-        assert!(matches!(closed_with(deleted), Fail::Off(why) if turned_off(&why)));
+        assert!(matches!(closed(vec![deleted]), Fail::Off(why) if turned_off(&why)));
     }
 
     #[test]
