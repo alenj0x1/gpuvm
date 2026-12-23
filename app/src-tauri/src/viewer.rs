@@ -1935,9 +1935,14 @@ pub(crate) fn judge(run: Run, look: &dyn Fn() -> Look, settle: Duration, tick: D
     }
 }
 
-// A viewer start the machine restarted under starts again on the new run; any other failure counts as it is.
+// Sunshine's answer while it finds no screen to capture, as for a moment after Windows starts.
+const NO_SCREEN: &str = "(Error 503)";
+
+// A viewer start the machine restarted under starts again on the new run, and one that found no screen yet starts once
+// more; any other failure counts as it is.
 pub(crate) fn redo_after_restart(mut start: impl FnMut(bool) -> Result<(), Fail>, mut meanwhile: impl FnMut() -> Meanwhile, progress: &dyn Fn(&str)) -> Result<(), Fail> {
     let mut starts = 0;
+    let mut waited = false;
     loop {
         starts += 1;
         let e = match start(starts > 1) {
@@ -1945,6 +1950,10 @@ pub(crate) fn redo_after_restart(mut start: impl FnMut(bool) -> Result<(), Fail>
             done => return done,
         };
         match meanwhile() {
+            Meanwhile::Same if !waited && starts < MAX_STARTS && e.contains(NO_SCREEN) => {
+                waited = true;
+                progress("Waiting for the machine to answer again");
+            }
             Meanwhile::Same => return Err(Fail::Stream(e)),
             Meanwhile::Gone(why) => return Err(Fail::Off(why)),
             Meanwhile::Unanswered(secs) => return Err(Fail::Stream(format!("{e} (GpuVM waited {secs} s for the machine to answer again)"))),
@@ -2148,6 +2157,17 @@ mod restart_tests {
         assert_eq!(out, Ok(()));
         assert_eq!(starts, vec![false, true]);
         assert_eq!(said, vec!["The machine restarted while it opened; opening it again"]);
+    }
+
+    #[test]
+    fn a_machine_whose_screen_is_not_ready_yet_is_opened_once_more() {
+        let no_screen = || Err(Fail::Stream("Host returned error: Failed to initialize video capture/encoding. Is a display connected and turned on? (Error 503)".into()));
+        let (out, starts, _) = redo(vec![no_screen(), Ok(())], vec![Meanwhile::Same]);
+        assert_eq!(out, Ok(()));
+        assert_eq!(starts, vec![false, true]);
+        let (out, starts, _) = redo(vec![no_screen(), no_screen()], vec![Meanwhile::Same, Meanwhile::Same]);
+        assert!(matches!(out, Err(Fail::Stream(e)) if e.contains("(Error 503)")), "a screen that never comes is still told");
+        assert_eq!(starts.len(), 2);
     }
 
     #[test]

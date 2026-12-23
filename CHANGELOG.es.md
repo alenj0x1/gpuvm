@@ -22,6 +22,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Lo que un agente había pedido se retira cuando detienes su sesión o cuando el agente se cierra, en vez de seguir esperando y terminar como vencido; al agente detenido se le dice eso.
 - El primer arranque después de instalar ya no escribe "viewer sandbox: The GpuVM service isn't running." en el registro de GpuVM: espera al servicio, que arranca con la app, y solo lo escribe si el servicio está en marcha y aun así no responde.
 - Algunos mensajes sobre los agentes y sus solicitudes, sus máquinas, el bloqueo y los filtros de red salían en inglés con la app en español.
+- Abrir una máquina, o la grabación que hace el agente de ella, justo después de que arrancara su Windows podía fallar con «Failed to initialize video capture/encoding. Is a display connected and turned on? (Error 503)», porque la pantalla de la máquina todavía no estaba lista. Ahora GpuVM espera un momento y la abre una vez más antes de mostrar el error.
 
 ## [1.6.1] - 2026-12-09
 
