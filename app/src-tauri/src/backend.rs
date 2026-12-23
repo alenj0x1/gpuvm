@@ -302,18 +302,25 @@ fn confirm(text: &str, spanish: bool, lasts: std::time::Duration) -> Answer {
                 // SAFETY: the title ends with a 0; the calls only read and move a window of this process.
                 unsafe {
                     let class: Vec<u16> = "#32770".encode_utf16().chain(Some(0)).collect();
-                    let h = FindWindowW(class.as_ptr(), title.as_ptr());
+                    // Another confirmation may be open with the same title: this process's own is looked for.
+                    let mut h = FindWindowExW(std::ptr::null_mut(), std::ptr::null_mut(), class.as_ptr(), title.as_ptr());
+                    let mut pid = 0u32;
+                    while !h.is_null() {
+                        GetWindowThreadProcessId(h, &mut pid);
+                        if pid == std::process::id() {
+                            break;
+                        }
+                        h = FindWindowExW(std::ptr::null_mut(), h, class.as_ptr(), title.as_ptr());
+                    }
                     if h.is_null() {
                         continue;
                     }
-                    let mut pid = 0u32;
-                    GetWindowThreadProcessId(h, &mut pid);
-                    if pid == std::process::id() && std::time::Instant::now() >= until {
+                    if std::time::Instant::now() >= until {
                         expired.store(true, std::sync::atomic::Ordering::Relaxed);
                         PostMessageW(h, WM_COMMAND, IDNO as usize, 0);
                         continue;
                     }
-                    if pid == std::process::id() && GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
+                    if GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0 {
                         SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                     }
                 }
@@ -349,12 +356,12 @@ pub fn consent(code: &str) -> i32 {
     }
     let Some(info) = conn.next_event().filter(|r| r["type"] == "consentInfo") else { return 1 };
     if info["ok"] != true {
-        return 3;
+        return if info["expired"] == true { 3 } else { 1 };
     }
     let spanish = windows_in_spanish();
     let Some(text) = consent_text(&info, spanish) else { return 1 };
-    // A little less than the service gives, for the answer to reach it.
-    let lasts = std::time::Duration::from_secs(info["secondsLeft"].as_u64().unwrap_or(110).saturating_sub(3));
+    // Less than the service gives: the answer and the request that repeats with it have to reach it in time.
+    let lasts = std::time::Duration::from_secs(info["secondsLeft"].as_u64().unwrap_or(110).saturating_sub(10));
     match confirm(&text, spanish, lasts) {
         Answer::Yes => {}
         Answer::No => return 2,
