@@ -905,8 +905,11 @@ mod tests {
         let d = scratch("admin");
         let f = d.join("secreto.txt");
         std::fs::write(&f, "x").unwrap();
-        let ok = std::process::Command::new("icacls.exe").arg(&f).args(["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", "/Q"]).output().unwrap().status.success();
-        assert!(ok);
+        // The user's own entry goes too: some temporary folders give their files one that isn't inherited.
+        let user = format!("*{}", crate::win::own_sid().unwrap());
+        for change in [&["/inheritance:r", "/grant:r", "*S-1-5-32-544:F", "*S-1-5-18:F", "/Q"][..], &["/remove:g", &user, "/Q"]] {
+            assert!(std::process::Command::new("icacls.exe").arg(&f).args(change).output().unwrap().status.success(), "{change:?}");
+        }
         let path = f.display().to_string();
         assert!(root_of(&path, false).unwrap_err().contains("can't access"));
         std::fs::remove_dir_all(&d).unwrap();
