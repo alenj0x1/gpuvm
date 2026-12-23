@@ -119,7 +119,7 @@ Full guide, CLI reference, architecture and troubleshooting: **[gpuvm.alenj.dev/
 ```powershell
 npm --prefix app install
 npm --prefix app run dev          # UI with sample data in the browser (?mock=empty, ?mock=noservice, ?vms=30)
-npm --prefix app run i18n         # every Spanish text has its English (app/src/i18n/en)
+npm --prefix app run i18n         # every English text has its Spanish (app/src/i18n/es)
 node tools/screenshots/shoot.mjs  # screenshots for the README, docs and website (needs the dev server on :1430)
 npm --prefix app run tauri build  # installer in app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # the service's tests
