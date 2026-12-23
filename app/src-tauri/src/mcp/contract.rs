@@ -965,7 +965,8 @@ fn request_approval_times_out_and_withdraws() {
         list()]);
     // Answered in the moment the withdrawal was refused: the answer counts.
     for (late, says) in [("allowed", None), ("denied", Some("The person said no in GpuVM to: x. Don't try again; ask them what to do instead.")),
-        ("pending", Some("The person hasn't answered in GpuVM yet (request {id}); try again later."))] {
+        ("pending", Some("The person hasn't answered in GpuVM yet (request {id}); try again later.")),
+        ("withdrawn", Some("The request ({id}) was withdrawn before the person answered it."))] {
         let t = T::held();
         t.rec.fake.with(|s| s.approval_answer = "pending".into());
         let late = late.to_string();

@@ -858,7 +858,7 @@ struct Wipe {
 }
 
 static WIPE: Mutex<Option<Wipe>> = Mutex::new(None);
-static WIPING: AtomicBool = AtomicBool::new(false);
+pub(crate) static WIPING: AtomicBool = AtomicBool::new(false);
 
 pub fn wiping() -> bool {
     WIPING.load(Ordering::SeqCst)

@@ -517,10 +517,13 @@ fn handle(pipe: HANDLE) {
             return;
         }
     };
+    answer(pipe, client, None);
+}
+
+fn answer(pipe: HANDLE, client: Client, mut worker: Option<Worker>) {
     let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(pipe) });
     let mut out: &File = &file;
     let mut reader = BufReader::new(&*file);
-    let mut worker: Option<Worker> = None;
     let mut agent_ctx = crate::agent::Ctx::new(pipe, client.pid, false);
     if client.role != Role::App {
         agent_ctx.set_console();
@@ -824,6 +827,75 @@ mod tests {
             assert!(allowed_for(Role::Console, cmd), "{cmd}");
         }
         assert!(allowed_for(Role::App, "Set-GpuVMGpu") && !allowed_for(Role::Console, "Set-GpuVMGpu"), "only the app window gives a machine the GPU");
+    }
+
+    /// What a connection of `client` gets for each of `requests`, with a worker that says `events`.
+    fn answers(client: Client, requests: &[Value], events: &[Value]) -> Vec<Value> {
+        let name = format!(r"\\.\pipe\gpuvm-test-{}-{}", std::process::id(), client.pid);
+        // SAFETY: a NUL-terminated name and no attributes; Handle owns the pipe.
+        let pipe = Handle(unsafe { CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, std::ptr::null()) });
+        assert!(pipe.0 != INVALID_HANDLE_VALUE);
+        let mut app = File::options().read(true).write(true).open(&name).unwrap();
+        let file = |h: std::os::windows::io::OwnedHandle| File::from(h);
+        let ((stdout, mut says), (gets, stdin)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+        for e in events {
+            writeln!(says, "{e}").unwrap();
+        }
+        drop(says);
+        let worker = Worker { process: Handle(std::ptr::null_mut()), stdin: file(stdin.into()), stdout: BufReader::new(file(stdout.into())) };
+        let service = std::thread::spawn(move || {
+            let pipe = pipe;
+            answer(pipe.0, client, Some(worker));
+        });
+        let mut reader = BufReader::new(app.try_clone().unwrap());
+        let replies = requests.iter().map(|r| {
+            writeln!(app, "{r}").unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(!line.is_empty(), "no answer to {r}");
+            serde_json::from_str(&line).unwrap()
+        }).collect();
+        drop((app, reader));
+        service.join().unwrap();
+        drop(gets);
+        replies
+    }
+
+    #[test]
+    fn a_connection_logs_how_each_creation_it_asked_for_ended() {
+        let client = |pid| Client { pid, sid: "S-1-5-21-1".into(), session: 0, elevated: false, admin: true, role: Role::App };
+        let new = |id: u32, args: Value| json!({ "id": id, "cmd": "New-GpuVM", "args": args });
+        let logged = || std::mem::take(&mut *LOGGED.lock().unwrap()).into_iter().filter(|l| l.starts_with("create: ")).collect::<Vec<_>>();
+        logged();
+
+        let replies = answers(client(701), &[
+            new(2, json!({ "Name": "Diary", "IsoPath": r"\\server\share\win.iso" })),
+            new(3, json!({ "Name": "Diary", "Template": "win" })),
+            new(4, json!({ "Name": "Diary", "Template": "win" })),
+        ], &[
+            json!({ "id": 3, "type": "result", "ok": false, "error": "The disk is full." }),
+            json!({ "id": 4, "type": "result", "ok": true, "data": [{ "name": "Diary" }] }),
+        ]);
+        assert_eq!(replies.iter().map(|r| r["ok"] == true).collect::<Vec<_>>(), [false, false, true], "{replies:?}");
+        let lines = logged();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        for (line, says) in lines.iter().zip(["isn't a path on a disk of this PC.", ": The disk is full.", "a machine was made for the person from template 'win'"]) {
+            assert!(line.contains(says) && !line.contains("Diary"), "{line}");
+        }
+
+        crate::lock::WIPING.store(true, Ordering::SeqCst);
+        let replies = answers(client(703), &[new(1, json!({ "Name": "Diary", "Template": "win" }))], &[]);
+        crate::lock::WIPING.store(false, Ordering::SeqCst);
+        assert_eq!(replies[0]["code"], "wiping");
+        let lines = logged();
+        assert!(lines.len() == 1 && lines[0].ends_with("(wiping)"), "{lines:?}");
+
+        let mut agent = crate::agent::Ctx::new(std::ptr::null_mut(), 702, false);
+        crate::agent::command("Connect-GpuVMAgentClient", &json!({ "Client": { "name": "claude-code" } }), &mut agent).unwrap();
+        let replies = answers(client(702), &[new(1, json!({ "Name": "Diary", "Template": "win" }))], &[]);
+        assert_eq!(replies[0]["code"], "denied");
+        let lines = logged();
+        assert!(lines.len() == 1 && lines[0].contains("agent client") && lines[0].ends_with(": denied"), "{lines:?}");
     }
 
     #[test]

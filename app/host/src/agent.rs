@@ -623,15 +623,19 @@ pub fn sweep_registrations() -> Vec<String> {
     removed
 }
 
-fn listen_loop() {
-    hv::startup();
-    std::thread::spawn(|| loop {
+fn tend(minute: Duration) {
+    loop {
         sweep_registrations();
         for _ in 0..60 {
             expire_unanswered();
-            std::thread::sleep(Duration::from_secs(60));
+            std::thread::sleep(minute);
         }
-    });
+    }
+}
+
+fn listen_loop() {
+    hv::startup();
+    std::thread::spawn(|| tend(Duration::from_secs(60)));
     if let Err(e) = register_service_id() {
         log(&format!("agent: couldn't register the service id: {e}"));
     }
@@ -3609,6 +3613,25 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "fake-platform")]
+    #[test]
+    fn what_expires_is_logged_with_nobody_looking_at_the_lists() {
+        let agents = TestAgents::new();
+        agents.machine("Alone1", "2a7f6c9e-8b0d-4e1f-8a5b-6c7d8e9fa0b1");
+        let (mut a, conn) = session(545);
+        take(&mut a, &conn, "Alone1");
+        let asked = ask(&mut a, &conn, "Alone1", "network");
+        let logged = || crate::server::LOGGED.lock().unwrap().iter().any(|l| l.contains(&asked));
+        std::thread::spawn(|| tend(Duration::from_millis(5)));
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!logged(), "still waiting");
+        lock(&broker().requests).iter_mut().find(|r| r.id == asked).unwrap().expires = now_ms();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !logged() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(logged());
+    }
+
     #[test]
     fn each_request_or_offer_that_expires_is_logged_once_without_its_machine_or_words() {
         use crate::hcs::fake_platform as fake;
