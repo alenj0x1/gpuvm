@@ -28,7 +28,9 @@ function rustFiles(dir: string): string[] {
   });
 }
 
-// Test code, live labs and fakes are left out, and so is everything after a file's #[cfg(test)].
+// Test code, live labs and fakes are left out, and so is everything from a file's test module on. A #[cfg(test)] on
+// anything else cuts nothing: it once hid the rest of server.rs from this check.
+const TEST_MODULE = /^#\[cfg\((?:test|all\(test\b[^\]]*)\)\]\n(?:#\[.*\]\n)*(?:pub(?:\(\w+\))? )?mod \w+ \{/m;
 function serviceTexts(): Map<string, string> {
   const found = new Map<string, string>();
   for (const root of SOURCES) {
@@ -38,7 +40,7 @@ function serviceTexts(): Map<string, string> {
       if (name === "live.rs" || name === "tests.rs" || name.endsWith("_tests.rs") || name.includes("fake")) continue;
       if (allowlist.skipSources.some((s) => rel.startsWith(s.path))) continue;
       let text = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
-      const cut = text.indexOf("#[cfg(test)]");
+      const cut = text.search(TEST_MODULE);
       if (cut >= 0) text = text.slice(0, cut);
       for (const m of text.matchAll(TEXT)) {
         const s = unescape(m[1]);
