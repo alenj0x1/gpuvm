@@ -24,6 +24,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - The first start after an install no longer writes "viewer sandbox: The GpuVM service isn't running." in GpuVM's log: it waits for the service, which starts with the app, and writes it only when the service runs and still doesn't answer.
 - Some messages about agents and their requests, their machines, the lock and the network filters showed in English with the app in Spanish.
 - Opening a machine, or the agent's recording of it, just after its Windows started could fail with "Failed to initialize video capture/encoding. Is a display connected and turned on? (Error 503)", because the machine's screen wasn't ready yet. GpuVM now waits a moment and opens it once more before showing the error.
+- Deleting or turning off a machine while the agent's recording was still opening it no longer leaves "The viewer closed before showing the picture" as an error in GpuVM's log.
 
 ## [1.6.1] - 2026-12-09
 
