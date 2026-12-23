@@ -891,9 +891,12 @@ fn a_picture_left_by_a_gpuvm_that_is_closed_is_not_one_the_person_sees() {
     let _dir = viewer_dir();
     let t = T::held();
     crate::viewer::publish_state("t1", "picture");
-    t.hook(|op, _, _| (op == "viewer.open").then(|| Ok(Reply::of(json!({ "open": true, "started": true })))));
-    let said = t.ok("open_viewer", json!({ "machine": "t1", "waitSeconds": 0 }));
-    assert!(!said.contains("already shows"), "{said}");
+    // As tell::view does when it has to start GpuVM.
+    t.hook(|op, args, _| (op == "viewer.open").then(|| {
+        crate::viewer::forget_state(args["name"].as_str().unwrap());
+        Ok(Reply::of(json!({ "open": true, "started": true })))
+    }));
+    assert_eq!(t.ok("open_viewer", json!({ "machine": "t1", "waitSeconds": 0 })), "Asked GpuVM to show t1; it hasn't reported the picture yet.");
 }
 
 #[test]

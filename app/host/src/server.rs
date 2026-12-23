@@ -112,6 +112,10 @@ fn describe(request: &Value) -> Value {
     json!({ "action": action, "name": name, "detail": detail })
 }
 
+fn consent_pending(nonce: &str) -> bool {
+    PENDING.lock().unwrap().as_ref().and_then(|m| m.get(nonce)).is_some_and(|p| p.created.elapsed() < CONSENT_TTL)
+}
+
 fn consent_description(nonce: &str, sid: &str) -> Option<Value> {
     let guard = PENDING.lock().unwrap();
     guard.as_ref()?.get(nonce).filter(|p| p.sid == sid && p.created.elapsed() < CONSENT_TTL && !p.approved).map(|p| {
@@ -559,7 +563,7 @@ fn answer(pipe: HANDLE, client: Client, mut worker: Option<Worker>) {
             let info = (client.elevated && client.role == Role::Consent).then(|| consent_description(nonce, &client.sid)).flatten();
             send(&mut out, &match info {
                 Some(d) => json!({ "type": "consentInfo", "ok": true, "action": d["action"], "name": d["name"], "detail": d["detail"], "secondsLeft": d["secondsLeft"] }),
-                None => json!({ "type": "consentInfo", "ok": false }),
+                None => json!({ "type": "consentInfo", "ok": false, "expired": client.role == Role::Consent && !consent_pending(nonce) }),
             });
             continue;
         }
@@ -972,6 +976,8 @@ mod tests {
         assert_eq!(info, json!({ "action": "delete-machine-and-disk", "name": "win11", "detail": "" }));
         assert!(consent_description(&nonce, "S-1-5-21-2").is_none());
         assert!(consent_description("nope", "S-1-5-21-1").is_none());
+        assert!(consent_pending(&nonce), "another person's isn't told as expired");
+        assert!(!consent_pending("nope"));
         assert!(approve_consent(&nonce, "S-1-5-21-1"));
         assert!(consent_description(&nonce, "S-1-5-21-1").is_none(), "shown only before it is approved");
         assert!(take_consent(&nonce, 1, &request));
