@@ -1,0 +1,100 @@
+name: Tests
+
+# The fast test layers (tests/layers.py) on every pull request and on main. The real layer needs Hyper-V machines
+# with a GPU, so it still runs on a PC (tests/real/run.ps1).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Pull requests come from anyone: their code runs with a token that can only read this public repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.98.0
+  NEXTEST_VERSION: 0.9.152
+  NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
+
+jobs:
+  ui:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+        working-directory: app
+      - run: npx tsc --noEmit
+        working-directory: app
+      # Every text of the app has its Spanish, and none is left over.
+      - run: node scripts/i18n-check.mjs --strict
+        working-directory: app
+      - run: python tests/layers.py --only ui
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: ui-traces
+          path: app/test-results
+          retention-days: 7
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - layer: host
+            crate: app/host
+          - layer: app
+            crate: app/src-tauri
+    name: ${{ matrix.layer }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      # Smaller builds: the cache of a crate fits, and nobody debugs on the runner.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust and nextest
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal --no-self-update
+          rustup default $env:RUST_VERSION
+          $zip = "$env:RUNNER_TEMP\nextest.zip"
+          $name = "cargo-nextest-$env:NEXTEST_VERSION"
+          Invoke-WebRequest "https://github.com/nextest-rs/nextest/releases/download/$name/$name-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne $env:NEXTEST_SHA256) { throw 'nextest: the download is not the expected file' }
+          Expand-Archive $zip "$env:USERPROFILE\.cargo\bin" -Force
+      - uses: actions/cache/restore@v6
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ${{ matrix.crate }}/target
+          key: rust-${{ matrix.layer }}-${{ env.RUST_VERSION }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.crate)) }}
+          restore-keys: rust-${{ matrix.layer }}-${{ env.RUST_VERSION }}-
+      - run: python tests/layers.py --only ${{ matrix.layer }} --jobs 4
+      # Only main fills the cache, which every pull request can read.
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ${{ matrix.crate }}/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
