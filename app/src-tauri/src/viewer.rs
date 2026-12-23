@@ -151,6 +151,10 @@ pub fn raise_picture(app: &AppHandle, vm: &str) {
         let _ = app.run_on_main_thread(move || raise_embedded(&a));
         return;
     }
+    raise_on_top(app, hwnd);
+}
+
+fn raise_on_top(app: &AppHandle, hwnd: isize) {
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
         use tauri::Manager;
@@ -161,6 +165,31 @@ pub fn raise_picture(app: &AppHandle, vm: &str) {
             }
         }
     });
+}
+
+// The viewer goes full screen after it is told to show itself, and can end up under GpuVM's window, which would stay
+// over the picture: raised again while it settles.
+fn keep_on_top(app: &AppHandle, viewer: &Viewer, hwnd: isize) {
+    use tauri::Manager;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let Some(main) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        if !viewer.visible.load(Ordering::Relaxed) || !window_of(hwnd, viewer.child.pid) {
+            return;
+        }
+        // SAFETY: reads which window is in front.
+        let chosen = unsafe { GetForegroundWindow() } as isize == main;
+        if left_under(viewer.full_now.load(Ordering::Relaxed), below(hwnd, main), chosen) {
+            raise_on_top(app, hwnd);
+        }
+    }
+}
+
+// A GpuVM window the person brought to the front stays there.
+fn left_under(full: bool, below_main: bool, main_in_front: bool) -> bool {
+    full && below_main && !main_in_front
 }
 
 // While a picture is inside the window, out of full screen: anything that brings the main window forward afterwards
@@ -290,16 +319,8 @@ fn place_shown(app: &AppHandle, viewer: &Arc<Viewer>, keyboard: bool, full_soon:
                 guard_embedded(app);
             }
             Some(Placement::OnTop) => {
-                let a = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    use tauri::Manager;
-                    raise_without_focus(hwnd, false);
-                    for label in [crate::status::LABEL, "agent-dock", "agent-live", crate::overlay::LABEL] {
-                        if let Some(w) = a.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false)) {
-                            crate::overlay::raise_over(&w, hwnd);
-                        }
-                    }
-                });
+                raise_on_top(&app, hwnd);
+                keep_on_top(&app, &viewer, hwnd);
             }
             None => {}
         }
@@ -1733,6 +1754,14 @@ mod keyboard_tests {
         assert_eq!(super::placement(false, true, false), Some(AboveMain));
         assert_eq!(super::placement(false, true, true), Some(OnTop));
         assert_eq!(super::placement(false, false, false), Some(OnTop));
+    }
+
+    #[test]
+    fn a_full_screen_picture_left_under_gpuvm_is_raised_unless_the_person_chose_gpuvm() {
+        assert!(super::left_under(true, true, false));
+        assert!(!super::left_under(true, true, true));
+        assert!(!super::left_under(true, false, false));
+        assert!(!super::left_under(false, true, false));
     }
 }
 

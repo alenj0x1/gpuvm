@@ -27,6 +27,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Borrar o apagar una máquina mientras la grabación del agente todavía la abría ya no deja «The viewer closed before showing the picture» como error en el registro de GpuVM.
 - Si GpuVM se había cerrado de golpe con una máquina en pantalla, a un agente que volvía a abrirla se le decía que ya la estabas viendo cuando GpuVM apenas arrancaba. Ahora espera a que salga la imagen.
 - Detener la sesión de un agente retira lo que había pedido, en vez de dejarlo como vencido.
+- Cuando un agente abría una máquina en pantalla completa mientras estabas en otro programa, la ventana de GpuVM podía quedarse vacía encima de la imagen. Ahora la imagen sale encima.
 
 ## [1.6.1] - 2026-12-09
 
