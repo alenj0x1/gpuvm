@@ -30,6 +30,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - The administrator's confirmation for a delete stayed on screen after its two minutes, when answering **Yes** no longer did anything and the error didn't say why. It now closes by itself, and GpuVM says that it ran out of time.
 - With the app in Spanish, files sent from a machine's **Files** and **Clipboard** panels arrived in a second folder, **Recibidos**, instead of the machine's own **Received** folder.
 - When the service took more than three minutes to answer, an action that was waiting behind it said "That took too long; try again." and could still happen afterwards. Now it doesn't.
+- After you took control of a machine as the agent's command was ending, the notice over the picture could keep saying that the agent was working, with **Take control**, until something else changed.
 
 ## [1.6.1] - 2026-12-09
 

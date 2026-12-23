@@ -37,6 +37,20 @@ test.describe("the status notch", () => {
     expect(await app.count("status_action")).toBe(2);
   });
 
+  test("news that arrives late doesn't cover that the person has control", async ({ app, page }) => {
+    await app.open({ label: "status-notch", answers: { status_state: { ...state(live({ intent: "Hover check" })), seq: 4 } } });
+    const notch = page.getByRole("status");
+    await expect(notch).toContainText("Hover check");
+    await app.emit("status-notch", { ...state(control), seq: 6 });
+    await expect(notch).toContainText("Tomaste el control");
+    await app.emit("status-notch", { ...state(live({ method: null, shape: null })), seq: 5 });
+    await app.emit("status-place", { under: true });
+    await expect(page.locator(".sn-stage")).toHaveClass(/\bunder\b/);
+    await expect(notch).toContainText("Tomaste el control");
+    await app.emit("status-notch", { ...state(live({ thinking: true })), seq: 7 });
+    await expect(notch).toContainText("Pensando…");
+  });
+
   test("a paused agent can be resumed from the notch", async ({ app, page }) => {
     await app.open({ label: "status-notch", answers: { status_state: state({ id: "agent", kind: "paused", client: "c1", clientName: "Claude Code" }) } });
     const notch = page.getByRole("status");

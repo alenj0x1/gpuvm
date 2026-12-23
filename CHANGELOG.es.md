@@ -30,6 +30,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - La confirmación de administrador para borrar algo seguía en pantalla después de sus dos minutos, cuando responder **Sí** ya no hacía nada y el error no decía por qué. Ahora se cierra sola y GpuVM avisa que venció.
 - Con la app en español, los archivos enviados desde los paneles **Archivos** y **Portapapeles** de una máquina llegaban a una segunda carpeta, **Recibidos**, en vez de a la carpeta **Received** de la máquina.
 - Cuando el servicio tardaba más de tres minutos en contestar, una acción que esperaba detrás decía «La operación tardó demasiado; vuelve a intentarlo.» y aun así podía ocurrir después. Ya no.
+- Si tomabas el control de una máquina justo cuando terminaba un comando del agente, el aviso sobre la imagen podía seguir diciendo que el agente estaba trabajando, con **Tomar el control**, hasta que cambiara otra cosa.
 
 ## [1.6.1] - 2026-12-09
 

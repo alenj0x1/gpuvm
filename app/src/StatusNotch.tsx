@@ -23,7 +23,17 @@ export function liveText(item: StatusItem): string {
   };
   return (item.method === "input.act" && item.shape && byShape[item.shape]?.()) || (item.method && byMethod[item.method]?.()) || t("Working|live");
 }
-export interface StatusState { vm: string | null; items: StatusItem[]; placement: StatusPlacement }
+export interface StatusState { vm: string | null; items: StatusItem[]; placement: StatusPlacement; seq?: number }
+
+// The app sends from several threads: one that arrives after a newer one is dropped.
+function newestOnly(show: (s: StatusState | null) => void) {
+  let last = 0;
+  return (s: StatusState | null) => {
+    if ((s?.seq ?? last) < last) return;
+    last = s?.seq ?? last;
+    show(s);
+  };
+}
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
   if (!inTauri) return null;
@@ -135,16 +145,16 @@ export function StatusNotch() {
 
   useEffect(() => {
     const offs: (() => void)[] = [];
-    const take = (s: StatusState | null) => {
+    const take = newestOnly((s) => {
       if (s && s.items.length) { setState(s); window.setTimeout(() => setShown(true), 30); } else setShown(false);
-    };
+    });
     (async () => {
       if (!inTauri) { take(sample()); setUnder(new URLSearchParams(location.search).has("dock")); return; }
-      take(await invoke<StatusState | null>("status_state"));
       const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
       const w = getCurrentWebviewWindow();
       offs.push(await w.listen<StatusState | null>("status-notch", (e) => take(e.payload)));
       offs.push(await w.listen<{ under: boolean }>("status-place", (e) => setUnder(!!e.payload.under)));
+      take(await invoke<StatusState | null>("status_state"));
     })();
     return () => offs.forEach((f) => f());
   }, []);
@@ -187,9 +197,10 @@ export function PanelStatus({ vm }: { vm: string }) {
     }
     let off: (() => void) | undefined;
     (async () => {
-      setState(await invoke<StatusState | null>("status_state"));
       const { listen } = await import("@tauri-apps/api/event");
-      off = await listen<StatusState>("status-items", (e) => setState(e.payload));
+      const take = newestOnly(setState);
+      off = await listen<StatusState>("status-items", (e) => take(e.payload));
+      take(await invoke<StatusState | null>("status_state"));
     })();
     return () => off?.();
   }, []);
