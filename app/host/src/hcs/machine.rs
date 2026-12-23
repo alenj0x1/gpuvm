@@ -611,7 +611,7 @@ pub fn power_off_to_delete(m: &mut Machine) -> Result<(), String> {
 
 // The disk is never mounted after a power-off: the guest's agent turns automatic repair off again at its next boot.
 fn power_off_then(m: &mut Machine) -> Result<(), String> {
-    let _turn = crate::core::power::off_turn(&m.system_id());
+    let _turn = crate::core::power::off_turn(&m.system_id(), &m.name);
     let mut result = Ok(());
     if let Ok(sys) = ops::System::open(&m.system_id()) {
         if let Err(e) = sys.terminate() {

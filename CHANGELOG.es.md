@@ -14,7 +14,7 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ### Cambiado
 - El registro del servicio, que va en **Ajustes → Servicio → Guardar informe**, ahora dice cuándo se creó una máquina (para ti, para qué agente o desde la consola, con qué plantilla y cuánto tardó), cuándo falló una creación y por qué (como máximo 30 por hora de las que no pediste tú), y cuándo venció sin respuesta una solicitud o una entrega de un agente. Esas líneas nunca llevan el nombre de la máquina, el del archivo ni lo que el agente escribió en su solicitud, y nada que escriba un agente puede pasar por una línea del registro.
-- El registro del servicio dice de qué máquina habla cada línea por su identificador y no por su nombre, así una máquina que bloquees después no deja ahí su nombre. El registro de energía del informe sigue usando los nombres.
+- El registro del servicio y el de energía dicen de qué máquina habla cada línea por su identificador y no por su nombre, así una máquina que bloquees después no deja ahí su nombre.
 
 ### Corregido
 - Los controles vuelven a funcionar en las máquinas. Desde que el visor corre en su sandbox, Windows no le entrega ningún control; ahora la app de GpuVM los lee (los de Xbox y los que se presentan como uno, hasta cuatro) y se los pasa al visor, con vibración. Solo la máquina cuya imagen está al frente recibe lo que presionas.

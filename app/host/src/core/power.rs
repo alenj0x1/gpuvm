@@ -17,13 +17,26 @@ pub const WAIT: Duration = Duration::from_secs(300);
 pub const UP: Duration = Duration::from_secs(90);
 const OFF_WAIT: Duration = Duration::from_secs(120);
 
-pub fn log(message: &str) {
+const MAX_LINE: usize = 1000;
+
+/// One line in power.log about the machine called `name`.
+pub fn log(name: &str, says: &str) {
+    write(&line(crate::agent::id_of(name).as_deref(), name, says));
+}
+
+// By its id, as in host.log: a lock taken later hides the name. `says` can carry an error from inside the machine.
+fn line(id: Option<&str>, name: &str, says: &str) -> String {
+    super::plain::plain(&format!("VM {} {}", id.unwrap_or("without an id yet"), crate::creation::without(says, name)), MAX_LINE)
+}
+
+fn write(line: &str) {
     let dir = super::paths::program_data_gpuvm();
-    if !dir.exists() {
+    // As host.log: only into a folder nobody else can write. The tests' machines never go into this PC's log.
+    if cfg!(test) || !super::acl::root_is_protected(&dir) {
         return;
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("power.log")) {
-        let _ = writeln!(f, "{} {message}", super::time::local_iso(std::time::SystemTime::now()));
+        let _ = writeln!(f, "{} {line}", super::time::local_iso(std::time::SystemTime::now()));
     }
 }
 
@@ -85,10 +98,10 @@ fn hold(mutex_name: &str, wait: Duration) -> Turn {
 
 /// One power-off of a machine at a time, across the service's workers: turning off a disposable machine and its
 /// deletion once it is off otherwise both tear down what it held.
-pub fn off_turn(system_id: &str) -> Turn {
+pub fn off_turn(system_id: &str, name: &str) -> Turn {
     let turn = hold(&format!(r"Global\GpuVM.PowerOff.{system_id}"), OFF_WAIT);
     if turn.handle.is_some() && !turn.held {
-        log(&format!("{system_id}'s power-off went ahead after waiting {} s for another one", OFF_WAIT.as_secs()));
+        log(name, &format!("turns off after waiting {} s for another power-off of it", OFF_WAIT.as_secs()));
     }
     turn
 }
@@ -102,10 +115,10 @@ fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&s
     let held = turn.held;
     let waited = start.elapsed().as_secs();
     if waited >= 5 {
-        log(&format!("{name} waited {waited} s for another GPU machine's power change"));
+        log(name, &format!("waited {waited} s for another GPU machine's power change"));
     }
     if !held {
-        log(&format!("{name} went ahead after waiting {} s for another GPU machine's power change", wait.as_secs()));
+        log(name, &format!("went ahead after waiting {} s for another GPU machine's power change", wait.as_secs()));
         warn(&format!("Another machine on the GPU kept changing power for {} s; '{name}' goes ahead anyway.", wait.as_secs()));
     }
     turn
@@ -126,6 +139,12 @@ mod tests {
         });
         rx.recv().unwrap();
         t
+    }
+
+    #[test]
+    fn a_line_names_the_machine_by_its_id_and_stays_one_line() {
+        assert_eq!(line(Some("0afb"), "taxes", "didn't take the shutdown (Taxes: busy\n2026-12-23 VM x)"), "VM 0afb didn't take the shutdown (…: busy 2026-12-23 VM x)");
+        assert_eq!(line(None, "taxes", "waited 5 s"), "VM without an id yet waited 5 s");
     }
 
     #[test]

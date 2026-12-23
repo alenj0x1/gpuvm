@@ -202,13 +202,13 @@ fn stop_bounded(sw: &mut dyn Switch, name: &str, shutdown: Duration, off: Durati
     }
     if !shutdown.is_zero() {
         if let Err(e) = sw.ask_shutdown() {
-            crate::core::power::log(&format!("{name}'s agent didn't take the shutdown ({e})"));
+            crate::core::power::log(name, &format!("didn't take the shutdown ({e})"));
         }
         if wait_off(sw, shutdown) {
             return Ok(());
         }
         ctx.warning(&format!("Windows in '{name}' didn't shut down in {} s; it is turned off.", shutdown.as_secs()));
-        crate::core::power::log(&format!("{name} didn't shut down in {} s; turned off", shutdown.as_secs()));
+        crate::core::power::log(name, &format!("didn't shut down in {} s; turned off", shutdown.as_secs()));
     }
     sw.cut()?;
     if wait_off(sw, off) {

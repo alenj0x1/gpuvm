@@ -246,7 +246,7 @@ impl Disposables for Live {
     }
     fn shut_down(&self, name: &str) {
         if let Err(e) = broker::agent(name, "sys.power", json!({ "action": "shutdown" }), 15) {
-            crate::core::power::log(&format!("{name}'s agent didn't take the shutdown ({e})"));
+            crate::core::power::log(name, &format!("didn't take the shutdown ({e})"));
         }
     }
     fn remove(&mut self, name: &str, ctx: &mut Ctx) -> Result<(), String> {

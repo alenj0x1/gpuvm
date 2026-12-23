@@ -226,7 +226,7 @@ pub fn restart_machine(root: &Path, name: &str, ctx: &mut Ctx) -> Result<(), Str
     let again = m.isolated != want;
     let asked = if again { Err("network change".to_string()) } else { broker::agent(name, "sys.power", json!({ "action": "restart" }), 15).map(|_| ()) };
     if let Err(why) = asked {
-        power::log(&format!("{name} restarts by turning off and on: {why}"));
+        power::log(name, &format!("restarts by turning off and on: {why}"));
         transition(&m, true, ctx, |ctx| {
             stop_machine(root, name, !again)?;
             start_machine(root, name, ctx)
