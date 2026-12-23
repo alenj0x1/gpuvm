@@ -61,6 +61,17 @@ impl Desktop for Windows {
     }
 }
 
+/// Opens GpuVM on `machine` (a valid name). Closed, it starts as the person would start it: never with the administrator
+/// rights an elevated agent has. Open, a second one tells it and ends, with this process's own rights: without them,
+/// Windows wouldn't let it talk to a GpuVM the person runs as administrator.
+pub fn view(machine: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if Windows.app_runs() {
+        return std::process::Command::new(exe).args(["--view", machine]).spawn().map(drop).map_err(|e| e.to_string());
+    }
+    launch(&exe, &format!("--view {machine}"))
+}
+
 // Runs `exe` as the desktop's user, on its own: outside the agent's job, with none of its handles, its variables or its
 // administrator rights.
 fn launch(exe: &std::path::Path, args: &str) -> Result<(), String> {

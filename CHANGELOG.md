@@ -19,6 +19,7 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ### Fixed
 - Controllers work in the machines again. Since the viewer runs in its sandbox, Windows gives it no controller; the GpuVM app now reads them (Xbox controllers and those that act as one, up to four) and hands them to the viewer, with rumble. Only the machine whose picture is in front gets the input. What you pressed before leaving the picture never arrives later, and a button you are already holding as you come to it counts once you press it again.
 - When an agent asked for permission, offered a file or needed you while GpuVM was closed, nobody told you and the request expired in silence. GpuVM now starts in the tray, without opening its window or taking the focus, and shows its usual notification. Nothing is approved from there: you still answer in GpuVM.
+- With GpuVM closed, an agent that runs as administrator opened GpuVM as administrator too when it showed you a machine. GpuVM now opens as you would open it, without those rights.
 - What an agent had asked is withdrawn when you stop its session or it closes, instead of waiting and ending as expired; a stopped agent is told so.
 - The first start after an install no longer writes "viewer sandbox: The GpuVM service isn't running." in GpuVM's log: it waits for the service, which starts with the app, and writes it only when the service runs and still doesn't answer.
 - Some messages about agents and their requests, their machines, the lock and the network filters showed in English with the app in Spanish.
