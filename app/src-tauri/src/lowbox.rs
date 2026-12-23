@@ -714,8 +714,9 @@ mod tests {
         super::sandbox_name("gpuvm-lowbox-test").unwrap()
     }
 
-    // A console program in this sandbox ends at once (0xC0000142: no console for it there; the viewer is a GUI program
-    // and runs), but its process object keeps the token, mitigations and job these tests read.
+    // From an elevated process a console program ends at once in this sandbox (0xC0000142: its token has Administrators
+    // denied; the viewer is a windowed program and runs), but its process object keeps the token, mitigations and job
+    // these tests read.
     fn idle_child_in(sandbox: &str, tag: &str) -> super::LowChild {
         super::prepare(sandbox).unwrap();
         super::spawn_low(sandbox, &system32("waitfor.exe"), &["/t".into(), "5".into(), tag.into()], &[], &[]).expect("spawn")
@@ -960,7 +961,7 @@ mod tests {
         let _one = one_at_a_time();
         super::prepare(&test_sandbox()).unwrap();
         let mut pipe = super::ChildPipe::new(false).unwrap();
-        let child = super::spawn_low(&test_sandbox(), &system32("cmd.exe"), &["/c".into(), "exit".into()], &[], &[pipe.child]).expect("spawn");
+        let child = super::spawn_low(&test_sandbox(), &system32("rundll32.exe"), &[], &[], &[pipe.child]).expect("spawn");
         let mut flags = 0u32;
         // SAFETY: reads the flags of the pipe end this test owns.
         assert!(unsafe { windows_sys::Win32::Foundation::GetHandleInformation(pipe.child, &mut flags) } != 0);
@@ -970,9 +971,10 @@ mod tests {
         assert!(viewer_end.write_all(b"identity"));
         let started = std::time::Instant::now();
         while child.running() {
-            assert!(started.elapsed() < std::time::Duration::from_secs(20), "`cmd /c exit` still running after 20 s");
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "rundll32, which ends at once, still running after 20 s");
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        assert_eq!(child.exit_code(), Some(0), "a windowed program, as the viewer is, doesn't run in the sandbox");
         assert_eq!(pipe.read_written(&child, 1024).as_deref(), Some(&b"identity"[..]));
         assert!(viewer_end.write_all(b"too long"));
         assert_eq!(pipe.read_written(&child, 4), None, "more than the limit was taken");
