@@ -6,6 +6,11 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
+## [Sin publicar]
+
+### Corregido
+- Abrir una máquina, o la grabación que hace el agente de ella, justo después de que arrancara su Windows podía fallar con «Failed to initialize video capture/encoding. Is a display connected and turned on? (Error 503)», porque la pantalla de la máquina todavía no estaba lista. Ahora GpuVM espera un momento y la abre una vez más antes de mostrar el error.
+
 ## [1.6.1] - 2026-12-09
 
 ### Cambiado
