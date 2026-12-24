@@ -3,15 +3,17 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::mem::{size_of, size_of_val, ManuallyDrop};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::{Mutex, PoisonError};
 
-use windows::core::{Error, Result, BOOL, PWSTR};
+use windows::core::{Error, Result, BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};
+use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSFreeMemory, WTSQuerySessionInformationW, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS};
 use windows::Win32::System::StationsAndDesktops::{GetUserObjectInformationW, UOI_NAME};
@@ -91,6 +93,69 @@ pub static STARTING: Mutex<()> = Mutex::new(());
 pub fn start(command: &mut Command) -> std::io::Result<Child> {
     let _guard = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     command.spawn()
+}
+
+/// A job without a name, with these limits.
+pub fn job(limits: JOB_OBJECT_LIMIT) -> Result<Owned> {
+    // SAFETY: no pointers; the job is owned from here on.
+    let job = unsafe { Owned::own(CreateJobObjectW(None, PCWSTR::null())?) };
+    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    info.BasicLimitInformation.LimitFlags = limits;
+    // SAFETY: the structure this class takes, with its size.
+    unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const info).cast(), size_of_val(&info) as u32) }?;
+    Ok(job)
+}
+
+/// A program and everything it starts, which can be ended together. Dropping it ends nothing.
+pub struct Tree {
+    pub child: Child,
+    job: Owned,
+}
+
+impl Tree {
+    pub fn end(&self) {
+        // SAFETY: plain values; the job is open while `self` lives.
+        let _ = unsafe { TerminateJobObject(self.job.raw(), 1) };
+    }
+}
+
+/// `start`, in a job of its own: it is made suspended, so nothing it starts is out of it.
+pub fn start_tree(command: &mut Command) -> std::io::Result<Tree> {
+    let job = job(JOB_OBJECT_LIMIT_BREAKAWAY_OK)?;
+    let mut child = start(command.creation_flags(CREATE_SUSPENDED.0))?;
+    // SAFETY: plain values; both handles are open while their owners live.
+    let run = unsafe { AssignProcessToJobObject(job.raw(), HANDLE(child.as_raw_handle())) }.and_then(|()| resume(child.id()));
+    if let Err(e) = run {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e.into());
+    }
+    Ok(Tree { child, job })
+}
+
+/// Lets a process made suspended run. `Command` doesn't give its thread, so it is looked for; the process can't end, nor
+/// its id be another's, while its handle is open.
+fn resume(pid: u32) -> Result<()> {
+    // SAFETY: plain values; the snapshot is owned from here on.
+    let all = unsafe { Owned::own(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?) };
+    let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    let mut resumed = false;
+    // SAFETY: an open snapshot, and a structure with its size that outlives the call.
+    let mut more = unsafe { Thread32First(all.raw(), &mut entry) };
+    while more.is_ok() {
+        if entry.th32OwnerProcessID == pid {
+            // SAFETY: plain values; the thread is owned from here on.
+            let thread = unsafe { Owned::own(OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID)?) };
+            // SAFETY: plain values; the handle is open while `thread` lives.
+            if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
+                return Err(Error::from_thread());
+            }
+            resumed = true;
+        }
+        // SAFETY: as in the first one.
+        more = unsafe { Thread32Next(all.raw(), &mut entry) };
+    }
+    if resumed { Ok(()) } else { Err(ERROR_NOT_FOUND.into()) }
 }
 
 /// Puts a process made suspended in a job and lets it run, by its first thread. It is ended if either fails.

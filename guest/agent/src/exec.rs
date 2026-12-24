@@ -121,8 +121,7 @@ pub fn exec_run(p: &Value, id: u64) -> CallResult {
     for h in [&in_w, &out_r, &err_r] {
         let _ = h.stop_inheriting();
     }
-    // SAFETY: no pointers; the job is owned from here on.
-    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()).map(|h| Owned::own(h)) }.map_err(|e| ("internal", format!("job: {e}")))?;
+    let job = crate::win::job(JOB_OBJECT_LIMIT::default()).map_err(|e| ("internal", format!("job: {e}")))?;
     let t0 = Instant::now();
     let mut pi = PROCESS_INFORMATION::default();
     // exactly these three handles are inherited, never the helper's pipes to the service or another exec.run's

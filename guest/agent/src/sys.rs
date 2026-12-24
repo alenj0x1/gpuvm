@@ -56,14 +56,14 @@ pub fn handle(method: &str, params: &Value, blob: Option<Vec<u8>>) -> Reply {
             // Whole files up to 16 MiB, or a piece of a bigger one with "offset" (and "length", at most 16 MiB).
             use std::io::{Seek, SeekFrom};
             let path = checked_path(params["path"].as_str().ok_or_else(|| bad("path is required"))?)?;
-            let size = std::fs::metadata(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?.len();
+            let mut f = crate::plainfile::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
+            let size = f.metadata().map_err(|e| failed(format!("{}: {e}", path.display())))?.len();
             let offset = params["offset"].as_u64();
             let length = match offset {
                 None if size as usize > MAX_FILE => return Err(bad(format!("{} is over 16 MiB; read it in pieces with offset", path.display()))),
                 None => size,
                 Some(o) => params["length"].as_u64().unwrap_or(MAX_FILE as u64).min(MAX_FILE as u64).min(size.saturating_sub(o)),
             };
-            let mut f = std::fs::File::open(&path).map_err(|e| failed(format!("{}: {e}", path.display())))?;
             f.seek(SeekFrom::Start(offset.unwrap_or(0))).map_err(|e| failed(format!("{}: {e}", path.display())))?;
             let mut bytes = Vec::with_capacity(length as usize);
             f.take(length).read_to_end(&mut bytes).map_err(|e| failed(format!("{}: {e}", path.display())))?;
@@ -74,17 +74,10 @@ pub fn handle(method: &str, params: &Value, blob: Option<Vec<u8>>) -> Reply {
             use std::io::{Seek, SeekFrom, Write};
             let path = checked_path(params["path"].as_str().ok_or_else(|| bad("path is required"))?)?;
             let bytes = blob.ok_or_else(|| bad("the file comes as the request's blob"))?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| failed(format!("{}: {e}", dir.display())))?;
-            }
-            match params["offset"].as_u64() {
-                None => std::fs::write(&path, &bytes).map_err(|e| failed(format!("{}: {e}", path.display())))?,
-                Some(o) => {
-                    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(o == 0).open(&path)
-                        .map_err(|e| failed(format!("{}: {e}", path.display())))?;
-                    f.seek(SeekFrom::Start(o)).and_then(|_| f.write_all(&bytes)).map_err(|e| failed(format!("{}: {e}", path.display())))?;
-                }
-            }
+            let offset = params["offset"].as_u64().unwrap_or(0);
+            crate::plainfile::create(&path, offset == 0)
+                .and_then(|mut f| f.seek(SeekFrom::Start(offset)).and_then(|_| f.write_all(&bytes)))
+                .map_err(|e| failed(format!("{}: {e}", path.display())))?;
             Ok((json!({ "bytes": bytes.len() }), None))
         }
         "sys.power" => {
@@ -224,15 +217,15 @@ fn exec(params: &Value) -> Reply {
         cmd.current_dir(checked_path(cwd)?);
     }
     let start = Instant::now();
-    let mut child = crate::win::start(&mut cmd).map_err(|e| failed(format!("{}: {e}", file.display())))?;
-    let (out, err) = (Output::of(child.stdout.take()), Output::of(child.stderr.take()));
+    let mut tree = crate::win::start_tree(&mut cmd).map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let (out, err) = (Output::of(tree.child.stdout.take()), Output::of(tree.child.stderr.take()));
     let status = loop {
-        if let Some(s) = child.try_wait().map_err(|e| failed(e.to_string()))? {
+        if let Some(s) = tree.child.try_wait().map_err(|e| failed(e.to_string()))? {
             break Some(s);
         }
         if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
+            tree.end();
+            let _ = tree.child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -334,6 +327,18 @@ mod tests {
         let (r, _) = handle("sys.exec", &json!({ "file": "cmd.exe", "args": ["/c", "ping", "-n", "5", "127.0.0.1"], "timeoutMs": 300 }), None).unwrap();
         assert_eq!(r["timedOut"], json!(true));
         assert!(handle("sys.exec", &json!({ "file": "cmd.exe", "args": [1] }), None).is_err());
+    }
+
+    #[test]
+    fn a_timeout_ends_what_the_program_started_too() {
+        // the child writes the file after the timeout, if it is still there to do it
+        let late = std::env::temp_dir().join(format!("gpuvm-sys-late-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&late);
+        let inner = format!("ping -n 3 127.0.0.1 >nul & echo late> {}", late.display());
+        let (r, _) = handle("sys.exec", &json!({ "file": "cmd.exe", "args": ["/c", "cmd.exe", "/c", inner], "timeoutMs": 500 }), None).unwrap();
+        assert_eq!(r["timedOut"], json!(true));
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!late.exists(), "what it started went on after the timeout");
     }
 
     #[test]

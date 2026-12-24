@@ -78,14 +78,7 @@ impl Drop for Environment {
 
 /// The job that ends the helper with the service, and lets what `exec.run` starts out of it.
 fn helper_job() -> Result<Owned, String> {
-    // SAFETY: no pointers; the job is owned from here on.
-    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()).map(|h| Owned::own(h)) }.map_err(|e| format!("job {e}"))?;
-    let mut lim = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-    // SAFETY: the structure this class takes, with its size.
-    unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const lim).cast(), std::mem::size_of_val(&lim) as u32) }
-        .map_err(|e| format!("job limits {e}"))?;
-    Ok(job)
+    crate::win::job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK).map_err(|e| format!("job {e}"))
 }
 
 pub fn launch(exe: &std::path::Path, session: u32) -> Result<Helper, String> {
