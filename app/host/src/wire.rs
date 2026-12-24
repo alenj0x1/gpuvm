@@ -13,21 +13,24 @@ pub const MAX_BLOB: usize = 16 * 1024 * 1024;
 pub const MAX_HELLO: usize = 1024;
 const MAC_SUFFIX: usize = 40;
 
-pub fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+fn hash(algorithm: BCRYPT_ALG_HANDLE, key: Option<&[u8]>, data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    let status = unsafe {
-        BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE, key.as_ptr(), key.len() as u32, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32)
-    };
+    // Windows refuses a key for plain SHA-256, even an empty one.
+    let (key, key_len) = key.map_or((std::ptr::null(), 0), |k| (k.as_ptr(), k.len() as u32));
+    // SAFETY: one of Windows' constant handles, two inputs with their lengths (or no key) and room for the 32 bytes of
+    // a SHA-256.
+    let status = unsafe { BCryptHash(algorithm, key, key_len, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), out.len() as u32) };
     // Never continue with an all-zero MAC: that would accept anything.
     assert!(status == 0, "BCryptHash failed: {status:#x}");
     out
 }
 
+pub fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+    hash(BCRYPT_HMAC_SHA256_ALG_HANDLE, Some(key), data)
+}
+
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
-    assert!(status == 0, "BCryptHash failed: {status:#x}");
-    out
+    hash(BCRYPT_SHA256_ALG_HANDLE, None, data)
 }
 
 pub fn describe_blob(obj: &mut Map<String, Value>, blob: &[u8]) {
@@ -49,6 +52,7 @@ pub fn check_blob(obj: &Map<String, Value>, blob: &[u8]) -> Result<(), String> {
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0u8; N];
+    // SAFETY: no algorithm, as the flag asks, and a buffer of ours with its length.
     let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), N as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     assert!(status == 0, "BCryptGenRandom failed: {status:#x}");
     bytes
