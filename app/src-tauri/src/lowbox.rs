@@ -62,12 +62,28 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn from_wide(p: *const u16) -> String {
-    // SAFETY: a NUL-terminated string returned by Windows.
-    unsafe {
-        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
+/// # Safety
+/// `p` points at UTF-16 text that ends in a NUL and doesn't change during the call.
+unsafe fn from_wide(p: *const u16) -> String {
+    // SAFETY: reads up to the NUL the caller promises.
+    let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
+    // SAFETY: the same text, up to its NUL.
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) })
+}
+
+/// # Safety
+/// `sid` is null or points at a whole SID, alive during the call.
+unsafe fn sid_text(sid: *mut core::ffi::c_void) -> Option<String> {
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: the caller's SID (a null is refused by Windows); the text it allocates is freed below.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return None;
     }
+    // SAFETY: the NUL-terminated text just made.
+    let s = unsafe { from_wide(text) };
+    // SAFETY: the same text, freed once; `s` is a copy.
+    unsafe { LocalFree(text.cast()) };
+    Some(s)
 }
 
 /// A SID from FreeSid's allocator (AppContainer APIs) or LocalFree's (string conversion).
@@ -83,28 +99,15 @@ impl Sid {
         (unsafe { ConvertStringSidToSidW(wide(text).as_ptr(), &mut ptr) } != 0).then_some(Sid { ptr, local: true })
     }
     fn text(&self) -> Option<String> {
-        let mut text: *mut u16 = std::ptr::null_mut();
-        // SAFETY: a valid SID; the string is freed below.
-        if unsafe { ConvertSidToStringSidW(self.ptr, &mut text) } == 0 {
-            return None;
-        }
-        let s = from_wide(text);
-        // SAFETY: allocated by ConvertSidToStringSidW.
-        unsafe { LocalFree(text.cast()) };
-        Some(s)
+        // SAFETY: the SID this value owns.
+        unsafe { sid_text(self.ptr) }
     }
 }
 
 impl Drop for Sid {
     fn drop(&mut self) {
-        // SAFETY: owned SID, freed once with its allocator's function.
-        unsafe {
-            if self.local {
-                LocalFree(self.ptr.cast());
-            } else {
-                FreeSid(self.ptr);
-            }
-        }
+        // SAFETY: owned SID (or a null, which both take), freed once with its allocator's function.
+        unsafe { if self.local { LocalFree(self.ptr.cast()) } else { FreeSid(self.ptr) } };
     }
 }
 
@@ -193,28 +196,30 @@ pub fn sandboxes_on_pc() -> Vec<String> {
     const MAPPINGS: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings";
     let mut out = Vec::new();
     let mut key: HKEY = std::ptr::null_mut();
-    // SAFETY: opens, reads and closes a key of this user's own hive; every buffer outlives the call that fills it.
-    unsafe {
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(MAPPINGS).as_ptr(), 0, KEY_READ, &mut key) != 0 {
-            return out;
-        }
-        for index in 0.. {
-            let mut sid = [0u16; 256];
-            let mut len = sid.len() as u32;
-            if RegEnumKeyExW(key, index, sid.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) != 0 {
-                break;
-            }
-            let mut moniker = [0u16; 256];
-            let mut size = (moniker.len() * 2) as u32;
-            if RegGetValueW(key, sid.as_ptr(), wide("Moniker").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), moniker.as_mut_ptr().cast(), &mut size) == 0 {
-                let name = from_wide(moniker.as_ptr());
-                if is_sandbox(&name) {
-                    out.push(name);
-                }
-            }
-        }
-        RegCloseKey(key);
+    // SAFETY: a NUL-terminated name, and a pointer of ours for the key.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, wide(MAPPINGS).as_ptr(), 0, KEY_READ, &mut key) } != 0 {
+        return out;
     }
+    for index in 0.. {
+        let mut sid = [0u16; 256];
+        let mut len = sid.len() as u32;
+        // SAFETY: the open key and a buffer of `len` characters, which gets the name with its NUL; the rest isn't asked for.
+        if unsafe { RegEnumKeyExW(key, index, sid.as_mut_ptr(), &mut len, std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
+            break;
+        }
+        let mut moniker = [0u16; 256];
+        let mut size = (moniker.len() * 2) as u32;
+        // SAFETY: the open key, NUL-terminated names and a buffer of `size` bytes.
+        if unsafe { RegGetValueW(key, sid.as_ptr(), wide("Moniker").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), moniker.as_mut_ptr().cast(), &mut size) } == 0 {
+            // SAFETY: a text read with RegGetValueW always ends in a NUL.
+            let name = unsafe { from_wide(moniker.as_ptr()) };
+            if is_sandbox(&name) {
+                out.push(name);
+            }
+        }
+    }
+    // SAFETY: the key opened above, closed once.
+    unsafe { RegCloseKey(key) };
     out
 }
 
@@ -259,7 +264,8 @@ fn container_folder(sid: &str) -> Option<PathBuf> {
     if unsafe { GetAppContainerFolderPath(wide(sid).as_ptr(), &mut path) } != 0 || path.is_null() {
         return None;
     }
-    let folder = PathBuf::from(from_wide(path));
+    // SAFETY: the NUL-terminated text just made.
+    let folder = PathBuf::from(unsafe { from_wide(path) });
     // SAFETY: allocated by GetAppContainerFolderPath.
     unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(path.cast()) };
     Some(folder)
@@ -311,8 +317,9 @@ fn quote(arg: &str) -> String {
 }
 
 struct Handle(HANDLE);
-// SAFETY: kernel object handles can be used from any thread; each is closed once, on drop.
+// SAFETY: a kernel handle belongs to the process, not to the thread that opened it, and only its owner closes it.
 unsafe impl Send for Handle {}
+// SAFETY: the same; sharing it shares only its value.
 unsafe impl Sync for Handle {}
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -355,16 +362,18 @@ impl LowChild {
     }
 }
 
-unsafe fn viewer_job() -> Option<Handle> {
-    let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-    if job.is_null() {
+fn viewer_job() -> Option<Handle> {
+    // SAFETY: no name nor attributes; the job is owned by Handle from here on.
+    let job = Handle(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
+    if job.0.is_null() {
         return None;
     }
-    let job = Handle(job);
-    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+    // SAFETY: a structure of numbers, for which zeros are valid.
+    let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
     limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == 0 {
+    // SAFETY: the structure this kind of information asks for, with its size.
+    if unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), std::mem::size_of_val(&limits) as u32) } == 0 {
         return None;
     }
     // Not USER handles or global atoms: the picture's window is owned by the app's (GWLP_HWNDPARENT) and the drag
@@ -373,15 +382,17 @@ unsafe fn viewer_job() -> Option<Handle> {
         UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
             | JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_READCLIPBOARD,
     };
-    if SetInformationJobObject(job.0, JobObjectBasicUIRestrictions, (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(), std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32) == 0 {
+    // SAFETY: the same, for this other kind.
+    if unsafe { SetInformationJobObject(job.0, JobObjectBasicUIRestrictions, (&raw const ui).cast(), std::mem::size_of_val(&ui) as u32) } == 0 {
         return None;
     }
     Some(job)
 }
 
 // What CreateProcess reads through the attribute list: kept alive (and in place) until the process exists.
-struct Attributes {
+struct Attributes<'a> {
     buffer: Vec<usize>,
+    _package: std::marker::PhantomData<&'a Sid>,
     _policy: Box<u64>,
     _capabilities: Box<SECURITY_CAPABILITIES>,
     _capability_list: Vec<SID_AND_ATTRIBUTES>,
@@ -389,14 +400,16 @@ struct Attributes {
     _handles: Box<[HANDLE]>,
 }
 
-impl Attributes {
-    unsafe fn new(package: &Sid, inherit: &[HANDLE]) -> Option<Attributes> {
+impl Attributes<'_> {
+    fn new<'a>(package: &'a Sid, inherit: &[HANDLE]) -> Option<Attributes<'a>> {
         let count = if inherit.is_empty() { 2 } else { 3 };
         let mut size = 0usize;
-        InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &mut size);
+        // SAFETY: without a list it only says the size it needs.
+        unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), count, 0, &mut size) };
         let mut buffer = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
         let list = buffer.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        if InitializeProcThreadAttributeList(list, count, 0, &mut size) == 0 {
+        // SAFETY: the buffer holds at least `size` bytes, aligned as a pointer.
+        if unsafe { InitializeProcThreadAttributeList(list, count, 0, &mut size) } == 0 {
             return None;
         }
         let capability_sids: Vec<Sid> = CAPABILITIES.iter().filter_map(|c| Sid::from_string(c)).collect();
@@ -409,13 +422,18 @@ impl Attributes {
         });
         let policy = Box::new(VIEWER_MITIGATIONS);
         let handles: Box<[HANDLE]> = inherit.to_vec().into_boxed_slice();
-        let mut attributes = Attributes { buffer, _policy: policy, _capabilities: capabilities, _capability_list: capability_list, _capability_sids: capability_sids, _handles: handles };
+        let mut attributes = Attributes { buffer, _package: std::marker::PhantomData, _policy: policy, _capabilities: capabilities, _capability_list: capability_list, _capability_sids: capability_sids, _handles: handles };
         let list = attributes.list();
+        let put = |attribute: u32, value: *const core::ffi::c_void, size: usize| {
+            // SAFETY: a list made above with room for `count` attributes; the values are the ones `attributes` keeps in
+            // place, on the heap, for as long as the list.
+            unsafe { UpdateProcThreadAttribute(list, 0, attribute as usize, value, size, std::ptr::null_mut(), std::ptr::null()) != 0 }
+        };
         let mut ok = attributes._capability_sids.len() == CAPABILITIES.len();
-        ok &= UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize, (&*attributes._capabilities as *const SECURITY_CAPABILITIES).cast(), std::mem::size_of::<SECURITY_CAPABILITIES>(), std::ptr::null_mut(), std::ptr::null()) != 0;
-        ok &= UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize, (&*attributes._policy as *const u64).cast(), std::mem::size_of::<u64>(), std::ptr::null_mut(), std::ptr::null()) != 0;
+        ok &= put(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, (&raw const *attributes._capabilities).cast(), std::mem::size_of::<SECURITY_CAPABILITIES>());
+        ok &= put(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, (&raw const *attributes._policy).cast(), std::mem::size_of::<u64>());
         if !attributes._handles.is_empty() {
-            ok &= UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, attributes._handles.as_ptr().cast(), std::mem::size_of_val(&*attributes._handles), std::ptr::null_mut(), std::ptr::null()) != 0;
+            ok &= put(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, attributes._handles.as_ptr().cast(), std::mem::size_of_val(&*attributes._handles));
         }
         ok.then_some(attributes)
     }
@@ -424,7 +442,7 @@ impl Attributes {
     }
 }
 
-impl Drop for Attributes {
+impl Drop for Attributes<'_> {
     fn drop(&mut self) {
         // SAFETY: initialized in new() (a value is only built after that succeeded).
         unsafe { DeleteProcThreadAttributeList(self.list()) };
@@ -435,16 +453,12 @@ fn token_user(token: HANDLE) -> Option<String> {
     use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
     let mut buf = vec![0usize; 64];
     let mut len = 0u32;
-    // SAFETY: a token opened with TOKEN_QUERY and a buffer of the given size; the SID is copied out as text.
-    unsafe {
-        if GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * std::mem::size_of::<usize>()) as u32, &mut len) == 0 {
-            return None;
-        }
-        let user = Sid { ptr: (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid, local: false };
-        let text = user.text();
-        std::mem::forget(user);
-        text
+    // SAFETY: a buffer of the given size.
+    if unsafe { GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), std::mem::size_of_val(&*buf) as u32, &mut len) } == 0 {
+        return None;
     }
+    // SAFETY: TokenUser answers a TOKEN_USER, for which the buffer is aligned, and its SID is in the same buffer.
+    unsafe { sid_text((*(buf.as_ptr() as *const TOKEN_USER)).User.Sid) }
 }
 
 /// A security descriptor made from SDDL, freed on drop.
@@ -519,73 +533,88 @@ pub fn spawn_low(sandbox: &str, exe: &Path, args: &[String], env: &[(&str, &str)
     let package = package(checked(sandbox)?)?;
     let data = viewer_data(sandbox).ok_or("The viewer's sandbox for this machine isn't ready: open the machine from GpuVM's window.")?;
     let temp = data.join("Temp");
-    // SAFETY: standard token, job and process calls; every handle and SID is released below.
-    unsafe {
-        let mut own: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &mut own) == 0 {
-            return Err(fail());
-        }
-        let own = Handle(own);
-        let admins = Sid::from_string(ADMINISTRATORS).ok_or_else(fail)?;
-        let deny = SID_AND_ATTRIBUTES { Sid: admins.ptr, Attributes: 0 };
-        let mut low: HANDLE = std::ptr::null_mut();
-        if CreateRestrictedToken(own.0, DISABLE_MAX_PRIVILEGE, 1, &deny, 0, std::ptr::null(), 0, std::ptr::null(), &mut low) == 0 {
-            return Err(fail());
-        }
-        let low = Handle(low);
-        let level = Sid::from_string(LOW).ok_or_else(fail)?;
-        let label = LabelWithRoom {
-            label: TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.ptr, Attributes: SE_GROUP_INTEGRITY } },
-            _sid: [0; SECURITY_MAX_SID_SIZE as usize],
-        };
-        if SetTokenInformation(low.0, TokenIntegrityLevel, (&raw const label).cast(), (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + GetLengthSid(level.ptr) as usize) as u32) == 0 {
-            return Err(fail());
-        }
-
-        let block = environment(env, &temp.to_string_lossy(), &data.to_string_lossy());
-        let exe_text = exe.to_string_lossy().into_owned();
-        let line = std::iter::once(quote(&exe_text)).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ");
-        let mut line = wide(&line);
-        let dir = exe.parent().map(|d| wide(&d.to_string_lossy())).unwrap_or_else(|| wide("."));
-        let mut attributes = Attributes::new(&package, inherit).ok_or_else(fail)?;
-        let mut si: STARTUPINFOEXW = std::mem::zeroed();
-        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        si.lpAttributeList = attributes.list();
-        let job = viewer_job().ok_or_else(fail)?;
-        let user = token_user(own.0).ok_or_else(fail)?;
-        let package_text = package.text().ok_or_else(fail)?;
-        let process_sd = Descriptor::new(&process_sddl(&user, &package_text)).ok_or_else(fail)?;
-        let thread_sd = Descriptor::new(&thread_sddl(&user, &package_text)).ok_or_else(fail)?;
-        let (process_sa, thread_sa) = (process_sd.attributes(), thread_sd.attributes());
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        // The handles are inheritable only for the length of this call (the handle list keeps any other out of it):
-        // a program another thread starts meanwhile could take a copy, but never at any other moment.
-        let _one = SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
-        for &h in inherit {
-            if SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
-                inherit.iter().for_each(|&h| { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0); });
-                return Err(fail());
-            }
-        }
-        // Suspended until it is in the job: it never runs a single instruction outside it.
-        let created = CreateProcessAsUserW(low.0, wide(&exe_text).as_ptr(), line.as_mut_ptr(), &process_sa, &thread_sa, (!inherit.is_empty()) as _,
-            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, block.as_ptr().cast(), dir.as_ptr(),
-            (&si as *const STARTUPINFOEXW).cast::<STARTUPINFOW>(), &mut pi);
-        let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        inherit.iter().for_each(|&h| { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0); });
-        drop(_one);
-        if created == 0 {
-            return Err(format!("{} (error {error})", fail()));
-        }
-        drop(attributes);
-        let thread = Handle(pi.hThread);
-        let child = LowChild { pid: pi.dwProcessId, tid: pi.dwThreadId, process: Handle(pi.hProcess), _job: job };
-        if AssignProcessToJobObject(child._job.0, child.process.0) == 0 || ResumeThread(thread.0) == u32::MAX {
-            child.kill();
-            return Err(fail());
-        }
-        Ok(child)
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: this process, whose handle isn't closed, and a pointer of ours for the token.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &mut own) } == 0 {
+        return Err(fail());
     }
+    let own = Handle(own);
+    let low = low_token(&own).ok_or_else(fail)?;
+
+    let block = environment(env, &temp.to_string_lossy(), &data.to_string_lossy());
+    let exe_text = exe.to_string_lossy().into_owned();
+    let line = std::iter::once(quote(&exe_text)).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ");
+    let mut line = wide(&line);
+    let dir = exe.parent().map(|d| wide(&d.to_string_lossy())).unwrap_or_else(|| wide("."));
+    let mut attributes = Attributes::new(&package, inherit).ok_or_else(fail)?;
+    // SAFETY: a structure of numbers, handles and pointers, for which zeros are valid.
+    let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    si.lpAttributeList = attributes.list();
+    let job = viewer_job().ok_or_else(fail)?;
+    let user = token_user(own.0).ok_or_else(fail)?;
+    let package_text = package.text().ok_or_else(fail)?;
+    let process_sd = Descriptor::new(&process_sddl(&user, &package_text)).ok_or_else(fail)?;
+    let thread_sd = Descriptor::new(&thread_sddl(&user, &package_text)).ok_or_else(fail)?;
+    let (process_sa, thread_sa) = (process_sd.attributes(), thread_sd.attributes());
+    let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
+    // The handles are inheritable only for the length of this call (the handle list keeps any other out of it):
+    // a program another thread starts meanwhile could take a copy, but never at any other moment.
+    let _one = SPAWNING.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: only a flag of handles the caller holds during this call; a closed one is refused.
+    let mark = |h: HANDLE, flags: u32| unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, flags) } != 0;
+    let unmark = || inherit.iter().for_each(|&h| { mark(h, 0); });
+    if !inherit.iter().all(|&h| mark(h, HANDLE_FLAG_INHERIT)) {
+        unmark();
+        return Err(fail());
+    }
+    // Suspended until it is in the job: it never runs a single instruction outside it.
+    // SAFETY: an open token, NUL-terminated texts (the command line in memory Windows may write), an environment block in
+    // UTF-16 and extended startup information, as the flags say; what they, the attribute list and the descriptors
+    // point at is alive through the call.
+    let created = unsafe {
+        CreateProcessAsUserW(low.0, wide(&exe_text).as_ptr(), line.as_mut_ptr(), &process_sa, &thread_sa, (!inherit.is_empty()) as _,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, block.as_ptr().cast(), dir.as_ptr(),
+            (&raw const si).cast::<STARTUPINFOW>(), &mut pi)
+    };
+    let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+    unmark();
+    drop(_one);
+    if created == 0 {
+        return Err(format!("{} (error {error})", fail()));
+    }
+    drop(attributes);
+    let thread = Handle(pi.hThread);
+    let child = LowChild { pid: pi.dwProcessId, tid: pi.dwThreadId, process: Handle(pi.hProcess), _job: job };
+    // SAFETY: the job and the process are open, and the process hasn't run yet.
+    let held = unsafe { AssignProcessToJobObject(child._job.0, child.process.0) } != 0;
+    // SAFETY: its first thread, still open.
+    if !held || unsafe { ResumeThread(thread.0) } == u32::MAX {
+        child.kill();
+        return Err(fail());
+    }
+    Ok(child)
+}
+
+// This process's token without its privileges, with Administrators only to deny, and at Low integrity.
+fn low_token(own: &Handle) -> Option<Handle> {
+    let admins = Sid::from_string(ADMINISTRATORS)?;
+    let deny = SID_AND_ATTRIBUTES { Sid: admins.ptr, Attributes: 0 };
+    let mut low: HANDLE = std::ptr::null_mut();
+    // SAFETY: an open token, one group to deny, whose SID is alive, and a pointer of ours for the new token.
+    if unsafe { CreateRestrictedToken(own.0, DISABLE_MAX_PRIVILEGE, 1, &deny, 0, std::ptr::null(), 0, std::ptr::null(), &mut low) } == 0 {
+        return None;
+    }
+    let low = Handle(low);
+    let level = Sid::from_string(LOW)?;
+    let label = LabelWithRoom {
+        label: TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.ptr, Attributes: SE_GROUP_INTEGRITY } },
+        _sid: [0; SECURITY_MAX_SID_SIZE as usize],
+    };
+    // SAFETY: the SID made above.
+    let size = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + unsafe { GetLengthSid(level.ptr) };
+    // SAFETY: the structure this kind of information asks for, in at least `size` bytes of memory; its SID is alive.
+    (unsafe { SetTokenInformation(low.0, TokenIntegrityLevel, (&raw const label).cast(), size) } != 0).then_some(low)
 }
 
 /// A one-way anonymous pipe for the viewer: `child` is the end it gets (spawn_low makes it inheritable only while it
@@ -903,27 +932,20 @@ mod tests {
         unsafe {
             let mut token = std::ptr::null_mut();
             assert!(OpenProcessToken(child.handle(), TOKEN_QUERY, &mut token) != 0);
-            let mut buf = vec![0u8; 8192];
+            let mut buf = vec![0u64; 1024];
             let mut len = 0u32;
-            assert!(GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), buf.len() as u32, &mut len) != 0);
+            assert!(GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), std::mem::size_of_val(&*buf) as u32, &mut len) != 0);
             let sid = (*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL)).Label.Sid;
             assert_eq!(*GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) as u32 - 1), 0x1000, "not Low");
-            assert!(GetTokenInformation(token, TokenIsAppContainer, buf.as_mut_ptr().cast(), buf.len() as u32, &mut len) != 0);
+            assert!(GetTokenInformation(token, TokenIsAppContainer, buf.as_mut_ptr().cast(), std::mem::size_of_val(&*buf) as u32, &mut len) != 0);
             assert_eq!(*(buf.as_ptr() as *const u32), 1, "not an AppContainer");
-            assert!(GetTokenInformation(token, TokenAppContainerSid, buf.as_mut_ptr().cast(), buf.len() as u32, &mut len) != 0);
-            let container = super::Sid { ptr: (*(buf.as_ptr() as *const TOKEN_APPCONTAINER_INFORMATION)).TokenAppContainer, local: false };
-            assert_eq!(container.text().unwrap(), package);
-            std::mem::forget(container);
-            assert!(GetTokenInformation(token, TokenCapabilities, buf.as_mut_ptr().cast(), buf.len() as u32, &mut len) != 0);
+            assert!(GetTokenInformation(token, TokenAppContainerSid, buf.as_mut_ptr().cast(), std::mem::size_of_val(&*buf) as u32, &mut len) != 0);
+            assert_eq!(super::sid_text((*(buf.as_ptr() as *const TOKEN_APPCONTAINER_INFORMATION)).TokenAppContainer).unwrap(), package);
+            assert!(GetTokenInformation(token, TokenCapabilities, buf.as_mut_ptr().cast(), std::mem::size_of_val(&*buf) as u32, &mut len) != 0);
             let groups = &*(buf.as_ptr() as *const TOKEN_GROUPS);
-            let caps: Vec<String> = std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize).iter().map(|g| {
-                let s = super::Sid { ptr: g.Sid, local: false };
-                let t = s.text().unwrap();
-                std::mem::forget(s);
-                t
-            }).collect();
+            let caps: Vec<String> = std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize).iter().map(|g| super::sid_text(g.Sid).unwrap()).collect();
             assert_eq!(caps, ["S-1-15-3-1", "S-1-15-3-3"], "capabilities beyond internetClient and privateNetworkClientServer");
-            assert!(GetTokenInformation(token, TokenPrivileges, buf.as_mut_ptr().cast(), buf.len() as u32, &mut len) != 0);
+            assert!(GetTokenInformation(token, TokenPrivileges, buf.as_mut_ptr().cast(), std::mem::size_of_val(&*buf) as u32, &mut len) != 0);
             assert!((*(buf.as_ptr() as *const TOKEN_PRIVILEGES)).PrivilegeCount <= 1, "privileges kept");
             windows_sys::Win32::Foundation::CloseHandle(token);
         }
