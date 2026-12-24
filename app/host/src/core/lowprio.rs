@@ -81,7 +81,7 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
         }
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
         if CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_SUSPENDED | CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS,
             std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 {
             return Err(format!("Couldn't start {program}: {}", std::io::Error::last_os_error()));

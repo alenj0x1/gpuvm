@@ -341,7 +341,7 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         si.hStdError = nul.0;
         si.lpDesktop = desktop.as_mut_ptr();
         let mut cmd = wide(&format!("\"{}\" worker", exe.display()));
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
         let ok = CreateProcessAsUserW(token.0, wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.as_mut_ptr().cast(), wide_path(&code).as_ptr(), &si, &mut pi);
         if ok == 0 {

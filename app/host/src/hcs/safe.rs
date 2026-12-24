@@ -429,7 +429,7 @@ fn copy_data(from: &Handle, to: &Handle, what: &str, copied: &mut Copied, progre
         progress(copied.bytes);
     }
     // The file's times and plain attributes, like robocopy /COPY:DAT.
-    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let mut basic = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: 0 };
     let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
     if unsafe { GetFileInformationByHandleEx(from.0, FileBasicInfo, (&mut basic as *mut FILE_BASIC_INFO).cast(), size) } != 0 {
         basic.ChangeTime = 0;
@@ -449,7 +449,7 @@ fn is_link_tag(tag: u32) -> bool {
 }
 
 fn reparse_tag(h: &Handle) -> Result<u32, String> {
-    let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
     let size = std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
     if unsafe { GetFileInformationByHandleEx(h.0, FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size) } == 0 {
         return Err(format!("read a reparse tag: {}", std::io::Error::last_os_error()));
@@ -490,8 +490,9 @@ fn open_source(parent: &Handle, name: &[u16], attrs: u32, folder: bool) -> Resul
 const STICKY_ATTRIBUTES: u32 = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
 
 fn set_attributes(h: &Handle, attrs: u32) -> Result<(), String> {
-    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
-    basic.FileAttributes = if attrs == 0 { FILE_ATTRIBUTE_NORMAL } else { attrs };
+    let attributes = if attrs == 0 { FILE_ATTRIBUTE_NORMAL } else { attrs };
+    // A time of 0 leaves the file's own.
+    let basic = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: attributes };
     let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
     if unsafe { SetFileInformationByHandle(h.0, FileBasicInfo, (&basic as *const FILE_BASIC_INFO).cast(), size) } == 0 {
         return Err(format!("set attributes: {}", std::io::Error::last_os_error()));
