@@ -8,7 +8,7 @@ use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::*;
 
-use super::Handle;
+use super::{zeroed, Handle};
 
 /// CreateFileW with the security Windows gives by default and a handle no child process inherits.
 pub fn create_file(path: impl AsRef<OsStr>, access: u32, share: FILE_SHARE_MODE, disposition: FILE_CREATION_DISPOSITION, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<Handle> {
@@ -20,15 +20,14 @@ pub fn create_file(path: impl AsRef<OsStr>, access: u32, share: FILE_SHARE_MODE,
 
 /// What Windows says of an open file or folder: its attributes, its links and the numbers that identify it.
 pub fn file_info(file: &impl AsRawHandle) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
-    // SAFETY: a structure of plain numbers, valid as zeros.
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
     // SAFETY: an open handle and a structure of ours to fill.
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 { Err(io::Error::last_os_error()) } else { Ok(info) }
 }
 
 /// Where an open file or folder really is (`\\?\C:\...`), every link of the path it was opened with resolved.
 pub fn final_path(file: &impl AsRawHandle) -> io::Result<String> {
-    let mut buf = vec![0u16; 1024];
+    let mut buf = vec![0u16; 32768];
     // SAFETY: an open handle and a buffer valid for the length given.
     let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED) } as usize;
     if n == 0 || n >= buf.len() { Err(io::Error::last_os_error()) } else { Ok(String::from_utf16_lossy(&buf[..n])) }

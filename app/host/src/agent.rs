@@ -144,7 +144,8 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     if h == INVALID_HANDLE_VALUE {
         return Err(crate::win::last_error("CreateFileW secret"));
     }
-    let mut file = std::fs::File::from(Handle(h));
+    // SAFETY: just opened, and nobody else closes it.
+    let mut file = std::fs::File::from(unsafe { Handle::own(h) });
     let written = file.write_all(&protected).and_then(|_| file.sync_all());
     drop(file);
     if let Err(e) = written {
@@ -1039,7 +1040,7 @@ fn is_agent_pid(pid: u32) -> bool {
     let Some(p) = map.get(&pid) else { return false };
     let Some(p) = p else { return true };
     // Only a process seen to have ended (WAIT_OBJECT_0) stops being an agent's; a failed wait keeps it one.
-    if unsafe { WaitForSingleObject(p.0, 0) } != 0 {
+    if unsafe { WaitForSingleObject(p.raw(), 0) } != 0 {
         return true;
     }
     map.remove(&pid);

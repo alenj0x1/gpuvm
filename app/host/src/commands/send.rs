@@ -6,25 +6,22 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::fs::MetadataExt;
-use std::os::windows::io::FromRawHandle;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
-use windows_sys::Win32::Security::{CreateRestrictedToken, ImpersonateLoggedOnUser, RevertToSelf, SID_AND_ATTRIBUTES};
-use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, GetFileInformationByHandle, GetFinalPathNameByHandleW, GetFullPathNameW, BY_HANDLE_FILE_INFORMATION,
-};
+use windows_sys::Win32::Security::{CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, SID_AND_ATTRIBUTES};
+use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::inside::{self, load_state, load_vm, name_arg, ps_string, strings};
 use super::power::power_state;
 use crate::fault::CANCELLED;
 use crate::core::{broker, guest, json as js, paths, round};
-use crate::win::wide;
+use crate::win::{code_of, create_file, file_info, wide, AsClient, Handle, Local};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
 const RECEIVE_OPEN: &str = include_str!("../../../../guest/run/receive-open.ps1");
@@ -52,54 +49,48 @@ const ATTR_REPARSE: u32 = 0x400;
 const ADMIN_GROUPS: [&str; 2] = ["S-1-5-32-544", "S-1-5-114"];
 
 // The person's token: the administrator groups deny-only and every privilege off, made once.
-fn token() -> Result<HANDLE, String> {
-    static TOKEN: OnceLock<usize> = OnceLock::new();
+fn token() -> Result<&'static Handle, String> {
+    static TOKEN: OnceLock<Handle> = OnceLock::new();
     if let Some(t) = TOKEN.get() {
-        return Ok(*t as HANDLE);
+        return Ok(t);
     }
-    unsafe {
-        let mut own: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), 0x000F_01FF, &mut own) == 0 {
-            return Err("Couldn't read the process's token.".into());
-        }
-        let mut deny = ADMIN_GROUPS.map(|_| SID_AND_ATTRIBUTES { Sid: std::ptr::null_mut(), Attributes: 0 });
-        let valid = ADMIN_GROUPS.iter().zip(&mut deny).all(|(sid, group)| ConvertStringSidToSidW(wide(sid).as_ptr(), &mut group.Sid) != 0);
-        let mut restricted: HANDLE = std::ptr::null_mut();
-        let made = valid && CreateRestrictedToken(own, 1, deny.len() as u32, deny.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted) != 0;
-        let error = GetLastError();
-        deny.iter().for_each(|group| { LocalFree(group.Sid.cast()); });
-        windows_sys::Win32::Foundation::CloseHandle(own);
-        if !made {
-            return Err(format!("Couldn't create the user's token ({error})."));
-        }
-        Ok(*TOKEN.get_or_init(|| restricted as usize) as HANDLE)
+    let failed = |e: std::io::Error| format!("Couldn't create the user's token ({}).", code_of(&e));
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: this process, whose handle isn't closed, and a pointer of ours for the token.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), 0x000F_01FF, &mut own) } == 0 {
+        return Err("Couldn't read the process's token.".into());
     }
+    // SAFETY: just opened, and nobody else closes it.
+    let own = unsafe { Handle::own(own) };
+    let mut groups: [Local<core::ffi::c_void>; ADMIN_GROUPS.len()] = Default::default();
+    for (sid, group) in ADMIN_GROUPS.iter().zip(&mut groups) {
+        // SAFETY: a NUL-terminated text; the SID is allocated for `group` to free.
+        if unsafe { ConvertStringSidToSidW(wide(sid).as_ptr(), group.out()) } == 0 {
+            return Err(failed(std::io::Error::last_os_error()));
+        }
+    }
+    let deny = groups.each_ref().map(|group| SID_AND_ATTRIBUTES { Sid: group.as_ptr(), Attributes: 0 });
+    let mut restricted: HANDLE = std::ptr::null_mut();
+    // SAFETY: an open token, as many groups as said (their SIDs live in `groups`), and a pointer of ours for the new token.
+    if unsafe { CreateRestrictedToken(own.raw(), DISABLE_MAX_PRIVILEGE, deny.len() as u32, deny.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted) } == 0 {
+        return Err(failed(std::io::Error::last_os_error()));
+    }
+    // SAFETY: just made, and nobody else closes it.
+    Ok(TOKEN.get_or_init(|| unsafe { Handle::own(restricted) }))
 }
 
 fn as_person<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let t = token()?;
-    if unsafe { ImpersonateLoggedOnUser(t) } == 0 {
-        return Err("Couldn't act as your user; nothing is sent.".into());
-    }
-    let out = f();
-    unsafe { RevertToSelf() };
-    out
+    let _person = AsClient::of_token(token()?).map_err(|_| "Couldn't act as your user; nothing is sent.")?;
+    f()
 }
 
 // Opened where the caller already acts as the person: no link at the name is followed.
 fn open_raw(path: &str, directory: bool) -> Result<File, String> {
-    let h = unsafe {
-        CreateFileW(wide(path).as_ptr(), if directory { LIST_DIRECTORY } else { READ }, SHARE_ALL, std::ptr::null(), OPEN_EXISTING,
-            OPEN_REPARSE_POINT | if directory { BACKUP_SEMANTICS } else { 0 }, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE || h.is_null() {
-        let error = unsafe { GetLastError() };
-        if error == 5 {
-            return Err(format!("Your user can't access {path}; nothing is sent."));
-        }
-        return Err(format!("{path} couldn't be opened (error {error}); nothing is sent."));
-    }
-    Ok(unsafe { File::from_raw_handle(h as _) })
+    let (access, flags) = if directory { (LIST_DIRECTORY, OPEN_REPARSE_POINT | BACKUP_SEMANTICS) } else { (READ, OPEN_REPARSE_POINT) };
+    create_file(path, access, SHARE_ALL, OPEN_EXISTING, flags).map(File::from).map_err(|e| match code_of(&e) {
+        5 => format!("Your user can't access {path}; nothing is sent."),
+        error => format!("{path} couldn't be opened (error {error}); nothing is sent."),
+    })
 }
 
 fn open(path: &str, directory: bool) -> Result<File, String> {
@@ -107,11 +98,7 @@ fn open(path: &str, directory: bool) -> Result<File, String> {
 }
 
 fn attributes(f: &File, path: &str) -> Result<u32, String> {
-    use std::os::windows::io::AsRawHandle;
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(f.as_raw_handle() as HANDLE, &mut info) } == 0 {
-        return Err(format!("{path} couldn't be read; nothing is sent."));
-    }
+    let info = file_info(f).map_err(|_| format!("{path} couldn't be read; nothing is sent."))?;
     if info.dwFileAttributes & ATTR_REPARSE != 0 {
         return Err(format!("{path} is a link; choose the real location."));
     }
@@ -119,13 +106,7 @@ fn attributes(f: &File, path: &str) -> Result<u32, String> {
 }
 
 fn final_path(f: &File) -> Result<String, String> {
-    use std::os::windows::io::AsRawHandle;
-    let mut buf = vec![0u16; 32768];
-    let n = unsafe { GetFinalPathNameByHandleW(f.as_raw_handle() as HANDLE, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
-    if n == 0 || n >= buf.len() {
-        return Err("Couldn't tell where a file is; nothing is sent.".into());
-    }
-    let p = String::from_utf16_lossy(&buf[..n]);
+    let p = crate::win::final_path(f).map_err(|_| "Couldn't tell where a file is; nothing is sent.")?;
     Ok(if let Some(rest) = p.strip_prefix(r"\\?\UNC\") { format!(r"\\{rest}") } else { p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p) })
 }
 

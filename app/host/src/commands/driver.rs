@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 
 use crate::core::{json as js, paths, state};
-use crate::win::{text_of, wide};
+use crate::win::{text_of, wide, zeroed};
 
 pub struct FileSet {
     pub folders: Vec<String>,
@@ -84,12 +84,12 @@ pub fn driver_targets(pnp: &str) -> Result<Vec<String>, String> {
             }
         }
         let set = Set(set);
-        let mut dev: SP_DEVINFO_DATA = std::mem::zeroed();
+        let mut dev: SP_DEVINFO_DATA = zeroed();
         dev.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
         if SetupDiOpenDeviceInfoW(set.0, wide(pnp).as_ptr(), std::ptr::null_mut(), 0, &mut dev) == 0 {
             return Err(err("SetupDiOpenDeviceInfo"));
         }
-        let mut params: SP_DEVINSTALL_PARAMS_W = std::mem::zeroed();
+        let mut params: SP_DEVINSTALL_PARAMS_W = zeroed();
         params.cbSize = std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32;
         if SetupDiGetDeviceInstallParamsW(set.0, &dev, &mut params) == 0 {
             return Err(err("SetupDiGetDeviceInstallParams"));
@@ -98,7 +98,7 @@ pub fn driver_targets(pnp: &str) -> Result<Vec<String>, String> {
         if SetupDiSetDeviceInstallParamsW(set.0, &dev, &params) == 0 || SetupDiBuildDriverInfoList(set.0, &mut dev, SPDIT_CLASSDRIVER) == 0 {
             return Err(err("SetupDiBuildDriverInfoList"));
         }
-        let mut info: SP_DRVINFO_DATA_V2_W = std::mem::zeroed();
+        let mut info: SP_DRVINFO_DATA_V2_W = zeroed();
         info.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
         if SetupDiEnumDriverInfoW(set.0, &dev, SPDIT_CLASSDRIVER, 0, &mut info) == 0 {
             let e = err("SetupDiEnumDriverInfo");

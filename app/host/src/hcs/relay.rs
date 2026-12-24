@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use super::tables;
 use crate::hv::{self, Sock};
+use crate::win::zeroed;
 
 /// The relay's Hyper-V socket service; isolated machines get it in their service table (machine.rs).
 pub const SERVICE: &str = "6e1a3c5f-1d2b-4f0e-9a65-0657b0c0e073";
@@ -135,7 +136,7 @@ fn connect_tcp(dst: SocketAddrV4, index: u32) -> Option<TcpStream> {
     if !pin_interface(s, index) || t.set_nonblocking(true).is_err() {
         return None;
     }
-    let mut a: SOCKADDR_IN = unsafe { std::mem::zeroed() };
+    let mut a: SOCKADDR_IN = zeroed();
     a.sin_family = AF_INET;
     a.sin_port = dst.port().to_be();
     a.sin_addr.S_un.S_addr = u32::from(*dst.ip()).to_be();
@@ -143,7 +144,7 @@ fn connect_tcp(dst: SocketAddrV4, index: u32) -> Option<TcpStream> {
         if unsafe { WSAGetLastError() } != WSAEWOULDBLOCK {
             return None;
         }
-        let mut w: FD_SET = unsafe { std::mem::zeroed() };
+        let mut w: FD_SET = zeroed();
         w.fd_count = 1;
         w.fd_array[0] = s;
         let mut x = w;

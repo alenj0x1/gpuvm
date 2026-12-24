@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Networking::WinSock::*;
+use crate::win::{zeroed, Zeroed};
 
 const AF_HYPERV: u16 = 34;
 const HV_PROTOCOL_RAW: i32 = 1;
@@ -19,6 +20,8 @@ struct SockaddrHv {
     vm_id: GUID,
     service_id: GUID,
 }
+// SAFETY: numbers and arrays of them.
+unsafe impl Zeroed for SockaddrHv {}
 
 fn addr(vm: u128, service: u128) -> SockaddrHv {
     SockaddrHv { family: AF_HYPERV, reserved: 0, vm_id: GUID::from_u128(vm), service_id: GUID::from_u128(service) }
@@ -47,7 +50,7 @@ pub fn wsa_error() -> i32 {
 }
 
 pub fn startup() {
-    let mut data: WSADATA = unsafe { std::mem::zeroed() };
+    let mut data: WSADATA = zeroed();
     unsafe { WSAStartup(0x0202, &mut data) };
 }
 
@@ -80,7 +83,7 @@ impl Sock {
 
     // The peer's VmId is filled in by the hypervisor, never by the guest.
     pub fn accept(&self) -> Result<(Sock, u128), i32> {
-        let mut peer: SockaddrHv = unsafe { std::mem::zeroed() };
+        let mut peer: SockaddrHv = zeroed();
         let mut len = std::mem::size_of::<SockaddrHv>() as i32;
         let c = unsafe { accept(self.0, &mut peer as *mut SockaddrHv as *mut SOCKADDR, &mut len) };
         if c == INVALID_SOCKET {

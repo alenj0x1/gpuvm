@@ -10,7 +10,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::IO::*;
 
-use crate::win::{create_file, open_process_for, wide, Handle};
+use crate::win::{create_file, open_process_for, wide, zeroed, Handle};
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -63,49 +63,49 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
         if job.is_null() {
             return Err(crate::win::last_error("CreateJobObject"));
         }
-        let job = Handle(job);
-        let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        let job = Handle::own(job);
+        let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
         limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         limit.BasicLimitInformation.PriorityClass = IDLE_PRIORITY_CLASS;
-        if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&limit as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == 0 {
+        if SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&limit as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == 0 {
             return Err(crate::win::last_error("SetInformationJobObject"));
         }
         let port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1);
         if port.is_null() {
             return Err(crate::win::last_error("CreateIoCompletionPort"));
         }
-        let port = Handle(port);
-        let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: job.0, CompletionPort: port.0 };
-        if SetInformationJobObject(job.0, JobObjectAssociateCompletionPortInformation, (&link as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(), std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32) == 0 {
+        let port = Handle::own(port);
+        let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: job.raw(), CompletionPort: port.raw() };
+        if SetInformationJobObject(job.raw(), JobObjectAssociateCompletionPortInformation, (&link as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(), std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32) == 0 {
             return Err(crate::win::last_error("SetInformationJobObject"));
         }
-        let mut si: STARTUPINFOW = std::mem::zeroed();
+        let mut si: STARTUPINFOW = zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
         if CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_SUSPENDED | CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS,
             std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 {
             return Err(format!("Couldn't start {program}: {}", std::io::Error::last_os_error()));
         }
-        let (process, thread) = (Handle(pi.hProcess), Handle(pi.hThread));
+        let (process, thread) = (Handle::own(pi.hProcess), Handle::own(pi.hThread));
         // Assigned before it runs a single instruction, so nothing it starts can escape the job.
-        if AssignProcessToJobObject(job.0, process.0) == 0 {
+        if AssignProcessToJobObject(job.raw(), process.raw()) == 0 {
             let e = crate::win::last_error("AssignProcessToJobObject");
-            TerminateProcess(process.0, 1);
+            TerminateProcess(process.raw(), 1);
             return Err(e);
         }
-        lower(process.0);
-        ResumeThread(thread.0);
-        while WaitForSingleObject(process.0, 0) != WAIT_OBJECT_0 {
+        lower(process.raw());
+        ResumeThread(thread.raw());
+        while WaitForSingleObject(process.raw(), 0) != WAIT_OBJECT_0 {
             let (mut message, mut key, mut data) = (0u32, 0usize, std::ptr::null_mut());
-            if GetQueuedCompletionStatus(port.0, &mut message, &mut key, &mut data, 250) == 0 || message != 6 {
+            if GetQueuedCompletionStatus(port.raw(), &mut message, &mut key, &mut data, 250) == 0 || message != 6 {
                 continue;
             }
             if let Ok(child) = open_process_for(data as usize as u32, PROCESS_SET_INFORMATION) {
-                lower(child.0);
+                lower(child.raw());
             }
         }
         let mut code = 0u32;
-        GetExitCodeProcess(process.0, &mut code);
+        GetExitCodeProcess(process.raw(), &mut code);
         Ok(code)
     }
 }
@@ -143,14 +143,14 @@ fn copy_unbuffered(source: &Path, dest: &Path) -> Result<(f64, f64, u32), String
                 let want = (CHUNK as u64).min(length - done) as u32;
                 let aligned = (want + 4095) & !4095u32;
                 let (mut read, mut written) = (0u32, 0u32);
-                if ReadFile(src.0, buffer, aligned, &mut read, std::ptr::null_mut()) == 0 {
+                if ReadFile(src.raw(), buffer, aligned, &mut read, std::ptr::null_mut()) == 0 {
                     return Err(std::io::Error::last_os_error().to_string());
                 }
                 if read < want {
                     return Err("The base disk ended sooner than expected.".to_string());
                 }
                 let write = Instant::now();
-                if WriteFile(dst.0, buffer, aligned, &mut written, std::ptr::null_mut()) == 0 {
+                if WriteFile(dst.raw(), buffer, aligned, &mut written, std::ptr::null_mut()) == 0 {
                     return Err(std::io::Error::last_os_error().to_string());
                 }
                 let ms = write.elapsed().as_secs_f64() * 1000.0;

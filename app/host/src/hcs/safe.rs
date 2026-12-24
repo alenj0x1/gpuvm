@@ -11,7 +11,7 @@ use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INF
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use crate::win::{create_file, delete_on_close, file_info, Handle, SecurityDescriptor};
+use crate::win::{create_file, delete_on_close, file_info, zeroed, Handle, SecurityDescriptor};
 
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 
@@ -89,13 +89,13 @@ fn nt_create(parent: &Handle, w: &[u16], req: Req, sd: Option<&SecurityDescripto
     let us = UNICODE_STRING { Length: (w.len() * 2) as u16, MaximumLength: (w.len() * 2) as u16, Buffer: w.as_ptr() as *mut u16 };
     let oa = OBJECT_ATTRIBUTES {
         Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: parent.0,
+        RootDirectory: parent.raw(),
         ObjectName: &us,
         Attributes: OBJ_CASE_INSENSITIVE,
         SecurityDescriptor: sd.map_or(std::ptr::null(), |sd| sd.as_ptr().cast_const()),
         SecurityQualityOfService: std::ptr::null(),
     };
-    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    let mut io: IO_STATUS_BLOCK = zeroed();
     let mut h: HANDLE = std::ptr::null_mut();
     let status = unsafe {
         NtCreateFile(&mut h, req.access, &oa, &mut io, std::ptr::null(), req.attrs, req.share, req.disposition,
@@ -104,7 +104,8 @@ fn nt_create(parent: &Handle, w: &[u16], req: Req, sd: Option<&SecurityDescripto
     if status < 0 {
         return Err(format!("open {}: NTSTATUS 0x{:08X}", String::from_utf16_lossy(w), status as u32));
     }
-    Ok(Handle(h))
+    // SAFETY: just opened, and nobody else closes it.
+    Ok(unsafe { Handle::own(h) })
 }
 
 fn open_child_w(parent: &Handle, w: &[u16], how: Open, secure: bool, sd: Option<&SecurityDescriptor>) -> Result<Handle, String> {
@@ -244,7 +245,7 @@ pub fn read_file(root: &Path, relative: &Path, limit: u64) -> Result<Option<Vec<
     let Some(file) = open_existing(root, relative)? else { return Ok(None) };
     let name = relative.display();
     let mut size = 0i64;
-    if unsafe { GetFileSizeEx(file.0, &mut size) } == 0 {
+    if unsafe { GetFileSizeEx(file.raw(), &mut size) } == 0 {
         return Err(format!("size of {name}: {}", std::io::Error::last_os_error()));
     }
     if size as u64 > limit {
@@ -256,7 +257,7 @@ pub fn read_file(root: &Path, relative: &Path, limit: u64) -> Result<Option<Vec<
     while done < buf.len() {
         let mut got = 0u32;
         let want = (buf.len() - done).min(1 << 24) as u32;
-        if unsafe { ReadFile(file.0, buf[done..].as_mut_ptr(), want, &mut got, std::ptr::null_mut()) } == 0 {
+        if unsafe { ReadFile(file.raw(), buf[done..].as_mut_ptr(), want, &mut got, std::ptr::null_mut()) } == 0 {
             return Err(format!("read {name}: {}", std::io::Error::last_os_error()));
         }
         if got == 0 {
@@ -275,7 +276,7 @@ pub fn replace_file(root: &Path, relative: &Path, bytes: &[u8]) -> Result<(), St
     let temp = format!(".gpuvm-{}.tmp", crate::win::random_hex());
     let file = open_child(&folder, &temp, Open::NewFile, false)?;
     let done = write_all(&file, bytes, &name)
-        .and_then(|_| if unsafe { FlushFileBuffers(file.0) } == 0 { Err(format!("flush {name}: {}", std::io::Error::last_os_error())) } else { Ok(()) })
+        .and_then(|_| if unsafe { FlushFileBuffers(file.raw()) } == 0 { Err(format!("flush {name}: {}", std::io::Error::last_os_error())) } else { Ok(()) })
         .and_then(|_| rename_by_handle(&file, &folder, &name));
     if done.is_err() {
         let _ = delete_by_handle(&file);
@@ -361,7 +362,7 @@ fn entries(dir: &Handle) -> Result<Vec<(Vec<u16>, u32)>, String> {
     let mut out = Vec::new();
     let mut class = FileFullDirectoryRestartInfo;
     loop {
-        let ok = unsafe { GetFileInformationByHandleEx(dir.0, class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) };
+        let ok = unsafe { GetFileInformationByHandleEx(dir.raw(), class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32) };
         if ok == 0 {
             let e = std::io::Error::last_os_error();
             if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
@@ -418,7 +419,7 @@ fn copy_data(from: &Handle, to: &Handle, what: &str, copied: &mut Copied, progre
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let mut got = 0u32;
-        if unsafe { ReadFile(from.0, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null_mut()) } == 0 {
+        if unsafe { ReadFile(from.raw(), buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null_mut()) } == 0 {
             return Err(format!("read {what}: {}", std::io::Error::last_os_error()));
         }
         if got == 0 {
@@ -431,13 +432,13 @@ fn copy_data(from: &Handle, to: &Handle, what: &str, copied: &mut Copied, progre
     // The file's times and plain attributes, like robocopy /COPY:DAT.
     let mut basic = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: 0 };
     let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
-    if unsafe { GetFileInformationByHandleEx(from.0, FileBasicInfo, (&mut basic as *mut FILE_BASIC_INFO).cast(), size) } != 0 {
+    if unsafe { GetFileInformationByHandleEx(from.raw(), FileBasicInfo, (&mut basic as *mut FILE_BASIC_INFO).cast(), size) } != 0 {
         basic.ChangeTime = 0;
         basic.FileAttributes &= COPY_ATTRIBUTES;
         if basic.FileAttributes == 0 {
             basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
         }
-        unsafe { SetFileInformationByHandle(to.0, FileBasicInfo, (&basic as *const FILE_BASIC_INFO).cast(), size) };
+        unsafe { SetFileInformationByHandle(to.raw(), FileBasicInfo, (&basic as *const FILE_BASIC_INFO).cast(), size) };
     }
     copied.files += 1;
     Ok(())
@@ -451,7 +452,7 @@ fn is_link_tag(tag: u32) -> bool {
 fn reparse_tag(h: &Handle) -> Result<u32, String> {
     let mut info = FILE_ATTRIBUTE_TAG_INFO { FileAttributes: 0, ReparseTag: 0 };
     let size = std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
-    if unsafe { GetFileInformationByHandleEx(h.0, FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size) } == 0 {
+    if unsafe { GetFileInformationByHandleEx(h.raw(), FileAttributeTagInfo, (&mut info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), size) } == 0 {
         return Err(format!("read a reparse tag: {}", std::io::Error::last_os_error()));
     }
     Ok(if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { info.ReparseTag } else { 0 })
@@ -494,7 +495,7 @@ fn set_attributes(h: &Handle, attrs: u32) -> Result<(), String> {
     // A time of 0 leaves the file's own.
     let basic = FILE_BASIC_INFO { CreationTime: 0, LastAccessTime: 0, LastWriteTime: 0, ChangeTime: 0, FileAttributes: attributes };
     let size = std::mem::size_of::<FILE_BASIC_INFO>() as u32;
-    if unsafe { SetFileInformationByHandle(h.0, FileBasicInfo, (&basic as *const FILE_BASIC_INFO).cast(), size) } == 0 {
+    if unsafe { SetFileInformationByHandle(h.raw(), FileBasicInfo, (&basic as *const FILE_BASIC_INFO).cast(), size) } == 0 {
         return Err(format!("set attributes: {}", std::io::Error::last_os_error()));
     }
     Ok(())
@@ -710,7 +711,7 @@ fn open_root_read(root: &Path) -> Result<Handle, String> {
 
 fn write_all(file: &Handle, bytes: &[u8], what: &str) -> Result<(), String> {
     let mut written = 0u32;
-    let ok = unsafe { WriteFile(file.0, bytes.as_ptr(), bytes.len() as u32, &mut written, std::ptr::null_mut()) };
+    let ok = unsafe { WriteFile(file.raw(), bytes.as_ptr(), bytes.len() as u32, &mut written, std::ptr::null_mut()) };
     if ok == 0 || written as usize != bytes.len() {
         return Err(format!("write {what}: {}", std::io::Error::last_os_error()));
     }
@@ -727,14 +728,14 @@ fn rename_by_handle_with(file: &Handle, folder: &Handle, name: &str, replace: bo
     let w: Vec<u16> = name.encode_utf16().collect();
     let header = std::mem::size_of::<FILE_RENAME_INFORMATION>();
     let mut buf = vec![0u64; (header + w.len() * 2).div_ceil(8)];
-    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    let mut io: IO_STATUS_BLOCK = zeroed();
     let status = unsafe {
         let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFORMATION;
         (*info).Anonymous.ReplaceIfExists = replace as _;
-        (*info).RootDirectory = folder.0;
+        (*info).RootDirectory = folder.raw();
         (*info).FileNameLength = (w.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(w.as_ptr(), (*info).FileName.as_mut_ptr(), w.len());
-        NtSetInformationFile(file.0, &mut io, buf.as_ptr().cast(), (header + w.len() * 2) as u32, FileRenameInformation)
+        NtSetInformationFile(file.raw(), &mut io, buf.as_ptr().cast(), (header + w.len() * 2) as u32, FileRenameInformation)
     };
     if status < 0 {
         return Err(format!("rename to {name}: NTSTATUS 0x{:08X}", status as u32));
@@ -745,7 +746,7 @@ fn rename_by_handle_with(file: &Handle, folder: &Handle, name: &str, replace: bo
 fn delete_by_handle(file: &Handle) -> Result<(), String> {
     // A read-only file (as a guest or a driver package may leave one) is deleted all the same.
     let ex = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
-    if unsafe { SetFileInformationByHandle(file.0, FileDispositionInfoEx, (&ex as *const FILE_DISPOSITION_INFO_EX).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32) } != 0 {
+    if unsafe { SetFileInformationByHandle(file.raw(), FileDispositionInfoEx, (&ex as *const FILE_DISPOSITION_INFO_EX).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32) } != 0 {
         return Ok(());
     }
     // FAT (the EFI partition) doesn't take the extended form.

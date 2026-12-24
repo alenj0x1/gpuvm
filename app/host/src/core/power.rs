@@ -45,16 +45,16 @@ fn mutex(name: &str) -> Option<Handle> {
         let name = wide(name);
         let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
         if !h.is_null() {
-            return Some(Handle(h));
+            return Some(Handle::own(h));
         }
         if let Ok(sd) = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)") {
             let h = CreateMutexW(sd.attributes().as_ptr(), 0, name.as_ptr());
             if !h.is_null() {
-                return Some(Handle(h));
+                return Some(Handle::own(h));
             }
         }
         let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
-        (!h.is_null()).then(|| Handle(h))
+        (!h.is_null()).then(|| Handle::own(h))
     }
 }
 
@@ -68,7 +68,7 @@ pub struct Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         if let Some(h) = self.handle.as_ref().filter(|_| self.held) {
-            unsafe { ReleaseMutex(h.0) };
+            unsafe { ReleaseMutex(h.raw()) };
         }
     }
 }
@@ -85,7 +85,7 @@ pub fn turn_within(name: &str, wait: Duration, warn: &mut dyn FnMut(&str)) -> Tu
 
 fn hold(mutex_name: &str, wait: Duration) -> Turn {
     let handle = mutex(mutex_name);
-    let r = handle.as_ref().map(|h| unsafe { WaitForSingleObject(h.0, wait.as_millis() as u32) });
+    let r = handle.as_ref().map(|h| unsafe { WaitForSingleObject(h.raw(), wait.as_millis() as u32) });
     Turn { handle, held: matches!(r, Some(WAIT_OBJECT_0 | WAIT_ABANDONED)), _thread: PhantomData }
 }
 

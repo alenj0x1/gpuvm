@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::Storage::Vhd::*;
 
-use crate::win::{create_file, failed, wide, wide_path, Handle, SecurityDescriptor};
+use crate::win::{create_file, failed, wide, wide_path, zeroed, Handle, SecurityDescriptor};
 
 /// SYSTEM, Administrators and `NT VIRTUAL MACHINE\Virtual Machines` (S-1-5-83-0): without the last one HCS can't use
 /// files on the volume (labs/083). Standard users can't open the disk device at all.
@@ -25,7 +25,7 @@ fn win32(code: u32, what: &str) -> Result<(), String> {
 }
 
 fn open(path: &Path, access: VIRTUAL_DISK_ACCESS_MASK, info_only: bool) -> Result<Handle, u32> {
-    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = zeroed();
     let (access, flags) = if info_only {
         params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
         params.Anonymous.Version2.GetInfoOnly = 1;
@@ -37,13 +37,14 @@ fn open(path: &Path, access: VIRTUAL_DISK_ACCESS_MASK, info_only: bool) -> Resul
     };
     let mut h: HANDLE = std::ptr::null_mut();
     let code = unsafe { OpenVirtualDisk(&storage_type(), wide_path(path).as_ptr(), access, flags, &params, &mut h) };
-    if code == ERROR_SUCCESS { Ok(Handle(h)) } else { Err(code) }
+    // SAFETY: just opened, and nobody else closes it.
+    if code == ERROR_SUCCESS { Ok(unsafe { Handle::own(h) }) } else { Err(code) }
 }
 
 fn physical_number(h: &Handle) -> Option<u32> {
     let mut buf = [0u16; 260];
     let mut bytes = (buf.len() * 2) as u32;
-    if unsafe { GetVirtualDiskPhysicalPath(h.0, &mut bytes, buf.as_mut_ptr()) } != ERROR_SUCCESS {
+    if unsafe { GetVirtualDiskPhysicalPath(h.raw(), &mut bytes, buf.as_mut_ptr()) } != ERROR_SUCCESS {
         return None;
     }
     let physical = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]).to_ascii_uppercase();
@@ -72,15 +73,15 @@ pub fn attach(path: &Path) -> Result<u32, String> {
     };
     let sd = SecurityDescriptor::from_sddl(DEVICE_SDDL).map_err(|e| failed("the vault's device descriptor", &e))?;
     unsafe {
-        let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = std::mem::zeroed();
+        let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = zeroed();
         params.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
-        let code = AttachVirtualDisk(disk.0, sd.as_ptr(), ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, &params, std::ptr::null());
+        let code = AttachVirtualDisk(disk.raw(), sd.as_ptr(), ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, &params, std::ptr::null());
         win32(code, "attach the vault")?;
     }
     match physical_number(&disk) {
         Some(n) => Ok(n),
         None => {
-            unsafe { DetachVirtualDisk(disk.0, DETACH_VIRTUAL_DISK_FLAG_NONE, 0) };
+            unsafe { DetachVirtualDisk(disk.raw(), DETACH_VIRTUAL_DISK_FLAG_NONE, 0) };
             Err("The attached vault has no disk number.".into())
         }
     }
@@ -92,7 +93,7 @@ pub fn detach(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     let h = open(path, VIRTUAL_DISK_ACCESS_DETACH, false).map_err(|c| format!("open the vault to detach it: Windows error {c}"))?;
-    win32(unsafe { DetachVirtualDisk(h.0, DETACH_VIRTUAL_DISK_FLAG_NONE, 0) }, "detach the vault")
+    win32(unsafe { DetachVirtualDisk(h.raw(), DETACH_VIRTUAL_DISK_FLAG_NONE, 0) }, "detach the vault")
 }
 
 fn point(folder: &Path) -> Vec<u16> {

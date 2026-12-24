@@ -5,7 +5,7 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use crate::win::wide;
+use crate::win::{wide, zeroed};
 
 const RPC_C_AUTHN_DEFAULT: u32 = 0xFFFF_FFFF;
 const FWP_E_FILTER_NOT_FOUND: u32 = 0x8032_0003;
@@ -40,8 +40,7 @@ impl Engine {
     /// A session whose filters go when it is closed.
     #[cfg(test)]
     pub fn open_dynamic() -> Result<Engine, String> {
-        // SAFETY: a structure of plain numbers and pointers, valid as zeros.
-        let mut session: FWPM_SESSION0 = unsafe { std::mem::zeroed() };
+        let mut session: FWPM_SESSION0 = zeroed();
         session.flags = FWPM_SESSION_FLAG_DYNAMIC;
         // SAFETY: valid settings whose pointers are all null.
         unsafe { Engine::open_with(&session) }
@@ -68,8 +67,7 @@ impl Engine {
     /// Adds a persistent sublayer, or leaves the one that has its key.
     pub fn add_sublayer(&self, key: GUID, name: &str, weight: u16) -> Result<(), u32> {
         let name = wide(name);
-        // SAFETY: a structure of plain numbers and pointers, valid as zeros.
-        let mut sub: FWPM_SUBLAYER0 = unsafe { std::mem::zeroed() };
+        let mut sub: FWPM_SUBLAYER0 = zeroed();
         sub.subLayerKey = key;
         sub.displayData.name = name.as_ptr().cast_mut();
         sub.flags = FWPM_SUBLAYER_FLAG_PERSISTENT;
@@ -126,8 +124,7 @@ impl Engine {
     /// pointers in a filter are valid only during its call. After an error, `each` may have seen only some of them.
     pub fn each_filter(&self, layer: Option<GUID>, mut each: impl FnMut(&FWPM_FILTER0)) -> Result<(), u32> {
         let template = layer.map(|layer| {
-            // SAFETY: a structure of plain numbers and pointers, valid as zeros.
-            let mut t: FWPM_FILTER_ENUM_TEMPLATE0 = unsafe { std::mem::zeroed() };
+            let mut t: FWPM_FILTER_ENUM_TEMPLATE0 = zeroed();
             t.layerKey = layer;
             t.enumType = FWP_FILTER_ENUM_OVERLAPPING;
             t.actionMask = 0xFFFF_FFFF;
@@ -158,9 +155,11 @@ pub struct Transaction<'a>(&'a Engine);
 
 impl Transaction<'_> {
     pub fn commit(self) -> Result<(), u32> {
-        let t = std::mem::ManuallyDrop::new(self);
         // SAFETY: an open session with a transaction, which nobody else ends.
-        result(unsafe { FwpmTransactionCommit0(t.0.0) })
+        result(unsafe { FwpmTransactionCommit0(self.0.0) })?;
+        // Ended: only one that couldn't be committed is aborted.
+        std::mem::forget(self);
+        Ok(())
     }
 }
 

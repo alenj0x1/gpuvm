@@ -35,6 +35,7 @@ use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::System::Services::*;
 
 use win::{failed, last_error, open_process_for, wide, SecurityDescriptor};
+use crate::win::zeroed;
 
 const SERVICE: &str = "GpuVM";
 
@@ -146,7 +147,7 @@ fn open_service(scm: &ScHandle) -> Option<ScHandle> {
 
 fn stop_and_wait(svc: &ScHandle) {
     let process_info = || {
-        let mut info: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };
+        let mut info: SERVICE_STATUS_PROCESS = zeroed();
         let mut needed = 0;
         let ok = unsafe {
             QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, &mut info as *mut _ as *mut u8, std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32, &mut needed)
@@ -154,7 +155,7 @@ fn stop_and_wait(svc: &ScHandle) {
         (ok != 0).then_some(info)
     };
     let asked = process_info().map(|i| i.dwProcessId).unwrap_or(0);
-    let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    let mut status: SERVICE_STATUS = zeroed();
     unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status) };
     for _ in 0..300 {
         match process_info() {
@@ -204,8 +205,8 @@ fn end_process(pid: u32) {
     use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     let Ok(process) = open_process_for(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE) else { return };
     unsafe {
-        TerminateProcess(process.0, 1);
-        WaitForSingleObject(process.0, 10_000);
+        TerminateProcess(process.raw(), 1);
+        WaitForSingleObject(process.raw(), 10_000);
     }
 }
 

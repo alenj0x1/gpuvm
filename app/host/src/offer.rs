@@ -17,7 +17,9 @@ fn downloads_of_client() -> Result<String, String> {
     if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE, 1, &mut token) } == 0 {
         return Err(last_error("OpenThreadToken"));
     }
-    match known_folder(&FOLDERID_Downloads, Some(&Handle(token))) {
+    // SAFETY: just opened, and nobody else closes it.
+    let token = unsafe { Handle::own(token) };
+    match known_folder(&FOLDERID_Downloads, Some(&token)) {
         Ok(path) => Ok(path),
         Err(hr) => Err(format!("Your Downloads folder couldn't be found ({hr:#x}).")),
     }
@@ -113,10 +115,10 @@ fn fill(job: &OfferJob, handle: &Handle) -> Result<u64, String> {
     let dup = unsafe {
         let mut d = std::ptr::null_mut();
         let me = windows_sys::Win32::System::Threading::GetCurrentProcess();
-        if DuplicateHandle(me, handle.0, me, &mut d, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+        if DuplicateHandle(me, handle.raw(), me, &mut d, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
             return Err(last_error("DuplicateHandle"));
         }
-        Handle(d)
+        Handle::own(d)
     };
     copy(&mut |offset, length| job.read(offset, length), &mut File::from(dup), job.size)
 }

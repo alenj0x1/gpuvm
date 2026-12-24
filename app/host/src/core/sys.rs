@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
 
-use crate::win::wide;
+use crate::win::{wide, zeroed};
 
 pub struct Memory {
     pub total: u64,
@@ -19,7 +19,7 @@ pub struct Memory {
 }
 
 pub fn memory() -> Memory {
-    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    let mut m: MEMORYSTATUSEX = zeroed();
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     unsafe { GlobalMemoryStatusEx(&mut m) };
     Memory { total: m.ullTotalPhys, free: m.ullAvailPhys }
@@ -77,7 +77,7 @@ pub fn gpus() -> Vec<Gpu> {
             return out;
         }
         for i in 0.. {
-            let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
+            let mut info: SP_DEVINFO_DATA = zeroed();
             info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
             if SetupDiEnumDeviceInfo(set, i, &mut info) == 0 {
                 break;
@@ -123,8 +123,8 @@ pub fn monitors() -> Vec<Monitor> {
         if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes) != 0 {
             return list;
         }
-        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![std::mem::zeroed(); n_paths as usize];
-        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![std::mem::zeroed(); n_modes as usize];
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); n_paths as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); n_modes as usize];
         if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, paths.as_mut_ptr(), &mut n_modes, modes.as_mut_ptr(), std::ptr::null_mut()) != 0 {
             return list;
         }
@@ -134,7 +134,7 @@ pub fn monitors() -> Vec<Monitor> {
             if m >= n_modes as usize || modes[m].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
                 continue;
             }
-            let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = std::mem::zeroed();
+            let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = zeroed();
             source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
             source.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
             source.header.adapterId = p.sourceInfo.adapterId;
@@ -143,7 +143,7 @@ pub fn monitors() -> Vec<Monitor> {
             if !seen.insert(format!("{gdi}|{}|{}", p.sourceInfo.adapterId.LowPart, p.sourceInfo.id)) {
                 continue;
             }
-            let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = std::mem::zeroed();
+            let mut target: DISPLAYCONFIG_TARGET_DEVICE_NAME = zeroed();
             target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
             target.header.size = std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32;
             target.header.adapterId = p.targetInfo.adapterId;

@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::Security::WinTrust::*;
 
-use crate::win::wide_path;
+use crate::win::{wide_path, zeroed};
 
 pub const MICROSOFT: &str = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
 
@@ -33,10 +33,10 @@ fn verified(path: &Path, chain_ok: impl Fn(HANDLE) -> bool) -> Option<String> {
 
 fn check(path: &Path, revocation: u32, chain_ok: &impl Fn(HANDLE) -> bool) -> Result<Option<String>, i32> {
     let file = wide_path(path);
-    let mut info: WINTRUST_FILE_INFO = unsafe { std::mem::zeroed() };
+    let mut info: WINTRUST_FILE_INFO = zeroed();
     info.cbStruct = std::mem::size_of::<WINTRUST_FILE_INFO>() as u32;
     info.pcwszFilePath = file.as_ptr();
-    let mut data: WINTRUST_DATA = unsafe { std::mem::zeroed() };
+    let mut data: WINTRUST_DATA = zeroed();
     data.cbStruct = std::mem::size_of::<WINTRUST_DATA>() as u32;
     data.dwUIChoice = WTD_UI_NONE;
     data.fdwRevocationChecks = revocation;
@@ -63,10 +63,10 @@ fn microsoft_root(state: HANDLE) -> bool {
         if signer.is_null() || (*signer).pChainContext.is_null() {
             return false;
         }
-        let mut para: CERT_CHAIN_POLICY_PARA = std::mem::zeroed();
+        let mut para: CERT_CHAIN_POLICY_PARA = zeroed();
         para.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32;
         para.dwFlags = MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG;
-        let mut status: CERT_CHAIN_POLICY_STATUS = std::mem::zeroed();
+        let mut status: CERT_CHAIN_POLICY_STATUS = zeroed();
         status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
         CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, (*signer).pChainContext, &para, &mut status) != 0 && status.dwError == 0
     }

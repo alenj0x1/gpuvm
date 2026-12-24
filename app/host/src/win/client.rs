@@ -4,14 +4,14 @@ use std::marker::PhantomData;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Security::RevertToSelf;
+use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
 
 use super::{last_error, text_of, Handle};
 
-/// This thread runs as the pipe's client until this is dropped, also when what it does panics. If going back fails the
+/// This thread runs as someone else, a pipe's client or whoever a token names, until this is dropped, also when what it does panics. If going back fails the
 /// service stops rather than keep their identity.
 pub struct AsClient(PhantomData<*const ()>);
 
@@ -20,6 +20,14 @@ impl AsClient {
         // SAFETY: only this thread changes, until this value, which can't leave the thread, is dropped.
         if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
             return Err(last_error("ImpersonateNamedPipeClient"));
+        }
+        Ok(AsClient(PhantomData))
+    }
+
+    pub fn of_token(token: &Handle) -> Result<AsClient, String> {
+        // SAFETY: a token that is open during the call; only this thread changes, as above.
+        if unsafe { ImpersonateLoggedOnUser(token.0) } == 0 {
+            return Err(last_error("ImpersonateLoggedOnUser"));
         }
         Ok(AsClient(PhantomData))
     }

@@ -23,6 +23,7 @@ use windows_sys::Win32::Foundation::{
 };
 
 use super::wfp::Kind;
+use crate::win::zeroed;
 
 /// The calls a test can make fail, and that the call log names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -351,7 +352,7 @@ fn file_id(p: &Path) -> Option<FileId> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
     let f = std::fs::File::open(p).ok()?;
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
     (unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } != 0)
         .then(|| (info.dwVolumeSerialNumber, ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
 }

@@ -16,7 +16,7 @@ mod security;
 
 pub use client::{known_folder, AsClient};
 pub use files::{create_file, delete_on_close, file_info, final_path, volume_names};
-pub use memory::{text_of, Local, LocalText};
+pub use memory::{text_of, zeroed, Local, LocalText, Zeroed};
 pub use security::{sid_text, SecurityDescriptor};
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -48,7 +48,21 @@ pub fn failed(what: &str, e: &io::Error) -> String {
 }
 
 /// A kernel handle, closed when dropped.
-pub struct Handle(pub HANDLE);
+pub struct Handle(HANDLE);
+
+impl Handle {
+    /// # Safety
+    /// `h` is null, INVALID_HANDLE_VALUE, or an open handle that CloseHandle closes and that nobody else closes.
+    pub unsafe fn own(h: HANDLE) -> Handle {
+        Handle(h)
+    }
+
+    /// Valid only while this value lives.
+    pub fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
 // SAFETY: a kernel handle belongs to the process, not to the thread that opened it, and only its owner closes it.
 unsafe impl Send for Handle {}
 // SAFETY: the same; sharing it shares only its value.

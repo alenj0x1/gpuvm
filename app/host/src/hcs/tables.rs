@@ -6,6 +6,7 @@ use std::net::Ipv4Addr;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKADDR_INET};
+use crate::win::zeroed;
 
 /// A table Windows allocated (or null), freed when dropped.
 struct Table<T>(*mut T);
@@ -109,8 +110,7 @@ pub struct BestRoute {
 
 /// The host's best route to `to`: out of the interface `index`, or of any when it is 0.
 pub fn best_route(to: Ipv4Addr, index: u32) -> Option<BestRoute> {
-    // SAFETY: structures of plain numbers, valid as zeros.
-    let (mut dst, mut row, mut src): (SOCKADDR_INET, MIB_IPFORWARD_ROW2, SOCKADDR_INET) = unsafe { std::mem::zeroed() };
+    let (mut dst, mut row, mut src) = (zeroed::<SOCKADDR_INET>(), zeroed::<MIB_IPFORWARD_ROW2>(), zeroed::<SOCKADDR_INET>());
     // SAFETY: an IPv4 address inside the union, which was all zeros.
     dst.Ipv4 = SOCKADDR_IN { sin_family: AF_INET, ..unsafe { dst.Ipv4 } };
     dst.Ipv4.sin_addr.S_un.S_addr = u32::from(to).to_be();

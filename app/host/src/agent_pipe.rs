@@ -71,16 +71,17 @@ pub fn serve() {
         }
         first = false;
         let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || last_code() == ERROR_PIPE_CONNECTED;
-        let pipe = Handle(pipe);
+        // SAFETY: just made, and nobody else closes it.
+        let pipe = unsafe { Handle::own(pipe) };
         if !connected {
             continue;
         }
         std::thread::spawn(move || {
             let pipe = pipe;
-            handle(pipe.0);
+            handle(pipe.raw());
             unsafe {
-                FlushFileBuffers(pipe.0);
-                DisconnectNamedPipe(pipe.0);
+                FlushFileBuffers(pipe.raw());
+                DisconnectNamedPipe(pipe.raw());
             }
         });
     }

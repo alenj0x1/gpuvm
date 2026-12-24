@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 
 use crate::win::*;
+use crate::win::zeroed;
 
 pub const PIPE: &str = r"\\.\pipe\gpuvm";
 // Not GENERIC_WRITE: on a pipe it includes FILE_CREATE_PIPE_INSTANCE, letting any user program serve its own instances.
@@ -226,7 +227,7 @@ struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        unsafe { TerminateProcess(self.process.0, 0) };
+        unsafe { TerminateProcess(self.process.raw(), 0) };
     }
 }
 
@@ -272,7 +273,7 @@ fn write_block(env: &[(String, String)]) -> Vec<u16> {
 
 fn user_environment(token: &Handle) -> Result<Vec<(String, String)>, String> {
     let mut env = std::ptr::null_mut();
-    if unsafe { CreateEnvironmentBlock(&mut env, token.0, 0) } == 0 {
+    if unsafe { CreateEnvironmentBlock(&mut env, token.raw(), 0) } == 0 {
         return Err(last_error("CreateEnvironmentBlock"));
     }
     let pairs = unsafe { read_block(env as *const u16) };
@@ -288,21 +289,20 @@ static SPAWN: Mutex<()> = Mutex::new(());
 fn job() -> HANDLE {
     JOB.get_or_init(|| {
         // SAFETY: no name nor attributes; the job is owned by Handle from here on.
-        let job = Handle(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
-        if job.0.is_null() {
+        let job = unsafe { Handle::own(CreateJobObjectW(std::ptr::null(), std::ptr::null())) };
+        if job.raw().is_null() {
             log(&last_error("CreateJobObjectW"));
             return job;
         }
-        // SAFETY: a structure of plain numbers, valid as zeros.
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: the structure this kind of information asks for, with its size.
-        if unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), std::mem::size_of_val(&info) as u32) } == 0 {
+        if unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const info).cast(), std::mem::size_of_val(&info) as u32) } == 0 {
             log(&last_error("SetInformationJobObject"));
         }
         job
     })
-    .0
+    .raw()
 }
 
 fn spawn_worker(token: &Handle) -> Result<Worker, String> {
@@ -322,31 +322,31 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         if CreatePipe(&mut in_r, &mut in_w, &sa, 0) == 0 {
             return Err(last_error("CreatePipe"));
         }
-        let (in_r, in_w) = (Handle(in_r), Handle(in_w));
+        let (in_r, in_w) = (Handle::own(in_r), Handle::own(in_w));
         if CreatePipe(&mut out_r, &mut out_w, &sa, 0) == 0 {
             return Err(last_error("CreatePipe"));
         }
-        let (out_r, out_w) = (Handle(out_r), Handle(out_w));
+        let (out_r, out_w) = (Handle::own(out_r), Handle::own(out_w));
         // The service's own ends: a worker that got them would keep its pipes open after the service is gone.
         for ours in [&in_w, &out_r] {
-            if SetHandleInformation(ours.0, HANDLE_FLAG_INHERIT, 0) == 0 {
+            if SetHandleInformation(ours.raw(), HANDLE_FLAG_INHERIT, 0) == 0 {
                 return Err(last_error("SetHandleInformation"));
             }
         }
-        let nul = Handle(CreateFileW(wide("NUL").as_ptr(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, std::ptr::null_mut()));
+        let nul = Handle::own(CreateFileW(wide("NUL").as_ptr(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, std::ptr::null_mut()));
 
         // The user's interactive desktop: the worker reads the clipboard and starts Moonlight in their session.
         let mut desktop = wide("winsta0\\default");
-        let mut si: STARTUPINFOW = std::mem::zeroed();
+        let mut si: STARTUPINFOW = zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = in_r.0;
-        si.hStdOutput = out_w.0;
-        si.hStdError = nul.0;
+        si.hStdInput = in_r.raw();
+        si.hStdOutput = out_w.raw();
+        si.hStdError = nul.raw();
         si.lpDesktop = desktop.as_mut_ptr();
         let mut cmd = wide(&format!("\"{}\" worker", exe.display()));
         let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
-        let ok = CreateProcessAsUserW(token.0, wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
+        let ok = CreateProcessAsUserW(token.raw(), wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
             CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.as_mut_ptr().cast(), wide_path(&code).as_ptr(), &si, &mut pi);
         if ok == 0 {
             return Err(last_error("CreateProcessAsUserW"));
@@ -355,8 +355,8 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
             log(&last_error("AssignProcessToJobObject"));
         }
         ResumeThread(pi.hThread);
-        drop(Handle(pi.hThread));
-        Ok(Worker { process: Handle(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) })
+        drop(Handle::own(pi.hThread));
+        Ok(Worker { process: Handle::own(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) })
     }
 }
 
@@ -498,15 +498,15 @@ fn identify(pipe: HANDLE) -> Result<Client, String> {
         return Err(last_error("GetNamedPipeClientProcessId"));
     }
     let process = open_process(pid)?;
-    let image = process_image(process.0)?;
+    let image = process_image(process.raw())?;
     let allowed = install_dir().join("gpuvm.exe");
     if !image.as_os_str().eq_ignore_ascii_case(allowed.as_os_str()) {
         return Err(format!("program not allowed: {}", image.display()));
     }
-    let token = process_token(process.0)?;
-    let role = role_of(&process_arguments(process.0)?);
-    let admin = token_is_admin(token.0).unwrap_or(false);
-    Ok(Client { pid, sid: token_sid(token.0)?, session: session_of(pid), elevated: token_elevated(token.0)?, admin, role })
+    let token = process_token(process.raw())?;
+    let role = role_of(&process_arguments(process.raw())?);
+    let admin = token_is_admin(token.raw()).unwrap_or(false);
+    Ok(Client { pid, sid: token_sid(token.raw())?, session: session_of(pid), elevated: token_elevated(token.raw())?, admin, role })
 }
 
 fn send(out: &mut &File, value: &Value) -> bool {
@@ -830,7 +830,8 @@ pub fn serve() {
         }
         first = false;
         let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || last_code() == ERROR_PIPE_CONNECTED;
-        let pipe = Handle(pipe);
+        // SAFETY: just made, and nobody else closes it.
+        let pipe = unsafe { Handle::own(pipe) };
         if !connected {
             continue;
         }
@@ -839,10 +840,10 @@ pub fn serve() {
         STOP_WHEN_IDLE.store(false, Ordering::SeqCst);
         std::thread::spawn(move || {
             let pipe = pipe;
-            handle(pipe.0);
+            handle(pipe.raw());
             unsafe {
-                FlushFileBuffers(pipe.0);
-                DisconnectNamedPipe(pipe.0);
+                FlushFileBuffers(pipe.raw());
+                DisconnectNamedPipe(pipe.raw());
             }
             if CONNECTIONS.fetch_sub(1, Ordering::SeqCst) == 1 && STOP_WHEN_IDLE.load(Ordering::SeqCst) {
                 crate::lock::stop_wipe_now();
@@ -889,8 +890,8 @@ mod tests {
     fn answers(client: Client, requests: &[Value], events: &[Value]) -> Vec<Value> {
         let name = format!(r"\\.\pipe\gpuvm-test-{}-{}", std::process::id(), client.pid);
         // SAFETY: a NUL-terminated name and no attributes; Handle owns the pipe.
-        let pipe = Handle(unsafe { CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, std::ptr::null()) });
-        assert!(pipe.0 != INVALID_HANDLE_VALUE);
+        let pipe = unsafe { Handle::own(CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, std::ptr::null())) };
+        assert!(pipe.raw() != INVALID_HANDLE_VALUE);
         let mut app = File::options().read(true).write(true).open(&name).unwrap();
         let file = |h: std::os::windows::io::OwnedHandle| File::from(h);
         let ((stdout, mut says), (gets, stdin)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
@@ -898,10 +899,11 @@ mod tests {
             writeln!(says, "{e}").unwrap();
         }
         drop(says);
-        let worker = Worker { process: Handle(std::ptr::null_mut()), stdin: file(stdin.into()), stdout: BufReader::new(file(stdout.into())) };
+        // SAFETY: a null closes nothing.
+        let worker = Worker { process: unsafe { Handle::own(std::ptr::null_mut()) }, stdin: file(stdin.into()), stdout: BufReader::new(file(stdout.into())) };
         let service = std::thread::spawn(move || {
             let pipe = pipe;
-            answer(pipe.0, client, Some(worker));
+            answer(pipe.raw(), client, Some(worker));
         });
         let mut reader = BufReader::new(app.try_clone().unwrap());
         let replies = requests.iter().map(|r| {
@@ -1046,7 +1048,7 @@ mod tests {
         let mut child = std::process::Command::new(crate::core::paths::system_exe("PING.EXE")).args(["-n", "3", "127.0.0.1"])
             .stdout(std::process::Stdio::null()).spawn().unwrap();
         let process = open_process(child.id()).unwrap();
-        let args = process_arguments(process.0).unwrap();
+        let args = process_arguments(process.raw()).unwrap();
         let _ = child.kill();
         assert_eq!(&args[1..], ["-n", "3", "127.0.0.1"]);
         assert_eq!(role_of(&args), Role::Console);
@@ -1084,11 +1086,11 @@ mod tests {
     #[test]
     #[ignore]
     fn lab_worker_environment_of_this_user() {
-        let process = Handle(unsafe { GetCurrentProcess() });
+        let process = unsafe { Handle::own(GetCurrentProcess()) };
         let mut token = std::ptr::null_mut();
-        assert!(unsafe { OpenProcessToken(process.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } != 0);
+        assert!(unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } != 0);
         std::mem::forget(process);
-        let token = Handle(token);
+        let token = unsafe { Handle::own(token) };
         let user = user_environment(&token).unwrap();
         let worker = worker_environment(user.clone(), |k| std::env::var(k).ok().filter(|v| !v.is_empty()), Path::new(r"C:\ProgramData\GpuVM\temp"));
         for k in ["SystemRoot", "windir", "ProgramData", "PSModulePath", "TEMP"] {

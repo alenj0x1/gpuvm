@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
+use crate::win::zeroed;
 
 const UNIX_TO_FILETIME: u64 = 116_444_736_000_000_000;
 
@@ -16,7 +17,7 @@ fn ticks_of(t: SystemTime) -> u64 {
 
 fn to_system(ticks: u64) -> SYSTEMTIME {
     let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    let mut st: SYSTEMTIME = zeroed();
     unsafe { FileTimeToSystemTime(&ft, &mut st) };
     st
 }
@@ -29,7 +30,7 @@ fn to_ticks(st: &SYSTEMTIME) -> u64 {
 
 pub fn local_iso(t: SystemTime) -> String {
     let utc = ticks_of(t);
-    let mut local = unsafe { std::mem::zeroed() };
+    let mut local = zeroed();
     unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &to_system(utc), &mut local) };
     let local_ticks = to_ticks(&local) + utc % 10_000;
     let offset_min = (local_ticks as i64 - utc as i64) / 600_000_000;

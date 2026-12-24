@@ -23,7 +23,7 @@ use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use super::engine::{guid_u128, Engine};
 use super::tables;
 use super::wfp::{is_gpuvm_adapter, SUNSHINE_TCP, SUNSHINE_UDP};
-use crate::win::{sid_text, wide, Local};
+use crate::win::{sid_text, wide, zeroed, Local};
 
 const SUBLAYER: GUID = GUID::from_u128(0x6e1a3c5f_1d2b_4f0e_9a65_0657b0c0f1e1);
 /// Earlier versions' sublayer (not persistent, weight 0xF000): its filters and itself go at the next `ensure`.
@@ -235,14 +235,14 @@ fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
         return Err("Couldn't read the viewer's sandbox.".into());
     }
     let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::with_capacity(rule.conds.len() + 1);
-    let mut package: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+    let mut package: FWPM_FILTER_CONDITION0 = zeroed();
     package.fieldKey = FWPM_CONDITION_ALE_PACKAGE_ID;
     package.matchType = FWP_MATCH_EQUAL;
     package.conditionValue.r#type = FWP_SID;
     package.conditionValue.Anonymous.sid = sid.as_ptr().cast();
     conditions.push(package);
     for cond in &rule.conds {
-        let mut c: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+        let mut c: FWPM_FILTER_CONDITION0 = zeroed();
         c.matchType = FWP_MATCH_EQUAL;
         match *cond {
             Cond::Loopback => {
@@ -269,7 +269,7 @@ fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
         }
         conditions.push(c);
     }
-    let mut f: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
+    let mut f: FWPM_FILTER0 = zeroed();
     f.displayData.name = name.as_ptr() as *mut u16;
     f.flags = FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT | if rule.persistent { FWPM_FILTER_FLAG_PERSISTENT } else { 0 };
     f.layerKey = LAYERS[rule.layer];

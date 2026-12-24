@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Ioctl::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use super::platform::{CloseHandle, GetVirtualDiskInformation, OpenVirtualDisk};
-use crate::win::{create_file, volume_names, wide, wide_path};
+use crate::win::{create_file, volume_names, wide, wide_path, zeroed};
 
 const VENDOR_MICROSOFT: GUID = GUID::from_u128(0xec984aec_a0f9_47e9_901f_71415a66345b);
 
@@ -45,7 +45,7 @@ fn create(path: &Path, size_bytes: u64, parent: Option<&Path>) -> Result<(), Str
 fn create_from(path: &Path, size_bytes: u64, parent: Option<&Path>, source: Option<&Path>) -> Result<(), String> {
     let parent_w = parent.map(wide_path);
     let source_w = source.map(wide_path);
-    let mut params: CREATE_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: CREATE_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = CREATE_VIRTUAL_DISK_VERSION_2;
     unsafe {
         let v2 = &mut params.Anonymous.Version2;
@@ -96,7 +96,7 @@ pub fn create_differencing(path: &Path, parent: &Path) -> Result<(), String> {
 }
 
 fn open(path: &Path, access: VIRTUAL_DISK_ACCESS_MASK, flags: OPEN_VIRTUAL_DISK_FLAG) -> Result<Handle, String> {
-    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = OPEN_VIRTUAL_DISK_VERSION_1;
     params.Anonymous.Version1.RWDepth = 1;
     let path_w = wide_path(path);
@@ -109,7 +109,7 @@ fn open(path: &Path, access: VIRTUAL_DISK_ACCESS_MASK, flags: OPEN_VIRTUAL_DISK_
 /// Opens a disk only to read its information: this works while the disk is in use (attached on this PC, or by a
 /// running machine), where an ordinary open is refused.
 fn open_info(path: &Path) -> Result<Handle, String> {
-    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
     params.Anonymous.Version2.GetInfoOnly = 1;
     let path_w = wide_path(path);
@@ -167,7 +167,7 @@ fn absolute_entry(list: &[u16]) -> Option<PathBuf> {
 /// The disk's virtual size (what Windows inside sees) and the bytes its file takes now.
 pub fn size_of(path: &Path) -> Result<(u64, u64), String> {
     let disk = open_info(path)?;
-    let mut info: GET_VIRTUAL_DISK_INFO = unsafe { std::mem::zeroed() };
+    let mut info: GET_VIRTUAL_DISK_INFO = zeroed();
     info.Version = GET_VIRTUAL_DISK_INFO_SIZE;
     let mut size = std::mem::size_of::<GET_VIRTUAL_DISK_INFO>() as u32;
     let code = unsafe { GetVirtualDiskInformation(disk.0, &mut size, &mut info, std::ptr::null_mut()) };
@@ -179,7 +179,7 @@ pub fn size_of(path: &Path) -> Result<(u64, u64), String> {
 /// Grows a disk's virtual size (the partition inside is grown separately).
 pub fn resize(path: &Path, new_size: u64) -> Result<(), String> {
     let disk = open(path, VIRTUAL_DISK_ACCESS_ALL, OPEN_VIRTUAL_DISK_FLAG_NONE)?;
-    let mut params: RESIZE_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: RESIZE_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = RESIZE_VIRTUAL_DISK_VERSION_1;
     params.Anonymous.Version1.NewSize = new_size;
     let code = unsafe { ResizeVirtualDisk(disk.0, RESIZE_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
@@ -199,7 +199,7 @@ pub struct Merged {
 pub fn merge_into_parent(child: &Path) -> Result<Merged, String> {
     let parent = parent_of(child)?.ok_or_else(|| format!("{} has no parent to merge into", child.display()))?;
     {
-        let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+        let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = zeroed();
         open_params.Version = OPEN_VIRTUAL_DISK_VERSION_1;
         // The child and its parent are written to.
         open_params.Anonymous.Version1.RWDepth = 2;
@@ -208,7 +208,7 @@ pub fn merge_into_parent(child: &Path) -> Result<Merged, String> {
         let code = unsafe { OpenVirtualDisk(&any_type(), path_w.as_ptr(), VIRTUAL_DISK_ACCESS_METAOPS | VIRTUAL_DISK_ACCESS_GET_INFO, OPEN_VIRTUAL_DISK_FLAG_NONE, &open_params, &mut handle) };
         win32(code, "open for merge", child)?;
         let disk = Handle(handle);
-        let mut params: MERGE_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+        let mut params: MERGE_VIRTUAL_DISK_PARAMETERS = zeroed();
         params.Version = MERGE_VIRTUAL_DISK_VERSION_1;
         params.Anonymous.Version1.MergeDepth = MERGE_VIRTUAL_DISK_DEFAULT_MERGE_DEPTH;
         let code = unsafe { MergeVirtualDisk(disk.0, MERGE_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
@@ -265,7 +265,7 @@ fn data_write_guid(path: &Path) -> Result<GUID, String> {
 /// folder): the link is rewritten to the new file and its current id, like Set-VHD -ParentPath -IgnoreIdMismatch.
 pub fn set_parent(child: &Path, parent: &Path) -> Result<(), String> {
     let linkage = data_write_guid(parent)?;
-    let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut open_params: OPEN_VIRTUAL_DISK_PARAMETERS = zeroed();
     open_params.Version = OPEN_VIRTUAL_DISK_VERSION_2;
     let path_w = wide_path(child);
     let mut handle: HANDLE = std::ptr::null_mut();
@@ -278,13 +278,13 @@ pub fn set_parent(child: &Path, parent: &Path) -> Result<(), String> {
     let child_dir = std::fs::canonicalize(child).map_err(|e| format!("{}: {e}", child.display()))?.parent().map(Path::to_path_buf).unwrap_or_default();
     let relative = relative_to(&child_dir, &full).ok_or_else(|| format!("{} and {} are on different volumes", child.display(), parent.display()))?;
     let relative_w = wide_path(&relative);
-    let mut info: SET_VIRTUAL_DISK_INFO = unsafe { std::mem::zeroed() };
+    let mut info: SET_VIRTUAL_DISK_INFO = zeroed();
     info.Version = SET_VIRTUAL_DISK_INFO_PARENT_LOCATOR;
     info.Anonymous.ParentLocator = SET_VIRTUAL_DISK_INFO_0_0 { LinkageId: linkage, ParentFilePath: relative_w.as_ptr() };
     win32(unsafe { SetVirtualDiskInformation(disk.0, &info) }, "set the parent of", child)?;
     let plain = full.to_string_lossy();
     let absolute_w = wide(plain.strip_prefix(r"\\?\").unwrap_or(&plain));
-    let mut info: SET_VIRTUAL_DISK_INFO = unsafe { std::mem::zeroed() };
+    let mut info: SET_VIRTUAL_DISK_INFO = zeroed();
     info.Version = SET_VIRTUAL_DISK_INFO_PARENT_PATH;
     info.Anonymous.ParentFilePath = absolute_w.as_ptr();
     win32(unsafe { SetVirtualDiskInformation(disk.0, &info) }, "set the parent path of", child)
@@ -313,7 +313,7 @@ fn relative_to(from: &Path, target: &Path) -> Option<PathBuf> {
 
 fn compact_once(path: &Path) -> Result<(), String> {
     let disk = open(path, VIRTUAL_DISK_ACCESS_METAOPS, OPEN_VIRTUAL_DISK_FLAG_NONE)?;
-    let mut params: COMPACT_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: COMPACT_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = COMPACT_VIRTUAL_DISK_VERSION_1;
     let code = unsafe { CompactVirtualDisk(disk.0, COMPACT_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
     win32(code, "compact", path)
@@ -325,7 +325,7 @@ pub fn compact(path: &Path) -> Result<(), String> {
     {
         let attached = attach_with(path, true, VIRTUAL_DISK_ACCESS_METAOPS)?;
         let _ = attached.volumes(Duration::from_secs(10));
-        let mut params: COMPACT_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+        let mut params: COMPACT_VIRTUAL_DISK_PARAMETERS = zeroed();
         params.Version = COMPACT_VIRTUAL_DISK_VERSION_1;
         let code = unsafe { CompactVirtualDisk(attached.disk.0, COMPACT_VIRTUAL_DISK_FLAG_NONE, &params, std::ptr::null()) };
         win32(code, "compact (attached)", path)?;
@@ -400,7 +400,7 @@ fn attach_with(path: &Path, read_only: bool, extra: VIRTUAL_DISK_ACCESS_MASK) ->
             Err(e) => return Err(e),
         }
     };
-    let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
     let mut flags = ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER;
     if read_only {
@@ -435,9 +435,9 @@ fn volumes_on_disk(number: u32) -> Vec<String> {
 fn volume_disk(volume: &str) -> Option<u32> {
     let h = create_file(volume.trim_end_matches('\\'), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0).ok()?;
     unsafe {
-        let mut extents: VOLUME_DISK_EXTENTS = std::mem::zeroed();
+        let mut extents: VOLUME_DISK_EXTENTS = zeroed();
         let mut returned = 0u32;
-        let ok = DeviceIoControl(h.0, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, std::ptr::null(), 0,
+        let ok = DeviceIoControl(h.raw(), IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, std::ptr::null(), 0,
             (&mut extents as *mut VOLUME_DISK_EXTENTS).cast(), std::mem::size_of::<VOLUME_DISK_EXTENTS>() as u32, &mut returned, std::ptr::null_mut());
         (ok != 0 && extents.NumberOfDiskExtents >= 1).then(|| extents.Extents[0].DiskNumber)
     }

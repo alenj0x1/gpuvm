@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Ioctl::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::win::{create_file, volume_names, wide, wide_path, Handle};
+use crate::win::{create_file, volume_names, wide, wide_path, zeroed, Handle, Zeroed};
 
 pub const GPT_EFI: GUID = GUID::from_u128(0xc12a7328_f81f_11d2_ba4b_00a0c93ec93b);
 pub const GPT_MSR: GUID = GUID::from_u128(0xe3c9e316_0b5c_4db8_817d_f92df00215ae);
@@ -32,11 +32,25 @@ fn open_disk(number: u32) -> Result<Handle, String> {
         .map_err(|e| format!("open disk {number}: {e}"))
 }
 
-fn ioctl<I, O>(h: &Handle, code: u32, input: Option<&I>, output: Option<&mut O>, what: &str) -> Result<(), String> {
+/// What a disk or a volume is asked with and answers with.
+///
+/// # Safety
+/// Any bytes are a valid value: numbers and arrays of them, no references.
+unsafe trait Plain {}
+// SAFETY: all of them are numbers, arrays of numbers and unions of both.
+unsafe impl Plain for () {}
+unsafe impl Plain for i64 {}
+unsafe impl Plain for CREATE_DISK {}
+unsafe impl Plain for DISK_GROW_PARTITION {}
+unsafe impl Plain for VOLUME_DISK_EXTENTS {}
+unsafe impl<const N: usize> Plain for Layout<N> {}
+
+fn ioctl<I: Plain, O: Plain>(h: &Handle, code: u32, input: Option<&I>, output: Option<&mut O>, what: &str) -> Result<(), String> {
     let mut returned = 0u32;
     let (ip, il) = input.map_or((std::ptr::null(), 0), |i| ((i as *const I).cast(), std::mem::size_of::<I>() as u32));
     let (op, ol) = output.map_or((std::ptr::null_mut(), 0), |o| ((o as *mut O).cast(), std::mem::size_of::<O>() as u32));
-    if unsafe { DeviceIoControl(h.0, code, ip, il, op, ol, &mut returned, std::ptr::null_mut()) } == 0 {
+    // SAFETY: an open handle, and structures of the callers' with their sizes, which hold any bytes Windows writes.
+    if unsafe { DeviceIoControl(h.raw(), code, ip, il, op, ol, &mut returned, std::ptr::null_mut()) } == 0 {
         return Err(format!("{what}: {}", std::io::Error::last_os_error()));
     }
     Ok(())
@@ -56,16 +70,19 @@ struct Layout<const N: usize> {
     entries: [PARTITION_INFORMATION_EX; N],
 }
 
+// SAFETY: numbers and a union of numbers.
+unsafe impl<const N: usize> Zeroed for Layout<N> {}
+
 // Writes a new GPT on an empty attached disk with these partitions, 1 MB aligned; returns each one's starting offset.
 pub fn partition_gpt<const N: usize>(number: u32, parts: [Part; N]) -> Result<Vec<i64>, String> {
     let disk = open_disk(number)?;
     let create = CREATE_DISK { PartitionStyle: PARTITION_STYLE_GPT, Anonymous: CREATE_DISK_0 { Gpt: CREATE_DISK_GPT { DiskId: new_guid(), MaxPartitionCount: 128 } } };
     ioctl::<_, ()>(&disk, IOCTL_DISK_CREATE_DISK, Some(&create), None, "initialize the disk")?;
     ioctl::<(), ()>(&disk, IOCTL_DISK_UPDATE_PROPERTIES, None, None, "refresh the disk")?;
-    let mut current: Layout<4> = unsafe { std::mem::zeroed() };
+    let mut current: Layout<4> = zeroed();
     ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, Some(&mut current), "read the disk's layout")?;
     let end = (current.gpt.StartingUsableOffset + current.gpt.UsableLength) / MB * MB;
-    let mut layout: Layout<N> = unsafe { std::mem::zeroed() };
+    let mut layout: Layout<N> = zeroed();
     layout.style = PARTITION_STYLE_GPT as u32;
     layout.count = N as u32;
     layout.gpt = current.gpt;
@@ -94,7 +111,7 @@ pub fn partition_gpt<const N: usize>(number: u32, parts: [Part; N]) -> Result<Ve
 // Changes a partition's GPT type (EFI is made as a basic partition so it can be formatted and mounted).
 pub fn set_partition_type(number: u32, start: i64, kind: GUID) -> Result<(), String> {
     let disk = open_disk(number)?;
-    let mut layout: Layout<8> = unsafe { std::mem::zeroed() };
+    let mut layout: Layout<8> = zeroed();
     ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, Some(&mut layout), "read the disk's layout")?;
     let count = (layout.count as usize).min(8);
     let e = layout.entries[..count].iter_mut().find(|e| e.StartingOffset == start).ok_or("The partition wasn't found.")?;
@@ -109,7 +126,7 @@ pub fn volumes(number: u32) -> Vec<(String, i64, i64)> {
     let mut out = Vec::new();
     for vol in volume_names() {
         let Ok(h) = create_file(vol.trim_end_matches('\\'), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0) else { continue };
-        let mut extents: VOLUME_DISK_EXTENTS = unsafe { std::mem::zeroed() };
+        let mut extents: VOLUME_DISK_EXTENTS = zeroed();
         if ioctl::<(), _>(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None, Some(&mut extents), "extents").is_ok()
             && extents.NumberOfDiskExtents >= 1
             && extents.Extents[0].DiskNumber == number
@@ -247,7 +264,7 @@ fn same_guid(a: &GUID, b: &GUID) -> bool {
 // Windows from an ISO).
 pub fn efi_partition(number: u32) -> Result<Option<i64>, String> {
     let disk = open_disk(number)?;
-    let mut layout: Layout<16> = unsafe { std::mem::zeroed() };
+    let mut layout: Layout<16> = zeroed();
     ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, Some(&mut layout), "read the disk's layout")?;
     if layout.style != PARTITION_STYLE_GPT as u32 {
         return Ok(None);
@@ -262,7 +279,7 @@ pub fn efi_partition(number: u32) -> Result<Option<i64>, String> {
 // The largest basic-data partition of an attached disk: (start, length) and its number.
 pub fn largest_basic(number: u32) -> Result<(i64, i64, u32), String> {
     let disk = open_disk(number)?;
-    let mut layout: Layout<16> = unsafe { std::mem::zeroed() };
+    let mut layout: Layout<16> = zeroed();
     ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, Some(&mut layout), "read the disk's layout")?;
     let count = (layout.count as usize).min(16);
     layout.entries[..count]
@@ -276,7 +293,7 @@ pub fn largest_basic(number: u32) -> Result<(i64, i64, u32), String> {
 // Resize-Partition to the most it can take: the partition grows into the free space after it, then its NTFS volume.
 pub fn grow_to_max(number: u32, volume: &str) -> Result<(), String> {
     let disk = open_disk(number)?;
-    let mut layout: Layout<16> = unsafe { std::mem::zeroed() };
+    let mut layout: Layout<16> = zeroed();
     ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, None, Some(&mut layout), "read the disk's layout")?;
     let (start, length, part) = largest_basic(number)?;
     let count = (layout.count as usize).min(16);
@@ -305,7 +322,7 @@ pub struct Iso {
 impl Drop for Iso {
     fn drop(&mut self) {
         if let Some(d) = &self.disk {
-            unsafe { windows_sys::Win32::Storage::Vhd::DetachVirtualDisk(d.0, 0, 0) };
+            unsafe { windows_sys::Win32::Storage::Vhd::DetachVirtualDisk(d.raw(), 0, 0) };
         }
     }
 }
@@ -314,7 +331,7 @@ fn iso_device(disk: &Handle) -> String {
     use windows_sys::Win32::Storage::Vhd::GetVirtualDiskPhysicalPath;
     let mut buf = [0u16; 260];
     let mut bytes = (buf.len() * 2) as u32;
-    unsafe { GetVirtualDiskPhysicalPath(disk.0, &mut bytes, buf.as_mut_ptr()) };
+    unsafe { GetVirtualDiskPhysicalPath(disk.raw(), &mut bytes, buf.as_mut_ptr()) };
     let physical = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]).to_uppercase();
     physical.strip_prefix(r"\\.\").map(|d| format!(r"\DEVICE\{d}")).unwrap_or_default()
 }
@@ -335,19 +352,20 @@ fn wait_cd_volume(device: &str) -> Result<String, String> {
 pub fn attach_iso(path: &Path) -> Result<Iso, String> {
     use windows_sys::Win32::Storage::Vhd::*;
     let kind = VIRTUAL_STORAGE_TYPE { DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_ISO, VendorId: GUID::from_u128(0xec984aec_a0f9_47e9_901f_71415a66345b) };
-    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+    let mut params: OPEN_VIRTUAL_DISK_PARAMETERS = zeroed();
     params.Version = OPEN_VIRTUAL_DISK_VERSION_1;
     let open = |access: VIRTUAL_DISK_ACCESS_MASK| {
         let mut h: HANDLE = std::ptr::null_mut();
         let code = unsafe { OpenVirtualDisk(&kind, wide_path(path).as_ptr(), access, OPEN_VIRTUAL_DISK_FLAG_NONE, &params, &mut h) };
-        if code == 0 { Ok(Handle(h)) } else { Err(code) }
+        // SAFETY: just opened, and nobody else closes it.
+        if code == 0 { Ok(unsafe { Handle::own(h) }) } else { Err(code) }
     };
     let opened = open(VIRTUAL_DISK_ACCESS_READ | VIRTUAL_DISK_ACCESS_ATTACH_RO | VIRTUAL_DISK_ACCESS_DETACH | VIRTUAL_DISK_ACCESS_GET_INFO);
     let disk = match opened {
         Ok(d) => {
-            let mut attach: ATTACH_VIRTUAL_DISK_PARAMETERS = unsafe { std::mem::zeroed() };
+            let mut attach: ATTACH_VIRTUAL_DISK_PARAMETERS = zeroed();
             attach.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
-            let code = unsafe { AttachVirtualDisk(d.0, std::ptr::null_mut(), ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, 0, &attach, std::ptr::null()) };
+            let code = unsafe { AttachVirtualDisk(d.raw(), std::ptr::null_mut(), ATTACH_VIRTUAL_DISK_FLAG_READ_ONLY | ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER, 0, &attach, std::ptr::null()) };
             if code == 0 {
                 let mut iso = Iso { volume: String::new(), disk: None };
                 let device = iso_device(&d);

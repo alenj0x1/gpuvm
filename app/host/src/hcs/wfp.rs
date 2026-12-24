@@ -17,7 +17,7 @@ use windows_sys::Win32::Networking::WinSock::AF_INET;
 
 use super::engine::{guid_u128, Engine};
 use super::tables;
-use crate::win::{failed, last_error, wide, Handle, SecurityDescriptor};
+use crate::win::{failed, last_error, wide, zeroed, Handle, SecurityDescriptor};
 
 /// GpuVM's sublayer: the highest weight a sublayer can have, and hard blocks (the action right cleared), so a permit
 /// another provider adds (a VPN client, for example) does not override them; the viewer's sublayer (viewer_net.rs)
@@ -51,12 +51,13 @@ impl HostLock {
         // the worker only read access, and asking for every right failed. Both get full access, and only the rights
         // waiting and releasing need are asked for.
         let sd = SecurityDescriptor::from_sddl(LOCK_SDDL).map_err(|e| failed("the isolated networks' lock", &e))?;
-        let h = Handle(unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) });
-        if h.0.is_null() {
+        // SAFETY: a NUL-terminated name and attributes alive during the call; the mutex (or null) is this value's alone.
+        let h = unsafe { Handle::own(CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS)) };
+        if h.raw().is_null() {
             return Err(last_error("couldn't create the isolated networks' lock"));
         }
         // WAIT_OBJECT_0 or WAIT_ABANDONED (a holder that died): either way this process holds it now.
-        match unsafe { WaitForSingleObject(h.0, 120_000) } {
+        match unsafe { WaitForSingleObject(h.raw(), 120_000) } {
             0 | 0x80 => Ok(HostLock(h, PhantomData)),
             _ => Err("another start kept the isolated networks busy for two minutes".into()),
         }
@@ -65,7 +66,7 @@ impl HostLock {
 
 impl Drop for HostLock {
     fn drop(&mut self) {
-        unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(self.0.0) };
+        unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(self.0.raw()) };
     }
 }
 
@@ -319,7 +320,7 @@ fn put(e: &Engine, luid: u64, index: u32, kind: Kind) -> Result<(), String> {
     for (n, rule) in rules(kind).iter().enumerate() {
         let mut luid_value = luid;
         let mut conds: Vec<FWPM_FILTER_CONDITION0> = Vec::with_capacity(rule.matches.len() + 1);
-        let mut c: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+        let mut c: FWPM_FILTER_CONDITION0 = zeroed();
         c.matchType = FWP_MATCH_EQUAL;
         match rule.layer {
             // IP forward layers: the interface the packet came in on.
@@ -346,7 +347,7 @@ fn put(e: &Engine, luid: u64, index: u32, kind: Kind) -> Result<(), String> {
         }
         conds.push(c);
         for m in &rule.matches {
-            let mut c: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+            let mut c: FWPM_FILTER_CONDITION0 = zeroed();
             c.matchType = FWP_MATCH_EQUAL;
             match *m {
                 Match::Proto(p) => {
@@ -362,7 +363,7 @@ fn put(e: &Engine, luid: u64, index: u32, kind: Kind) -> Result<(), String> {
             }
             conds.push(c);
         }
-        let mut f: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
+        let mut f: FWPM_FILTER0 = zeroed();
         f.filterKey = GUID::from_u128(key(luid, n as u16));
         f.displayData.name = name.as_ptr() as *mut u16;
         f.layerKey = rule.layer.guid();
@@ -452,7 +453,7 @@ fn put_hairpin(e: &Engine, key: &GUID, conditions: &[HairpinCond]) -> Result<(),
     let mut conds: Vec<FWPM_FILTER_CONDITION0> = conditions
         .iter()
         .map(|cond| {
-            let mut c: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
+            let mut c: FWPM_FILTER_CONDITION0 = zeroed();
             c.conditionValue.r#type = FWP_UINT32;
             match *cond {
                 HairpinCond::RemoteAddress(a) => {
@@ -469,7 +470,7 @@ fn put_hairpin(e: &Engine, key: &GUID, conditions: &[HairpinCond]) -> Result<(),
             c
         })
         .collect();
-    let mut f: FWPM_FILTER0 = unsafe { std::mem::zeroed() };
+    let mut f: FWPM_FILTER0 = zeroed();
     f.filterKey = *key;
     f.displayData.name = name.as_ptr() as *mut u16;
     f.layerKey = FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4;
@@ -831,14 +832,14 @@ mod tests {
         use windows_sys::Win32::System::Threading::{CreateMutexExW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
         let name = wide(&format!(r"Global\GpuVMLab088Lock{}", std::process::id()));
         let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GRGX;;;BA)").unwrap();
-        let first = Handle(unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) });
-        assert!(!first.0.is_null(), "{}", crate::win::last_error("create"));
+        let first = unsafe { Handle::own(CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS)) };
+        assert!(!first.raw().is_null(), "{}", crate::win::last_error("create"));
         let old = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         println!("old way: {}", if old.is_null() { crate::win::last_error("open") } else { "opened".into() });
-        let new = Handle(unsafe { CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, LOCK_ACCESS) });
-        assert!(!new.0.is_null(), "{}", crate::win::last_error("open with the lock's rights"));
-        assert_eq!(unsafe { WaitForSingleObject(new.0, 1000) }, 0);
-        assert_ne!(unsafe { ReleaseMutex(new.0) }, 0);
+        let new = unsafe { Handle::own(CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, LOCK_ACCESS)) };
+        assert!(!new.raw().is_null(), "{}", crate::win::last_error("open with the lock's rights"));
+        assert_eq!(unsafe { WaitForSingleObject(new.raw(), 1000) }, 0);
+        assert_ne!(unsafe { ReleaseMutex(new.raw()) }, 0);
         assert!(old.is_null(), "the earlier way is refused");
     }
 

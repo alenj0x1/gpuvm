@@ -54,6 +54,7 @@ else { [Console]::Out.Write("`n@@gpuvm:" + [Convert]::ToBase64String($bytes)) }
 // The agent keeps the first and the last part of a long output (guest/agent/src/sys.rs; older agents only the first
 // 1 MiB): an answer inline, in base64 after whatever the script printed, must fit in that last part with room to spare.
 const INLINE_MAX: usize = 64 << 10;
+#[cfg(test)]
 const AGENT_OUTPUT_TAIL: usize = 256 << 10;
 
 fn runner(id: &str) -> String {

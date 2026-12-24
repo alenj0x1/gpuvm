@@ -4,6 +4,7 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 
 use windows_sys::Win32::Security::Cryptography::*;
+use crate::win::zeroed;
 
 // CRC-32 (the ZIP polynomial) sliced by 16: a whole disk goes through it, so it must keep up with the disk.
 const fn crc_tables() -> [[u32; 256]; 16] {
@@ -121,7 +122,7 @@ pub struct Writer<W: Write + Seek> {
 
 // DOS date and time of now, in local time, as ZIP entries carry them.
 fn dos_now() -> (u16, u16) {
-    let mut st = unsafe { std::mem::zeroed() };
+    let mut st = zeroed();
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st) };
     let st: windows_sys::Win32::Foundation::SYSTEMTIME = st;
     let time = (st.wHour << 11) | (st.wMinute << 5) | (st.wSecond / 2);

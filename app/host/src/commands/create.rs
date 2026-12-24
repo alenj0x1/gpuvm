@@ -17,6 +17,7 @@ use crate::core::volume::{self, FolderMount, Part};
 use crate::core::{acl, dism, download, gb, gpu_share, json as js, lowprio, paths, profile, secure, state, sys};
 use crate::hcs::{disk, machine, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
+use crate::win::zeroed;
 
 mod windows;
 
@@ -38,7 +39,7 @@ fn user_locale() -> String {
 }
 
 fn time_zone() -> String {
-    let mut tz: windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut tz: windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION = zeroed();
     unsafe { windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation(&mut tz) };
     let k = &tz.TimeZoneKeyName;
     String::from_utf16_lossy(&k[..k.iter().position(|&c| c == 0).unwrap_or(k.len())])

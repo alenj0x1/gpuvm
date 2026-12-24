@@ -1,6 +1,53 @@
 // What Windows hands over in its own memory: owned while it is used, copied into Rust's types, freed once.
 
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows_sys::Win32::Devices::Display::*;
+use windows_sys::Win32::Foundation::{LocalFree, SYSTEMTIME};
+use windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2;
+use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+use windows_sys::Win32::Networking::WinSock::{FD_SET, SOCKADDR_IN, SOCKADDR_INET, WSADATA};
+use windows_sys::Win32::Security::Cryptography::{CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS};
+use windows_sys::Win32::Security::WinTrust::{WINTRUST_DATA, WINTRUST_FILE_INFO};
+use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+use windows_sys::Win32::Storage::Vhd::*;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::PROCESSENTRY32W;
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Ioctl::VOLUME_DISK_EXTENTS;
+use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
+use windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS;
+use windows_sys::Win32::System::Services::{SERVICE_STATUS, SERVICE_STATUS_PROCESS};
+use windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX;
+use windows_sys::Win32::System::Threading::STARTUPINFOW;
+use windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION;
+
+/// A structure of Windows' that can start as zeros, as its documentation asks.
+///
+/// # Safety
+/// All zeros is a valid value: numbers, raw pointers, handles, optional functions, and arrays and unions of them.
+pub unsafe trait Zeroed: Sized {}
+
+pub fn zeroed<T: Zeroed>() -> T {
+    // SAFETY: what `Zeroed` promises.
+    unsafe { std::mem::zeroed() }
+}
+
+macro_rules! zeroed {
+    ($($t:path),* $(,)?) => {
+        // SAFETY: windows-sys declares each one as its C structure: only what `Zeroed` allows.
+        $(unsafe impl Zeroed for $t {})*
+    };
+}
+zeroed!(
+    ATTACH_VIRTUAL_DISK_PARAMETERS, COMPACT_VIRTUAL_DISK_PARAMETERS, CREATE_VIRTUAL_DISK_PARAMETERS, GET_VIRTUAL_DISK_INFO, MERGE_VIRTUAL_DISK_PARAMETERS,
+    OPEN_VIRTUAL_DISK_PARAMETERS, RESIZE_VIRTUAL_DISK_PARAMETERS, SET_VIRTUAL_DISK_INFO, VOLUME_DISK_EXTENTS, BY_HANDLE_FILE_INFORMATION, IO_STATUS_BLOCK,
+    CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, WINTRUST_DATA, WINTRUST_FILE_INFO,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
+    SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
+    FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_FILTER_ENUM_TEMPLATE0, FWPM_SESSION0, FWPM_SUBLAYER0,
+    FD_SET, MIB_IPFORWARD_ROW2, SOCKADDR_IN, SOCKADDR_INET, WSADATA,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, MEMORYSTATUSEX, PROCESSENTRY32W, PROCESS_MEMORY_COUNTERS, SERVICE_STATUS, SERVICE_STATUS_PROCESS, STARTUPINFOW,
+    DYNAMIC_TIME_ZONE_INFORMATION, SYSTEMTIME,
+);
 
 /// Memory Windows allocated for the caller to free with LocalFree, freed when dropped. It can be null.
 pub struct Local<T>(*mut T);

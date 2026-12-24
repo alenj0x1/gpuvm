@@ -1005,7 +1005,7 @@ fn stop_wipe() -> Reply {
     if let Some(pid) = pid {
         use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
         if let Ok(h) = crate::win::open_process_for(pid, PROCESS_TERMINATE) {
-            unsafe { TerminateProcess(h.0, 1) };
+            unsafe { TerminateProcess(h.raw(), 1) };
         }
     }
     Ok(vec![wipe_status()])
