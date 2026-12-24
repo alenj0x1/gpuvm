@@ -60,9 +60,12 @@ impl Socket {
         unsafe { socket(AF_HYPERV as i32, SOCK_STREAM, HV_PROTOCOL_RAW) }.map(Socket).map_err(|_| last())
     }
 
-    fn set(&self, level: i32, option: i32, value: u32) {
+    fn set(&self, level: i32, option: i32, value: u32) -> io::Result<()> {
         // SAFETY: an open socket and an option's bytes, passed with their length.
-        unsafe { setsockopt(self.0, level, option, Some(&value.to_le_bytes())) };
+        if unsafe { setsockopt(self.0, level, option, Some(&value.to_le_bytes())) } != 0 {
+            return Err(last());
+        }
+        Ok(())
     }
 
     fn shutdown(&self, how: WINSOCK_SHUTDOWN_HOW) {
@@ -82,8 +85,9 @@ pub struct HvStream(Socket);
 
 impl HvStream {
     pub fn set_timeouts(&self, recv_ms: u32, send_ms: u32) {
-        self.0.set(SOL_SOCKET, SO_RCVTIMEO, recv_ms);
-        self.0.set(SOL_SOCKET, SO_SNDTIMEO, send_ms);
+        if let Err(e) = self.0.set(SOL_SOCKET, SO_RCVTIMEO, recv_ms).and_then(|_| self.0.set(SOL_SOCKET, SO_SNDTIMEO, send_ms)) {
+            crate::logf!("socket timeouts of {recv_ms} and {send_ms} ms refused, a silent host won't be noticed: {e}");
+        }
     }
 
     /// Ends the connection in both directions (wakes a reader blocked on another thread).
@@ -135,7 +139,7 @@ impl Write for &HvStream {
 
 pub fn dial(vm: u128, service: u128, timeout_ms: u32) -> io::Result<HvStream> {
     let s = Socket::new()?;
-    s.set(HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, timeout_ms);
+    let _ = s.set(HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, timeout_ms); // refused, it only waits Windows' own time
     let a = SockaddrHv { family: AF_HYPERV, reserved: 0, vm_id: GUID::from_u128(vm), service_id: GUID::from_u128(service) };
     // SAFETY: an open socket and a Hyper-V address with its size.
     if unsafe { connect(s.0, (&raw const a).cast(), ADDRESS_LEN) } != 0 {
