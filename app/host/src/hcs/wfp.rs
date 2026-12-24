@@ -514,8 +514,8 @@ pub fn refresh_hairpin() -> Result<(), String> {
 }
 
 /// For as long as the service runs: the host-address filter follows the host's addresses (a new DHCP lease, a VPN, an
-/// adapter plugged in), and the isolated networks' slots are checked at once, on every address or route change and
-/// every minute (`net::tidy_slots`).
+/// adapter plugged in), and the isolated networks' slots are checked (`net::tidy_slots`), at once, on every address
+/// or route change and every minute.
 pub fn follow_host_addresses() {
     use std::sync::mpsc;
     use std::sync::OnceLock;
@@ -525,38 +525,41 @@ pub fn follow_host_addresses() {
         return;
     }
     let Some(wake) = CHANGED.get() else { return };
-    if let Err(rc) = tables::follow_addresses(wake) {
-        crate::server::log(&format!("network: couldn't follow the host's addresses ({rc})"));
-        return;
-    }
-    if let Err(rc) = tables::follow_routes(wake) {
-        crate::server::log(&format!("network: couldn't follow the host's routes ({rc}); slots are checked every minute"));
+    for (what, followed) in [("addresses", tables::follow_addresses(wake)), ("routes", tables::follow_routes(wake))] {
+        if let Err(rc) = followed {
+            crate::server::log(&format!("network: couldn't follow the host's {what} ({rc}); they are checked every minute"));
+        }
     }
     std::thread::spawn(move || {
         let mut last: Option<Vec<u32>> = None;
+        let mut said = None;
         super::net::tidy_slots();
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(60)) {
-                Ok(()) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    super::net::tidy_slots();
-                    continue;
+                // Changes come in bursts (an address goes, another comes): settle first.
+                Ok(()) => {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    while rx.try_recv().is_ok() {}
                 }
+                // The addresses are read again also without a change: Windows may not tell of it, and a filter that
+                // couldn't be put is tried again.
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            // Changes come in bursts (an address goes, another comes): settle first.
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            while rx.try_recv().is_ok() {}
             super::net::tidy_slots();
             let now = host_addresses().ok();
             if now.is_some() && now == last {
                 continue;
             }
-            last = now;
-            let result = HostLock::take().and_then(|_lock| refresh_hairpin());
-            if let Err(e) = result {
-                last = None;
-                crate::server::log(&format!("network: the shared network's address filter: {e}"));
+            match HostLock::take().and_then(|_lock| refresh_hairpin()) {
+                Ok(()) => (last, said) = (now, None),
+                Err(e) => {
+                    last = None;
+                    if said.as_ref() != Some(&e) {
+                        crate::server::log(&format!("network: the shared network's address filter: {e}"));
+                    }
+                    said = Some(e);
+                }
             }
         }
     });
