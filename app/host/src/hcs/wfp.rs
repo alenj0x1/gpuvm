@@ -15,6 +15,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Networking::WinSock::AF_INET;
 
+use super::engine::{guid_u128, Engine};
 use super::tables;
 use crate::win::{failed, last_error, wide, Handle, SecurityDescriptor};
 
@@ -31,9 +32,6 @@ const PERMIT_WEIGHT: u8 = 15;
 const BLOCK_WEIGHT: u8 = 14;
 /// Keys cleared on an interface before its filters are put again: more than any rule set uses.
 const MAX_RULES: u16 = 16;
-const RPC_C_AUTHN_DEFAULT: u32 = 0xFFFF_FFFF;
-const FWP_E_ALREADY_EXISTS: u32 = 0x8032_0009;
-const FWP_E_FILTER_NOT_FOUND: u32 = 0x8032_0003;
 
 /// One process at a time makes, filters or removes isolated networks (each `gpuvm-host hcs start` is its own
 /// process): two starts could otherwise pick the same subnet, or the startup sweep remove a new network's filters.
@@ -75,7 +73,7 @@ impl Drop for HostLock {
 pub fn interface_by_alias(alias: &str) -> Result<(u64, u32), String> {
     use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
     let a = wide(alias);
-    let mut luid: NET_LUID_LH = unsafe { std::mem::zeroed() };
+    let mut luid = NET_LUID_LH { Value: 0 };
     if unsafe { ConvertInterfaceAliasToLuid(a.as_ptr(), &mut luid) } != 0 {
         return Err(format!("no host adapter {alias}"));
     }
@@ -235,39 +233,15 @@ fn allows(kind: Kind, layer: Layer, proto: u8, local: u16, remote: u16) -> bool 
     on.iter().any(|r| r.permit) || on.is_empty()
 }
 
-struct Engine(HANDLE);
-
-impl Engine {
-    fn open() -> Result<Self, String> {
-        let mut h: HANDLE = std::ptr::null_mut();
-        let rc = unsafe { FwpmEngineOpen0(std::ptr::null(), RPC_C_AUTHN_DEFAULT, std::ptr::null(), std::ptr::null(), &mut h) };
-        if rc != 0 {
-            return Err(format!("open the filtering engine failed (0x{rc:08x})"));
-        }
-        Ok(Self(h))
-    }
-
-    /// Runs `f` in one transaction: every change it makes lands, or none.
-    fn transaction(&self, f: impl FnOnce(&Engine) -> Result<(), String>) -> Result<(), String> {
-        if unsafe { FwpmTransactionBegin0(self.0, 0) } != 0 {
-            return Err("start a filtering transaction failed".into());
-        }
-        match f(self) {
-            Ok(()) => match unsafe { FwpmTransactionCommit0(self.0) } {
-                0 => Ok(()),
-                rc => Err(format!("commit the network filters failed (0x{rc:08x})")),
-            },
-            Err(e) => {
-                unsafe { FwpmTransactionAbort0(self.0) };
-                Err(e)
-            }
-        }
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        unsafe { FwpmEngineClose0(self.0) };
+/// Runs `f` in one transaction: every change it makes lands, or none.
+fn transaction(e: &Engine, f: impl FnOnce(&Engine) -> Result<(), String>) -> Result<(), String> {
+    let Ok(t) = e.transaction() else {
+        return Err("start a filtering transaction failed".into());
+    };
+    f(e)?;
+    match t.commit() {
+        Ok(()) => Ok(()),
+        Err(rc) => Err(format!("commit the network filters failed (0x{rc:08x})")),
     }
 }
 
@@ -305,7 +279,7 @@ fn luid_of(k: u128) -> u64 {
 /// same LUID are replaced: the forward layers match the interface index, which can change.
 pub fn filter_interface(luid: u64, index: u32, kind: Kind) -> Result<(), String> {
     let e = Engine::open()?;
-    e.transaction(|e| {
+    transaction(&e, |e| {
         add_sublayer(e)?;
         put(e, luid, index, kind)
     })
@@ -315,34 +289,20 @@ pub fn filter_interface(luid: u64, index: u32, kind: Kind) -> Result<(), String>
 pub fn has_filters(luid: u64, kind: Kind) -> bool {
     let Ok(e) = Engine::open() else { return false };
     let last = rules(kind).len() as u16 - 1;
-    let mut f: *mut FWPM_FILTER0 = std::ptr::null_mut();
-    if unsafe { FwpmFilterGetByKey0(e.0, &GUID::from_u128(key(luid, last)), &mut f) } != 0 || f.is_null() {
-        return false;
-    }
-    let ok = guid_u128(unsafe { &(*f).subLayerKey }) == guid_u128(&SUBLAYER);
-    unsafe { FwpmFreeMemory0(&mut (f as *mut core::ffi::c_void)) };
-    ok
+    e.sublayer_of(&GUID::from_u128(key(luid, last))).is_some_and(|s| guid_u128(&s) == guid_u128(&SUBLAYER))
 }
 
 fn add_sublayer(e: &Engine) -> Result<(), String> {
-    let name = wide("GpuVM networks");
-    let mut sub: FWPM_SUBLAYER0 = unsafe { std::mem::zeroed() };
-    sub.subLayerKey = SUBLAYER;
-    sub.displayData.name = name.as_ptr() as *mut u16;
-    sub.flags = FWPM_SUBLAYER_FLAG_PERSISTENT;
-    sub.weight = SUBLAYER_WEIGHT;
-    let rc = unsafe { FwpmSubLayerAdd0(e.0, &sub, std::ptr::null_mut()) };
-    if rc != 0 && rc != FWP_E_ALREADY_EXISTS {
-        return Err(format!("add GpuVM's filter sublayer failed (0x{rc:08x})"));
+    match e.add_sublayer(SUBLAYER, "GpuVM networks", SUBLAYER_WEIGHT) {
+        Ok(()) => Ok(()),
+        Err(rc) => Err(format!("add GpuVM's filter sublayer failed (0x{rc:08x})")),
     }
-    Ok(())
 }
 
 fn clear(e: &Engine, luid: u64) -> Result<(), String> {
     for n in 0..MAX_RULES {
         for k in [key(luid, n), legacy_key(luid, n)] {
-            let rc = unsafe { FwpmFilterDeleteByKey0(e.0, &GUID::from_u128(k)) };
-            if rc != 0 && rc != FWP_E_FILTER_NOT_FOUND {
+            if let Err(rc) = e.delete_filter(&GUID::from_u128(k)) {
                 return Err(format!("remove a network filter failed (0x{rc:08x})"));
             }
         }
@@ -419,9 +379,8 @@ fn put(e: &Engine, luid: u64, index: u32, kind: Kind) -> Result<(), String> {
             f.weight.Anonymous.uint8 = BLOCK_WEIGHT;
             f.action.r#type = FWP_ACTION_BLOCK;
         }
-        let mut id = 0u64;
-        let rc = unsafe { FwpmFilterAdd0(e.0, &f, std::ptr::null_mut(), &mut id) };
-        if rc != 0 {
+        // SAFETY: its name, its conditions and what they point at are all alive here.
+        if let Err(rc) = unsafe { e.add_filter(&f) } {
             return Err(format!("add a network filter failed (0x{rc:08x})"));
         }
     }
@@ -482,8 +441,7 @@ fn hairpin_plan(shared: bool, addresses: &Result<Vec<u32>, String>) -> HairpinPl
 }
 
 fn remove_hairpin(e: &Engine, key: &GUID) -> Result<(), String> {
-    let rc = unsafe { FwpmFilterDeleteByKey0(e.0, key) };
-    if rc != 0 && rc != FWP_E_FILTER_NOT_FOUND {
+    if let Err(rc) = e.delete_filter(key) {
         return Err(format!("remove the shared network's address filter failed (0x{rc:08x})"));
     }
     Ok(())
@@ -523,9 +481,8 @@ fn put_hairpin(e: &Engine, key: &GUID, conditions: &[HairpinCond]) -> Result<(),
     f.action.r#type = FWP_ACTION_BLOCK;
     f.numFilterConditions = conds.len() as u32;
     f.filterCondition = conds.as_mut_ptr();
-    let mut id = 0u64;
-    let rc = unsafe { FwpmFilterAdd0(e.0, &f, std::ptr::null_mut(), &mut id) };
-    if rc != 0 {
+    // SAFETY: its name and its conditions, which point at nothing, are alive here.
+    if let Err(rc) = unsafe { e.add_filter(&f) } {
         return Err(format!("add the shared network's address filter failed (0x{rc:08x})"));
     }
     Ok(())
@@ -542,7 +499,7 @@ pub fn refresh_hairpin() -> Result<(), String> {
         HairpinPlan::Put(c) => Some(c),
     };
     let e = Engine::open()?;
-    e.transaction(|e| {
+    transaction(&e, |e| {
         add_sublayer(e)?;
         remove_hairpin(e, &HAIRPIN_KEY)?;
         match &conditions {
@@ -617,7 +574,7 @@ pub fn follow_host_addresses() {
 /// Removes the filters of the host interface `luid`.
 pub fn release_interface(luid: u64) -> Result<(), String> {
     let e = Engine::open()?;
-    e.transaction(|e| clear(e, luid))
+    transaction(&e, |e| clear(e, luid))
 }
 
 /// Run when the service starts: removes GpuVM's filters whose interface is no longer a GpuVM adapter (a network that
@@ -632,16 +589,16 @@ pub fn sweep() -> Result<usize, String> {
     let (stale, live) = split_stale(&filters, &present);
     let e = Engine::open()?;
     let mut failed = Vec::new();
-    if let Err(err) = e.transaction(|e| {
+    if let Err(err) = transaction(&e, |e| {
         for k in &stale {
-            unsafe { FwpmFilterDeleteByKey0(e.0, k) };
+            let _ = e.delete_filter(k);
         }
         Ok(())
     }) {
         failed.push(format!("stale filters: {err}"));
     }
     for (luid, index, alias, kind) in &live {
-        if let Err(err) = e.transaction(|e| {
+        if let Err(err) = transaction(&e, |e| {
             add_sublayer(e)?;
             put(e, *luid, *index, *kind)
         }) {
@@ -652,7 +609,7 @@ pub fn sweep() -> Result<usize, String> {
         failed.push(err);
     }
     // Only empty: anything another module left there keeps it.
-    unsafe { FwpmSubLayerDeleteByKey0(e.0, &LEGACY_SUBLAYER) };
+    let _ = e.delete_sublayer(&LEGACY_SUBLAYER);
     if failed.is_empty() { Ok(stale.len()) } else { Err(failed.join("; ")) }
 }
 
@@ -698,38 +655,18 @@ fn interfaces() -> Result<Vec<(u64, u32, String)>, String> {
 /// The keys of GpuVM's per-interface filters, in this sublayer or the earlier one.
 fn gpuvm_filters() -> Result<Vec<GUID>, String> {
     let e = Engine::open()?;
-    let mut handle: HANDLE = std::ptr::null_mut();
-    if unsafe { FwpmFilterCreateEnumHandle0(e.0, std::ptr::null(), &mut handle) } != 0 {
-        return Err("list filters failed".into());
-    }
     let ours = [guid_u128(&SUBLAYER), guid_u128(&LEGACY_SUBLAYER)];
     let mut keys = Vec::new();
-    loop {
-        let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
-        let mut n = 0u32;
-        if unsafe { FwpmFilterEnum0(e.0, handle, 256, &mut entries, &mut n) } != 0 {
-            break;
+    let listed = e.each_filter(None, |f| {
+        let k = guid_u128(&f.filterKey);
+        if ours.contains(&guid_u128(&f.subLayerKey)) && (is_ours(k) || is_legacy(k)) {
+            keys.push(f.filterKey);
         }
-        for i in 0..n as usize {
-            let f = unsafe { &**entries.add(i) };
-            let k = guid_u128(&f.filterKey);
-            if ours.contains(&guid_u128(&f.subLayerKey)) && (is_ours(k) || is_legacy(k)) {
-                keys.push(f.filterKey);
-            }
-        }
-        if !entries.is_null() {
-            unsafe { FwpmFreeMemory0(&mut (entries as *mut core::ffi::c_void)) };
-        }
-        if n < 256 {
-            break;
-        }
+    });
+    if listed.is_err() {
+        return Err("list filters failed".into());
     }
-    unsafe { FwpmFilterDestroyEnumHandle0(e.0, handle) };
     Ok(keys)
-}
-
-fn guid_u128(g: &GUID) -> u128 {
-    ((g.data1 as u128) << 96) | ((g.data2 as u128) << 80) | ((g.data3 as u128) << 64) | u64::from_be_bytes(g.data4) as u128
 }
 
 #[cfg(test)]
@@ -863,16 +800,12 @@ mod tests {
     #[test]
     #[ignore]
     fn lab_hairpin_filter_is_accepted() {
-        let mut h: HANDLE = std::ptr::null_mut();
-        let mut session: FWPM_SESSION0 = unsafe { std::mem::zeroed() };
-        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
-        assert_eq!(unsafe { FwpmEngineOpen0(std::ptr::null(), RPC_C_AUTHN_DEFAULT, std::ptr::null(), &session, &mut h) }, 0);
-        let e = Engine(h);
+        let e = Engine::open_dynamic().unwrap();
         let conds = hairpin_conditions(&host_addresses().unwrap()).expect("an address");
         println!("{} conditions", conds.len());
-        assert_eq!(unsafe { FwpmTransactionBegin0(e.0, 0) }, 0);
+        let undone = e.transaction().unwrap();
         let result = add_sublayer(&e).and_then(|_| put_hairpin(&e, &GUID::from_u128(0x6e1a3c5f_1d2b_4f0e_9a65_0657b0c08701), &conds));
-        unsafe { FwpmTransactionAbort0(e.0) };
+        drop(undone);
         assert_eq!(result, Ok(()));
     }
 
@@ -882,15 +815,11 @@ mod tests {
     #[test]
     #[ignore]
     fn lab_interface_filters_are_accepted() {
-        let mut h: HANDLE = std::ptr::null_mut();
-        let mut session: FWPM_SESSION0 = unsafe { std::mem::zeroed() };
-        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
-        assert_eq!(unsafe { FwpmEngineOpen0(std::ptr::null(), RPC_C_AUTHN_DEFAULT, std::ptr::null(), &session, &mut h) }, 0);
-        let e = Engine(h);
+        let e = Engine::open_dynamic().unwrap();
         for kind in [Kind::Isolated, Kind::Shared] {
-            assert_eq!(unsafe { FwpmTransactionBegin0(e.0, 0) }, 0);
+            let undone = e.transaction().unwrap();
             let result = add_sublayer(&e).and_then(|_| put(&e, 0x0006_0000_7777_7777, 0x7777_7777, kind));
-            unsafe { FwpmTransactionAbort0(e.0) };
+            drop(undone);
             assert_eq!(result, Ok(()), "{kind:?}");
         }
     }

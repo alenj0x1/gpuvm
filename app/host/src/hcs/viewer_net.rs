@@ -17,10 +17,10 @@
 use std::net::Ipv4Addr;
 
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 
+use super::engine::{guid_u128, Engine};
 use super::tables;
 use super::wfp::{is_gpuvm_adapter, SUNSHINE_TCP, SUNSHINE_UDP};
 use crate::win::{sid_text, wide, Local};
@@ -32,33 +32,12 @@ const SUBLAYER_WEIGHT: u16 = 0xFFFE;
 const BLOCK_ALL_WEIGHT: u8 = 1;
 const PERMIT_WEIGHT: u8 = 8;
 const HARD_BLOCK_WEIGHT: u8 = 15;
-const RPC_C_AUTHN_DEFAULT: u32 = 0xFFFF_FFFF;
-const FWP_E_ALREADY_EXISTS: u32 = 0x8032_0009;
 const TCP: u8 = 6;
 const UDP: u8 = 17;
 
 const CONNECT_V4: usize = 0;
 const CONNECT_V6: usize = 1;
 const LAYERS: [GUID; 4] = [FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6];
-
-struct Engine(HANDLE);
-
-impl Engine {
-    fn open() -> Result<Self, String> {
-        let mut h: HANDLE = std::ptr::null_mut();
-        let rc = unsafe { FwpmEngineOpen0(std::ptr::null(), RPC_C_AUTHN_DEFAULT, std::ptr::null(), std::ptr::null(), &mut h) };
-        if rc != 0 {
-            return Err(format!("open the filtering engine failed (0x{rc:08x})"));
-        }
-        Ok(Self(h))
-    }
-}
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        unsafe { FwpmEngineClose0(self.0) };
-    }
-}
 
 fn network_of(ip: Ipv4Addr, prefix: u8) -> Option<(u32, u32)> {
     if !(8..=30).contains(&prefix) || ip.octets()[..2] == [169, 254] || ip.is_loopback() {
@@ -163,20 +142,14 @@ fn plan(sandboxes: &[(String, Vec<Ipv4Addr>)], hosts: &[Ipv4Addr]) -> Vec<Rule> 
 
 fn in_transaction<T>(f: impl FnOnce(&Engine) -> Result<T, String>) -> Result<T, String> {
     let e = Engine::open().map_err(|err| format!("The viewer's network filters couldn't be set: {err}"))?;
-    if unsafe { FwpmTransactionBegin0(e.0, 0) } != 0 {
+    let Ok(t) = e.transaction() else {
         return Err("The viewer's network filters couldn't be set (transaction).".to_string());
+    };
+    let r = f(&e)?;
+    if t.commit().is_err() {
+        return Err("The viewer's network filters couldn't be set (commit).".to_string());
     }
-    let r = f(&e);
-    unsafe {
-        if r.is_ok() {
-            if FwpmTransactionCommit0(e.0) != 0 {
-                return Err("The viewer's network filters couldn't be set (commit).".to_string());
-            }
-        } else {
-            FwpmTransactionAbort0(e.0);
-        }
-    }
-    r
+    Ok(r)
 }
 
 /// Makes the filters of `sandbox` (a machine's viewer sandbox) for its machine at `machine` (its IPv4 address), and
@@ -201,7 +174,7 @@ pub fn forget(sandbox: &str) -> Result<(), String> {
     let sid = crate::lowbox::package_sid(sandbox)?;
     in_transaction(|e| {
         for f in own_filters(e, &SUBLAYER)?.into_iter().filter(|f| f.package.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&sid))) {
-            unsafe { FwpmFilterDeleteById0(e.0, f.id) };
+            let _ = e.delete_filter_by_id(f.id);
         }
         Ok(())
     })
@@ -217,7 +190,7 @@ fn permits_to(filters: &[Found], ip: Ipv4Addr) -> Vec<u64> {
 pub fn revoke_address(ip: Ipv4Addr) -> Result<(), String> {
     in_transaction(|e| {
         for id in permits_to(&own_filters(e, &SUBLAYER)?, ip) {
-            unsafe { FwpmFilterDeleteById0(e.0, id) };
+            let _ = e.delete_filter_by_id(id);
         }
         Ok(())
     })
@@ -225,24 +198,19 @@ pub fn revoke_address(ip: Ipv4Addr) -> Result<(), String> {
 
 /// Replaces every filter of the sublayer (and drops the earlier one); returns the machines `sid` may reach.
 fn replace_all(e: &Engine, sid: &str, target: Ipv4Addr, networks: &[(u32, u32)], hosts: &[Ipv4Addr], live: Option<&[String]>, legacy: Option<&str>) -> Result<Vec<Ipv4Addr>, String> {
-    let name = wide("GpuVM viewer");
-    let mut sub: FWPM_SUBLAYER0 = unsafe { std::mem::zeroed() };
-    sub.subLayerKey = SUBLAYER;
-    sub.displayData.name = name.as_ptr() as *mut u16;
-    sub.flags = FWPM_SUBLAYER_FLAG_PERSISTENT;
-    sub.weight = SUBLAYER_WEIGHT;
-    let rc = unsafe { FwpmSubLayerAdd0(e.0, &sub, std::ptr::null_mut()) };
-    if rc != 0 && rc != FWP_E_ALREADY_EXISTS {
+    let name = "GpuVM viewer";
+    if let Err(rc) = e.add_sublayer(SUBLAYER, name, SUBLAYER_WEIGHT) {
         return Err(format!("The viewer's network filters couldn't be set (sublayer 0x{rc:08x})."));
     }
+    let name = wide(name);
     for f in own_filters(e, &OLD_SUBLAYER)? {
-        unsafe { FwpmFilterDeleteById0(e.0, f.id) };
+        let _ = e.delete_filter_by_id(f.id);
     }
-    unsafe { FwpmSubLayerDeleteByKey0(e.0, &OLD_SUBLAYER) };
+    let _ = e.delete_sublayer(&OLD_SUBLAYER);
     let current = own_filters(e, &SUBLAYER)?;
     let existing: Vec<(String, Option<Ipv4Addr>)> = current.iter().filter_map(|f| Some((f.package.clone()?, f.permit_to))).collect();
     for f in &current {
-        unsafe { FwpmFilterDeleteById0(e.0, f.id) };
+        let _ = e.delete_filter_by_id(f.id);
     }
     let sandboxes = permitted(&existing, sid, target, networks, hosts, live, legacy);
     for rule in plan(&sandboxes, hosts) {
@@ -303,9 +271,8 @@ fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
     f.numFilterConditions = conditions.len() as u32;
     f.filterCondition = conditions.as_mut_ptr();
     f.action.r#type = if rule.permit { FWP_ACTION_PERMIT } else { FWP_ACTION_BLOCK };
-    let mut id = 0u64;
-    let rc = unsafe { FwpmFilterAdd0(e.0, &f, std::ptr::null_mut(), &mut id) };
-    if rc != 0 {
+    // SAFETY: its name, its conditions and the SID they point at are all alive here.
+    if let Err(rc) = unsafe { e.add_filter(&f) } {
         return Err(format!("The viewer's network filters couldn't be set (filter 0x{rc:08x})."));
     }
     Ok(())
@@ -337,40 +304,16 @@ fn found(f: &FWPM_FILTER0) -> Found {
 fn own_filters(e: &Engine, sublayer: &GUID) -> Result<Vec<Found>, String> {
     let mut out = Vec::new();
     for layer in LAYERS {
-        let mut template: FWPM_FILTER_ENUM_TEMPLATE0 = unsafe { std::mem::zeroed() };
-        template.layerKey = layer;
-        template.enumType = FWP_FILTER_ENUM_OVERLAPPING;
-        template.actionMask = 0xFFFF_FFFF;
-        let mut handle: HANDLE = std::ptr::null_mut();
-        if unsafe { FwpmFilterCreateEnumHandle0(e.0, &template, &mut handle) } != 0 {
+        let listed = e.each_filter(Some(layer), |f| {
+            if guid_u128(&f.subLayerKey) == guid_u128(sublayer) {
+                out.push(found(f));
+            }
+        });
+        if listed.is_err() {
             return Err("The viewer's network filters couldn't be listed.".into());
         }
-        loop {
-            let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
-            let mut n = 0u32;
-            if unsafe { FwpmFilterEnum0(e.0, handle, 256, &mut entries, &mut n) } != 0 {
-                break;
-            }
-            for i in 0..n as usize {
-                let f = unsafe { &**entries.add(i) };
-                if guid_u128(&f.subLayerKey) == guid_u128(sublayer) {
-                    out.push(found(f));
-                }
-            }
-            if !entries.is_null() {
-                unsafe { FwpmFreeMemory0(&mut (entries as *mut core::ffi::c_void)) };
-            }
-            if n < 256 {
-                break;
-            }
-        }
-        unsafe { FwpmFilterDestroyEnumHandle0(e.0, handle) };
     }
     Ok(out)
-}
-
-fn guid_u128(g: &GUID) -> u128 {
-    ((g.data1 as u128) << 96) | ((g.data2 as u128) << 80) | ((g.data3 as u128) << 64) | u64::from_be_bytes(g.data4) as u128
 }
 
 #[cfg(test)]
