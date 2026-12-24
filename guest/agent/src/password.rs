@@ -61,7 +61,7 @@ pub fn wipe_value(v: &mut Value) {
     }
 }
 
-fn wipe<T: Copy + From<u8>>(w: &mut [T]) {
+pub fn wipe<T: Copy + From<u8>>(w: &mut [T]) {
     for c in w.iter_mut() {
         // SAFETY: an exclusive reference to one item; volatile, so the write stays even if nobody reads it later.
         unsafe { std::ptr::write_volatile(c, 0.into()) };

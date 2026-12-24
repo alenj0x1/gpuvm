@@ -204,11 +204,16 @@ impl Opener {
         }
         let mac_hex = std::str::from_utf8(&tail[6..38]).map_err(|_| "bad MAC")?;
         let mac = unhex(mac_hex).ok_or("bad MAC")?;
-        let mut p = frame[..cut].to_vec();
+        // of its final size, so growing it leaves no copy behind; zeroed because a request can carry a password
+        let mut p = Vec::with_capacity(cut + 1);
+        p.extend_from_slice(&frame[..cut]);
         p.push(b'}');
-        let v: Value = serde_json::from_slice(&p).map_err(|_| "bad JSON")?;
-        let seq = v.get("seq").and_then(Value::as_u64).ok_or("no seq")?;
-        let want = hmac(&self.key, &[seq.to_string().as_bytes(), b"|", &p]);
+        let parsed = serde_json::from_slice::<Value>(&p);
+        let seq = parsed.as_ref().ok().and_then(|v| v.get("seq")).and_then(Value::as_u64);
+        let want = seq.map(|seq| hmac(&self.key, &[seq.to_string().as_bytes(), b"|", &p]));
+        crate::password::wipe(&mut p);
+        let v = parsed.map_err(|_| "bad JSON")?;
+        let (Some(seq), Some(want)) = (seq, want) else { return Err("no seq") };
         if !ct_eq(&want[..16], &mac) {
             return Err("wrong MAC");
         }

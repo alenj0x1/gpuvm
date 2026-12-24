@@ -285,11 +285,13 @@ impl Agent {
                 Err(e) => return e.to_string(),
             };
             match f {
-                Frame::Json(b) => {
+                Frame::Json(mut b) => {
                     if announced.is_some() {
                         return "a JSON frame came where a blob was announced".into();
                     }
-                    let v = match opener.open(&b) {
+                    let opened = opener.open(&b);
+                    crate::password::wipe(&mut b); // sys.password's come in one
+                    let v = match opened {
                         Ok(v) => v,
                         Err(e) => return format!("rejected frame: {e}"),
                     };
@@ -323,10 +325,11 @@ impl Agent {
         }
     }
 
-    fn handle_req(self: &Arc<Self>, v: Value, blob: Option<Vec<u8>>) -> Result<(), String> {
+    fn handle_req(self: &Arc<Self>, mut v: Value, blob: Option<Vec<u8>>) -> Result<(), String> {
         let id = v["id"].as_u64().ok_or("request without a numeric id")?;
+        // taken, not copied: what is zeroed below is the only one
+        let params = v.get_mut("params").map(Value::take).unwrap_or(json!({}));
         let method = v["method"].as_str().unwrap_or("");
-        let params = v.get("params").cloned().unwrap_or(json!({}));
         if crate::sys::METHODS.contains(&method) && params.is_object() {
             // Machine-level work runs here, as SYSTEM, on its own thread so pings keep flowing.
             let me = self.clone();
