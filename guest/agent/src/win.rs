@@ -4,6 +4,8 @@ use std::ffi::c_void;
 use std::fs::File;
 use std::mem::{size_of, size_of_val, ManuallyDrop};
 use std::os::windows::io::FromRawHandle;
+use std::process::{Child, Command};
+use std::sync::{Mutex, PoisonError};
 
 use windows::core::{Error, Result, BOOL, PWSTR};
 use windows::Win32::Foundation::*;
@@ -78,6 +80,17 @@ impl From<Owned> for File {
 pub fn open_process(pid: u32) -> Option<Owned> {
     // SAFETY: plain values; the handle is owned from here on.
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|h| Owned::own(h)) }.ok()
+}
+
+/// Held while a program is started that inherits every inheritable handle (std's `Command`), and while `session::launch`
+/// has the helper's ends of its pipes open and inheritable: a program that got them would keep the pipes open after the
+/// helper ended, and the service would never see it go.
+pub static STARTING: Mutex<()> = Mutex::new(());
+
+/// `Command::spawn`, never while the helper's pipes can be inherited.
+pub fn start(command: &mut Command) -> std::io::Result<Child> {
+    let _guard = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
 }
 
 /// Puts a process made suspended in a job and lets it run, by its first thread. It is ended if either fails.

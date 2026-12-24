@@ -17,14 +17,14 @@ fn bcdedit() -> PathBuf {
 
 pub fn keep_repair_off() {
     for [name, value] in SETTINGS {
-        let done = Command::new(bcdedit())
+        let mut command = Command::new(bcdedit());
+        command
             .args(["/set", "{default}", name, value])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .status();
-        match done {
+            .creation_flags(0x0800_0000);
+        match crate::win::start(&mut command).and_then(|mut c| c.wait()) {
             Ok(s) if s.success() => {}
             Ok(s) => crate::logf!("boot: bcdedit {name} {value} exited {:?}", s.code()),
             Err(e) => crate::logf!("boot: bcdedit {name} {value}: {e}"),

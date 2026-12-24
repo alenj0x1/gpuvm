@@ -77,14 +77,14 @@ fn ngx_folder() -> Option<PathBuf> {
 }
 
 fn run(program: &str, args: &[String], quiet_failure: bool) {
-    let done = Command::new(windows().join("System32").join(program))
+    let mut command = Command::new(windows().join("System32").join(program));
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .status();
-    match done {
+        .creation_flags(0x0800_0000);
+    match crate::win::start(&mut command).and_then(|mut c| c.wait()) {
         Ok(s) if s.success() || quiet_failure => {}
         Ok(s) => crate::logf!("games: {program} {} exited {:?}", args.join(" "), s.code()),
         Err(e) => crate::logf!("games: {program} {}: {e}", args.join(" ")),

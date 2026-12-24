@@ -1,6 +1,6 @@
 use crate::token::*;
 use crate::util::wide;
-use crate::win::{inheritable, inheritable_pipe, run_in_job, ChildStdio, Owned};
+use crate::win::{inheritable, inheritable_pipe, run_in_job, ChildStdio, Owned, STARTING};
 use std::fs::File;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -93,6 +93,8 @@ pub fn launch(exe: &std::path::Path, session: u32) -> Result<Helper, String> {
     let user = token_user(&tok).0;
     // before the process: nothing that can fail comes between creating it, suspended, and putting it in the job
     let job = helper_job()?;
+    // until the helper's own ends are closed here, when this function returns
+    let _guard = STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let pipe = || inheritable_pipe(1 << 20).map_err(|e| format!("CreatePipe {e}"));
     let (child_in, to_helper) = pipe()?;
     let (from_helper, child_out) = pipe()?;

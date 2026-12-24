@@ -92,7 +92,7 @@ pub fn handle(method: &str, params: &Value, blob: Option<Vec<u8>>) -> Reply {
                 _ => return Err(bad("action is shutdown or restart")),
             };
             // A couple of seconds so the reply reaches the host before the connection goes down.
-            Command::new(system32("shutdown.exe")).args([flag, "/t", "2", "/f"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+            crate::win::start(Command::new(system32("shutdown.exe")).args([flag, "/t", "2", "/f"]).stdout(Stdio::null()).stderr(Stdio::null()))
                 .map_err(|e| failed(format!("shutdown: {e}")))?;
             Ok((json!({ "action": params["action"] }), None))
         }
@@ -186,7 +186,7 @@ fn exec(params: &Value) -> Reply {
         cmd.current_dir(checked_path(cwd)?);
     }
     let start = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| failed(format!("{}: {e}", file.display())))?;
+    let mut child = crate::win::start(&mut cmd).map_err(|e| failed(format!("{}: {e}", file.display())))?;
     let read = |r: Option<Box<dyn Read + Send>>| std::thread::spawn(move || r.map(capped).unwrap_or_default());
     let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));

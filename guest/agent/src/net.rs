@@ -126,11 +126,9 @@ fn load() -> Option<Isolated> {
 
 fn powershell(script: &str) -> Result<String, String> {
     let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
-    let out = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("powershell: {e}"))?;
+    let mut command = Command::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = crate::win::start(&mut command).and_then(|c| c.wait_with_output()).map_err(|e| format!("powershell: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() {
         Ok(text)
