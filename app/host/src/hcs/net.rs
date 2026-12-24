@@ -15,7 +15,6 @@ use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
 use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2};
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-use windows_sys::Win32::System::Com::CoCreateGuid;
 
 use super::hcn::{Network, Port};
 use super::platform::{private_temp, revoke_address, sleep, wfp, windows_powershell, FlushIpNetTable2, FreeMibTable, GetAdaptersAddresses, GetIpForwardTable2, Instant};
@@ -33,10 +32,10 @@ pub fn guid_string(g: &GUID) -> String {
         g.data1, g.data2, g.data3, g.data4[0], g.data4[1], g.data4[2], g.data4[3], g.data4[4], g.data4[5], g.data4[6], g.data4[7])
 }
 
+/// A random id (version 4), or no id at all: a machine never gets one that is all zeros.
 fn new_guid() -> GUID {
-    let mut g = GUID::from_u128(0);
-    unsafe { CoCreateGuid(&mut g) };
-    g
+    let v = u128::from_be_bytes(crate::wire::random());
+    GUID::from_u128((v & !(0xF << 76) & !(0x3 << 62)) | (0x4 << 76) | (0x2 << 62))
 }
 
 /// A MAC in Microsoft's Hyper-V range (00-15-5D) with random low bytes.
@@ -936,6 +935,13 @@ mod tests {
         assert_eq!(parse_guid(&s).map(|g| guid_string(&g)), Some(s.clone()));
         assert_eq!(parse_guid(&format!("{{{s}}}")).map(|g| guid_string(&g)), Some(s));
         assert!(parse_guid("nope").is_none());
+    }
+
+    #[test]
+    fn a_new_id_is_random_and_says_so() {
+        let ids: std::collections::HashSet<String> = (0..100).map(|_| guid_string(&new_guid())).collect();
+        assert_eq!(ids.len(), 100);
+        assert!(ids.iter().all(|id| &id[14..15] == "4" && "89ab".contains(&id[19..20])), "{ids:?}");
     }
 
     #[test]
