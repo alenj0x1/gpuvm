@@ -4,14 +4,17 @@
 //! freed.
 
 use std::ffi::c_void;
+use std::marker::PhantomData;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use windows_sys::core::{BSTR, GUID, HRESULT};
 use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, SysStringLen};
 use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, SAFEARRAY};
 use windows_sys::Win32::System::Ole::{SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows_sys::Win32::System::Variant::{VariantClear, VARIANT};
+
+use crate::win::wide;
 
 const CLSID_WBEM_LOCATOR: GUID = GUID::from_u128(0x4590f811_1d3a_11d0_891f_00aa004b2e24);
 const IID_IWBEM_LOCATOR: GUID = GUID::from_u128(0xdc12a687_737f_11cf_884d_00aa004b2e24);
@@ -88,14 +91,18 @@ impl Com {
         if p.is_null() { fail(what, E_POINTER) } else { Ok(Com(p)) }
     }
 
+    /// # Safety
+    /// `F` is the signature of the method at `index` of the interface this object was asked for.
     unsafe fn method<F: Copy>(&self, index: usize) -> F {
-        let vtbl = *(self.0 as *const *const usize);
-        std::mem::transmute_copy(&*vtbl.add(index))
+        const { assert!(std::mem::size_of::<F>() == std::mem::size_of::<usize>()) };
+        // SAFETY: a COM object starts with a pointer to the table of its methods, and the caller answers for this one.
+        unsafe { (*self.0.cast::<*const F>()).add(index).read() }
     }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
+        // SAFETY: Release is the third method of every COM object; this reference is ours and released once.
         unsafe {
             let release: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(2);
             release(self.0);
@@ -103,6 +110,7 @@ impl Drop for Com {
     }
 }
 
+/// A BSTR of ours (or null, an empty text), wiped and freed when dropped.
 struct Bstr(BSTR);
 
 impl Bstr {
@@ -117,25 +125,31 @@ impl Bstr {
 
 impl Drop for Bstr {
     fn drop(&mut self) {
-        wipe_bstr(self.0);
-        unsafe { SysFreeString(self.0) };
+        // SAFETY: allocated by SysAllocStringLen (or null), owned by this value and freed once.
+        unsafe {
+            wipe_bstr(self.0);
+            SysFreeString(self.0);
+        }
     }
 }
 
-fn wipe_bstr(b: BSTR) {
+/// # Safety
+/// `b` is null, or a BSTR that nobody else reads meanwhile.
+unsafe fn wipe_bstr(b: BSTR) {
     if b.is_null() {
         return;
     }
-    let len = unsafe { SysStringLen(b) } as usize;
-    for i in 0..len {
-        unsafe { std::ptr::write_volatile((b as *mut u16).add(i), 0) };
-    }
+    // SAFETY: a BSTR's memory can be written, and it holds as many units as its length says.
+    unsafe { std::slice::from_raw_parts_mut(b.cast_mut(), SysStringLen(b) as usize) }.zeroize();
 }
 
-fn bstr_text(b: BSTR) -> String {
+/// # Safety
+/// `b` is null, or a BSTR that doesn't change meanwhile.
+unsafe fn bstr_text(b: BSTR) -> String {
     if b.is_null() {
         return String::new();
     }
+    // SAFETY: the caller's BSTR.
     let len = unsafe { SysStringLen(b) } as usize;
     // SAFETY: a BSTR holds as many units as its length says.
     let units = unsafe { std::slice::from_raw_parts(b, len) };
@@ -145,11 +159,8 @@ fn bstr_text(b: BSTR) -> String {
     text
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-// VARIANT's layout on 64-bit Windows: the type, three reserved words, then 16 bytes of value.
+// VARIANT's layout on 64-bit Windows: the type, three reserved words, then 16 bytes of value. What `vt` says is what
+// `data` holds, and it is owned: only these functions and WMI write them.
 #[repr(C)]
 struct Var {
     vt: u16,
@@ -162,11 +173,11 @@ impl Var {
         Var { vt: 0, reserved: [0; 3], data: [0; 2] }
     }
     fn text(s: &str) -> Var {
-        let b = Bstr::new(s);
+        // The BSTR is the variant's from here on.
+        let b = std::mem::ManuallyDrop::new(Bstr::new(s));
         let mut v = Var::empty();
         v.vt = VT_BSTR;
         v.data[0] = b.0 as usize;
-        std::mem::forget(b);
         v
     }
     fn null() -> Var {
@@ -188,7 +199,8 @@ impl Var {
         (self.vt == VT_I4).then_some(self.data[0] as u32)
     }
     fn as_string(&self) -> Option<String> {
-        (self.vt == VT_BSTR).then(|| bstr_text(self.data[0] as BSTR))
+        // SAFETY: a variant of this type holds a BSTR of its own, or null.
+        (self.vt == VT_BSTR).then(|| unsafe { bstr_text(self.data[0] as BSTR) })
     }
     fn as_strings(&self) -> Vec<String> {
         if self.vt != (VT_ARRAY | VT_BSTR) || self.data[0] == 0 {
@@ -196,18 +208,19 @@ impl Var {
         }
         let sa = self.data[0] as *const SAFEARRAY;
         let (mut lo, mut hi) = (0i32, -1i32);
-        unsafe {
-            SafeArrayGetLBound(sa, 1, &mut lo);
-            SafeArrayGetUBound(sa, 1, &mut hi);
+        // SAFETY: a variant of this type holds an array of its own (not null, checked above); a bound that can't be read
+        // leaves none to go through.
+        if unsafe { SafeArrayGetLBound(sa, 1, &mut lo) < 0 || SafeArrayGetUBound(sa, 1, &mut hi) < 0 } {
+            return Vec::new();
         }
         (lo..=hi).filter_map(|i| {
-            let mut b: BSTR = std::ptr::null_mut();
-            if unsafe { SafeArrayGetElement(sa, &i, (&mut b as *mut BSTR).cast()) } < 0 {
+            let mut b = Bstr(std::ptr::null());
+            // SAFETY: the same array, of one dimension and of BSTRs: the element is a copy, for `b` to free.
+            if unsafe { SafeArrayGetElement(sa, &i, (&raw mut b.0).cast()) } < 0 {
                 return None;
             }
-            let s = bstr_text(b);
-            unsafe { SysFreeString(b) };
-            Some(s)
+            // SAFETY: the BSTR `b` owns.
+            Some(unsafe { bstr_text(b.0) })
         }).collect()
     }
 }
@@ -215,31 +228,37 @@ impl Var {
 impl Drop for Var {
     fn drop(&mut self) {
         if self.vt == VT_BSTR {
-            wipe_bstr(self.data[0] as BSTR);
+            // SAFETY: a variant of this type holds a BSTR of its own, or null.
+            unsafe { wipe_bstr(self.data[0] as BSTR) };
         }
-        unsafe { VariantClear((self as *mut Var).cast::<VARIANT>()) };
+        // SAFETY: the same layout as VARIANT, which owns what it holds; it is cleared once.
+        unsafe { VariantClear((&raw mut *self).cast::<VARIANT>()) };
     }
 }
 
-struct ComThread(bool);
+/// This thread inside COM until it is dropped. It can't go to another thread.
+struct ComThread(bool, PhantomData<*const ()>);
 
 impl ComThread {
     fn enter() -> ComThread {
+        // SAFETY: no reserved pointer; what it needs is undone on this same thread, which this value's owner can't leave.
         let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
         // S_OK and S_FALSE need a matching CoUninitialize; RPC_E_CHANGED_MODE (an STA thread) works as it is.
-        ComThread(hr >= 0)
+        ComThread(hr >= 0, PhantomData)
     }
 }
 
 impl Drop for ComThread {
     fn drop(&mut self) {
         if self.0 {
+            // SAFETY: matches the CoInitializeEx of `enter`, on its thread and after its objects are released.
             unsafe { CoUninitialize() };
         }
     }
 }
 
 fn secure(proxy: &Com, what: &str) -> Result<()> {
+    // SAFETY: a proxy that is alive, no server name and this process's own identity.
     check(what, unsafe { CoSetProxyBlanket(proxy.0, RPC_C_AUTHN_WINNT, 0, std::ptr::null(), RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, std::ptr::null(), EOAC_NONE as u32) })
 }
 
@@ -256,11 +275,14 @@ pub struct Volume<'a> {
     path: String,
 }
 
+/// A WMI object (IWbemClassObject): a volume, or what a method gave back.
 struct Out(Com);
 
 impl Out {
     fn get(&self, name: &str) -> Var {
         let mut v = Var::empty();
+        // SAFETY: method 4 of IWbemClassObject is Get; a NUL-terminated name and an empty variant to fill, which stays
+        // empty if there is no such property.
         unsafe {
             let get: unsafe extern "system" fn(*mut c_void, *const u16, i32, *mut Var, *mut i32, *mut i32) -> HRESULT = self.0.method(4);
             get(self.0.0, wide(name).as_ptr(), 0, &mut v, std::ptr::null_mut(), std::ptr::null_mut());
@@ -272,52 +294,70 @@ impl Out {
 impl Fve {
     pub fn connect() -> Result<Fve> {
         let thread = ComThread::enter();
-        unsafe {
-            let mut p = std::ptr::null_mut();
-            check("connect (WMI locator)", CoCreateInstance(&CLSID_WBEM_LOCATOR, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWBEM_LOCATOR, &mut p))?;
-            let locator = Com::own("connect (WMI locator)", p)?;
+        let mut p = std::ptr::null_mut();
+        // SAFETY: two ids and a pointer of ours for the object it makes.
+        check("connect (WMI locator)", unsafe { CoCreateInstance(&CLSID_WBEM_LOCATOR, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWBEM_LOCATOR, &mut p) })?;
+        // SAFETY: just made, with its reference for us.
+        let locator = unsafe { Com::own("connect (WMI locator)", p) }?;
+        let namespace = Bstr::new(NAMESPACE);
+        let mut p = std::ptr::null_mut();
+        // SAFETY: method 3 of IWbemLocator is ConnectServer; a BSTR alive during the call, nulls where it takes them and
+        // a pointer of ours for the object.
+        let hr = unsafe {
             let connect: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, BSTR, BSTR, i32, BSTR, *mut c_void, *mut *mut c_void) -> HRESULT = locator.method(3);
-            let ns = Bstr::new(NAMESPACE);
-            let mut svc = std::ptr::null_mut();
-            check("connect (namespace)", connect(locator.0, ns.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut svc))?;
-            let services = Com::own("connect (namespace)", svc)?;
-            secure(&services, "connect (security)")?;
+            connect(locator.0, namespace.0, std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null_mut(), &mut p)
+        };
+        check("connect (namespace)", hr)?;
+        // SAFETY: just given, with its reference for us.
+        let services = unsafe { Com::own("connect (namespace)", p) }?;
+        secure(&services, "connect (security)")?;
+        let class_name = Bstr::new(CLASS);
+        let mut p = std::ptr::null_mut();
+        // SAFETY: method 6 of IWbemServices is GetObject; as above.
+        let hr = unsafe {
             let get_object: unsafe extern "system" fn(*mut c_void, BSTR, i32, *mut c_void, *mut *mut c_void, *mut c_void) -> HRESULT = services.method(6);
-            let class_name = Bstr::new(CLASS);
-            let mut cls = std::ptr::null_mut();
-            check("connect (class)", get_object(services.0, class_name.0, 0, std::ptr::null_mut(), &mut cls, std::ptr::null_mut()))?;
-            Ok(Fve { services, class: Com::own("connect (class)", cls)?, _thread: thread })
-        }
+            get_object(services.0, class_name.0, 0, std::ptr::null_mut(), &mut p, std::ptr::null_mut())
+        };
+        check("connect (class)", hr)?;
+        // SAFETY: just given, with its reference for us.
+        let class = unsafe { Com::own("connect (class)", p) }?;
+        Ok(Fve { services, class, _thread: thread })
     }
 
     /// The volume with this `\\?\Volume{...}\` path, if BitLocker lists it (a volume appears a moment after its disk).
     pub fn volume(&self, device: &str) -> Result<Option<Volume<'_>>> {
-        unsafe {
+        let (lang, query) = (Bstr::new("WQL"), Bstr::new(&format!("SELECT * FROM {CLASS}")));
+        let mut p = std::ptr::null_mut();
+        // SAFETY: method 20 of IWbemServices is ExecQuery; two BSTRs alive during the call and a pointer of ours for the
+        // object.
+        let hr = unsafe {
             let exec: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, i32, *mut c_void, *mut *mut c_void) -> HRESULT = self.services.method(20);
-            let (lang, query) = (Bstr::new("WQL"), Bstr::new(&format!("SELECT * FROM {CLASS}")));
-            let mut e = std::ptr::null_mut();
-            check("list volumes", exec(self.services.0, lang.0, query.0, WBEM_FLAG_FORWARD_ONLY_RETURN_IMMEDIATELY, std::ptr::null_mut(), &mut e))?;
-            let en = Com::own("list volumes", e)?;
-            secure(&en, "list volumes (security)")?;
-            let next: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void, *mut u32) -> HRESULT = en.method(4);
-            loop {
-                let (mut obj, mut n) = (std::ptr::null_mut(), 0u32);
-                let hr = next(en.0, WBEM_INFINITE, 1, &mut obj, &mut n);
-                if hr < 0 {
-                    return fail("list volumes", hr as u32);
+            exec(self.services.0, lang.0, query.0, WBEM_FLAG_FORWARD_ONLY_RETURN_IMMEDIATELY, std::ptr::null_mut(), &mut p)
+        };
+        check("list volumes", hr)?;
+        // SAFETY: just given, with its reference for us.
+        let list = unsafe { Com::own("list volumes", p) }?;
+        secure(&list, "list volumes (security)")?;
+        loop {
+            let (mut p, mut n) = (std::ptr::null_mut(), 0u32);
+            // SAFETY: method 4 of IEnumWbemClassObject is Next; room for the one object asked for, and for the count.
+            let hr = unsafe {
+                let next: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void, *mut u32) -> HRESULT = list.method(4);
+                next(list.0, WBEM_INFINITE, 1, &mut p, &mut n)
+            };
+            check("list volumes", hr)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            // SAFETY: just given, with its reference for us.
+            let item = Out(unsafe { Com::own("list volumes", p) }?);
+            let id = item.get("DeviceID").as_string().unwrap_or_default();
+            if id.eq_ignore_ascii_case(device) {
+                let path = item.get("__PATH").as_string().unwrap_or_default();
+                if path.is_empty() {
+                    return fail("list volumes (path)", E_FAIL);
                 }
-                if n == 0 {
-                    return Ok(None);
-                }
-                let item = Out(Com::own("list volumes", obj)?);
-                let id = item.get("DeviceID").as_string().unwrap_or_default();
-                if id.eq_ignore_ascii_case(device) {
-                    let path = item.get("__PATH").as_string().unwrap_or_default();
-                    if path.is_empty() {
-                        return fail("list volumes (path)", E_FAIL);
-                    }
-                    return Ok(Some(Volume { fve: self, path }));
-                }
+                return Ok(Some(Volume { fve: self, path }));
             }
         }
     }
@@ -329,37 +369,58 @@ fn answer<T>(method: &str, said: Option<T>) -> Result<T> {
 }
 
 impl Volume<'_> {
+    /// The object that carries a method's inputs, filled in.
+    fn inputs(&self, method: &str, inputs: &[(&str, Var)]) -> Result<Com> {
+        let class = &self.fve.class;
+        let (mut p_in, mut p_out) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: method 19 of IWbemClassObject is GetMethod; a NUL-terminated name and two pointers of ours for the
+        // objects.
+        let hr = unsafe {
+            let get_method: unsafe extern "system" fn(*mut c_void, *const u16, i32, *mut *mut c_void, *mut *mut c_void) -> HRESULT = class.method(19);
+            get_method(class.0, wide(method).as_ptr(), 0, &mut p_in, &mut p_out)
+        };
+        check(method, hr)?;
+        // SAFETY: just given, each with its reference for us; a method that gives nothing back has no second signature.
+        let (signature, _outputs) = unsafe { (Com::own(method, p_in), Com::own(method, p_out)) };
+        let signature = signature?;
+        let mut p = std::ptr::null_mut();
+        // SAFETY: method 15 of IWbemClassObject is SpawnInstance; a pointer of ours for the object.
+        let hr = unsafe {
+            let spawn: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT = signature.method(15);
+            spawn(signature.0, 0, &mut p)
+        };
+        check(method, hr)?;
+        // SAFETY: just given, with its reference for us.
+        let instance = unsafe { Com::own(method, p) }?;
+        for (name, value) in inputs {
+            // SAFETY: method 5 of IWbemClassObject is Put; a NUL-terminated name and a variant, which it copies.
+            let hr = unsafe {
+                let put: unsafe extern "system" fn(*mut c_void, *const u16, i32, *const Var, i32) -> HRESULT = instance.method(5);
+                put(instance.0, wide(name).as_ptr(), 0, value, 0)
+            };
+            check(method, hr)?;
+        }
+        Ok(instance)
+    }
+
     fn call(&self, method: &str, inputs: &[(&str, Var)]) -> Result<Out> {
-        unsafe {
-            let mut params: Option<Com> = None;
-            if !inputs.is_empty() {
-                let get_method: unsafe extern "system" fn(*mut c_void, *const u16, i32, *mut *mut c_void, *mut *mut c_void) -> HRESULT = self.fve.class.method(19);
-                let (mut sig_in, mut sig_out) = (std::ptr::null_mut(), std::ptr::null_mut());
-                check(method, get_method(self.fve.class.0, wide(method).as_ptr(), 0, &mut sig_in, &mut sig_out))?;
-                // A method that gives nothing back has no second signature.
-                let _sig_out = Com::own(method, sig_out);
-                let sig_in = Com::own(method, sig_in)?;
-                let spawn: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT = sig_in.method(15);
-                let mut inst = std::ptr::null_mut();
-                check(method, spawn(sig_in.0, 0, &mut inst))?;
-                let inst = Com::own(method, inst)?;
-                let put: unsafe extern "system" fn(*mut c_void, *const u16, i32, *const Var, i32) -> HRESULT = inst.method(5);
-                for (name, value) in inputs {
-                    check(method, put(inst.0, wide(name).as_ptr(), 0, value, 0))?;
-                }
-                params = Some(inst);
-            }
-            let exec: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, i32, *mut c_void, *mut c_void, *mut *mut c_void, *mut c_void) -> HRESULT = self.fve.services.method(24);
-            let (path, name) = (Bstr::new(&self.path), Bstr::new(method));
-            let mut out = std::ptr::null_mut();
-            let in_ptr = params.as_ref().map_or(std::ptr::null_mut(), |p| p.0);
-            check(method, exec(self.fve.services.0, path.0, name.0, 0, std::ptr::null_mut(), in_ptr, &mut out, std::ptr::null_mut()))?;
-            let out = Out(Com::own(method, out)?);
-            match out.get("ReturnValue").as_u32() {
-                Some(0) => Ok(out),
-                Some(code) => fail(method, code),
-                None => fail(method, E_FAIL),
-            }
+        let params = if inputs.is_empty() { None } else { Some(self.inputs(method, inputs)?) };
+        let services = &self.fve.services;
+        let (path, name) = (Bstr::new(&self.path), Bstr::new(method));
+        let mut p = std::ptr::null_mut();
+        // SAFETY: method 24 of IWbemServices is ExecMethod; two BSTRs and the inputs (or null) alive during the call, and
+        // a pointer of ours for the object.
+        let hr = unsafe {
+            let exec: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, i32, *mut c_void, *mut c_void, *mut *mut c_void, *mut c_void) -> HRESULT = services.method(24);
+            exec(services.0, path.0, name.0, 0, std::ptr::null_mut(), params.as_ref().map_or(std::ptr::null_mut(), |i| i.0), &mut p, std::ptr::null_mut())
+        };
+        check(method, hr)?;
+        // SAFETY: just given, with its reference for us.
+        let out = Out(unsafe { Com::own(method, p) }?);
+        match out.get("ReturnValue").as_u32() {
+            Some(0) => Ok(out),
+            Some(code) => fail(method, code),
+            None => fail(method, E_FAIL),
         }
     }
 
@@ -437,7 +498,8 @@ mod tests {
     fn a_text_is_copied_whole_without_growing_on_the_way() {
         for said in ["", "123456-654321", "contraseña 日本 🔒"] {
             let b = Bstr::new(said);
-            let text = bstr_text(b.0);
+            // SAFETY: the BSTR `b` owns.
+            let text = unsafe { bstr_text(b.0) };
             assert_eq!(text, said);
             assert!(text.capacity() >= said.encode_utf16().count() * 3, "it never moved to a larger place");
         }
