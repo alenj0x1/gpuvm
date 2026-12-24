@@ -101,8 +101,9 @@ pub fn driver_targets(pnp: &str) -> Result<Vec<String>, String> {
         let mut info: SP_DRVINFO_DATA_V2_W = std::mem::zeroed();
         info.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
         if SetupDiEnumDriverInfoW(set.0, &dev, SPDIT_CLASSDRIVER, 0, &mut info) == 0 {
+            let e = err("SetupDiEnumDriverInfo");
             SetupDiDestroyDriverInfoList(set.0, &dev, SPDIT_CLASSDRIVER);
-            return Err(err("SetupDiEnumDriverInfo"));
+            return Err(e);
         }
         let result = (|| {
             if SetupDiSetSelectedDriverW(set.0, &mut dev, &mut info) == 0 {
