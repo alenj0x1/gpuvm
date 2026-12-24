@@ -6,6 +6,8 @@ use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -141,34 +143,70 @@ fn system32(exe: &str) -> PathBuf {
     root.join("System32").join(exe)
 }
 
-/// A child's whole output read to its end (a full pipe would block it), keeping at most OUTPUT_CAP bytes: the start
-/// and, past the cap, the last OUTPUT_TAIL bytes, where a script puts its answer.
-fn capped(mut r: impl Read) -> Vec<u8> {
-    let head_max = OUTPUT_CAP - OUTPUT_TAIL;
-    let (mut head, mut tail, mut dropped) = (Vec::new(), Vec::new(), false);
-    let mut buf = vec![0u8; 64 << 10];
-    loop {
-        let n = match r.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        let take = n.min(head_max - head.len());
-        head.extend_from_slice(&buf[..take]);
-        tail.extend_from_slice(&buf[take..n]);
-        if tail.len() > 2 * OUTPUT_TAIL {
-            tail.drain(..tail.len() - OUTPUT_TAIL);
-            dropped = true;
+/// A child's output, at most OUTPUT_CAP bytes of it: the start and, past the cap, the last OUTPUT_TAIL bytes, where a
+/// script puts its answer.
+#[derive(Default)]
+struct Capped {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    dropped: bool,
+}
+
+impl Capped {
+    fn push(&mut self, bytes: &[u8]) {
+        let take = bytes.len().min(OUTPUT_CAP - OUTPUT_TAIL - self.head.len());
+        self.head.extend_from_slice(&bytes[..take]);
+        self.tail.extend_from_slice(&bytes[take..]);
+        if self.tail.len() > 2 * OUTPUT_TAIL {
+            self.keep_tail();
         }
     }
-    if tail.len() > OUTPUT_TAIL {
-        tail.drain(..tail.len() - OUTPUT_TAIL);
-        dropped = true;
+
+    fn keep_tail(&mut self) {
+        if self.tail.len() > OUTPUT_TAIL {
+            self.tail.drain(..self.tail.len() - OUTPUT_TAIL);
+            self.dropped = true;
+        }
     }
-    if dropped {
-        head.extend_from_slice(b"\n[...]\n");
+
+    fn take(&mut self) -> Vec<u8> {
+        self.keep_tail();
+        let mut all = std::mem::take(&mut self.head);
+        if self.dropped {
+            all.extend_from_slice(b"\n[...]\n");
+        }
+        all.append(&mut self.tail);
+        all
     }
-    head.extend_from_slice(&tail);
-    head
+}
+
+/// A child's output read as it comes (a full pipe would block it), by a thread that ends when nobody can write any more.
+struct Output {
+    kept: Arc<Mutex<Capped>>,
+    reader: JoinHandle<()>,
+}
+
+impl Output {
+    fn of(pipe: Option<impl Read + Send + 'static>) -> Output {
+        let kept = Arc::new(Mutex::new(Capped::default()));
+        let into = kept.clone();
+        let reader = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut buf = vec![0u8; 64 << 10];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                into.lock().unwrap().push(&buf[..n]);
+            }
+        });
+        Output { kept, reader }
+    }
+
+    /// All of it, or what came until `deadline`: a program the child left running can hold the pipe open for ever.
+    fn until(self, deadline: Instant) -> String {
+        while !self.reader.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        String::from_utf8_lossy(&self.kept.lock().unwrap().take()).into_owned()
+    }
 }
 
 fn exec(params: &Value) -> Reply {
@@ -187,9 +225,7 @@ fn exec(params: &Value) -> Reply {
     }
     let start = Instant::now();
     let mut child = crate::win::start(&mut cmd).map_err(|e| failed(format!("{}: {e}", file.display())))?;
-    let read = |r: Option<Box<dyn Read + Send>>| std::thread::spawn(move || r.map(capped).unwrap_or_default());
-    let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let (out, err) = (Output::of(child.stdout.take()), Output::of(child.stderr.take()));
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| failed(e.to_string()))? {
             break Some(s);
@@ -201,13 +237,15 @@ fn exec(params: &Value) -> Reply {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let text = |b: Vec<u8>| String::from_utf8_lossy(&b).into_owned();
+    let ms = start.elapsed().as_millis() as u64;
+    // What it left running gets the rest of the time to print, and always a moment for what is already in the pipes.
+    let deadline = (start + timeout).max(Instant::now() + Duration::from_secs(1));
     Ok((json!({
         "exitCode": status.and_then(|s| s.code()),
         "timedOut": status.is_none(),
-        "ms": start.elapsed().as_millis() as u64,
-        "stdout": text(out.join().unwrap_or_default()),
-        "stderr": text(err.join().unwrap_or_default()),
+        "ms": ms,
+        "stdout": out.until(deadline),
+        "stderr": err.until(deadline),
     }), None))
 }
 
@@ -296,6 +334,22 @@ mod tests {
         let (r, _) = handle("sys.exec", &json!({ "file": "cmd.exe", "args": ["/c", "ping", "-n", "5", "127.0.0.1"], "timeoutMs": 300 }), None).unwrap();
         assert_eq!(r["timedOut"], json!(true));
         assert!(handle("sys.exec", &json!({ "file": "cmd.exe", "args": [1] }), None).is_err());
+    }
+
+    #[test]
+    fn what_a_program_leaves_running_does_not_hold_the_answer() {
+        let t0 = Instant::now();
+        let ping = ["/c", "start", "/b", "ping", "-n", "9", "127.0.0.1"];
+        let (r, _) = handle("sys.exec", &json!({ "file": "cmd.exe", "args": ping, "timeoutMs": 1500 }), None).unwrap();
+        assert_eq!((r["timedOut"].clone(), r["exitCode"].clone()), (json!(false), json!(0)));
+        assert!(r["stdout"].as_str().unwrap().contains("127.0.0.1"), "what it printed until then comes back");
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    }
+
+    fn capped(bytes: &[u8]) -> Vec<u8> {
+        let mut c = Capped::default();
+        bytes.chunks(64 << 10).for_each(|b| c.push(b));
+        c.take()
     }
 
     #[test]
