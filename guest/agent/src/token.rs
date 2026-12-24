@@ -55,9 +55,10 @@ pub fn token_integrity(tok: &Owned) -> Option<u32> {
     (n > 0).then(|| unsafe { *GetSidSubAuthority(sid, n - 1) })
 }
 
-pub fn token_elevated(tok: &Owned) -> bool {
+/// None when Windows doesn't say.
+pub fn token_elevated(tok: &Owned) -> Option<bool> {
     // SAFETY: TokenElevation answers a TOKEN_ELEVATION.
-    TokenInfo::of(tok, TokenElevation).is_some_and(|i| unsafe { i.read::<TOKEN_ELEVATION>() }.TokenIsElevated != 0)
+    TokenInfo::of(tok, TokenElevation).map(|i| unsafe { i.read::<TOKEN_ELEVATION>() }.TokenIsElevated != 0)
 }
 
 pub fn token_user(tok: &Owned) -> (String, String) {
@@ -91,7 +92,8 @@ pub fn token_sid(tok: &Owned) -> Option<String> {
     unsafe { text_of(text) }
 }
 
-/// TokenElevationType: 1 default (no split token), 2 full (elevated admin), 3 limited (an administrator's filtered token).
+/// TokenElevationType: 1 default (no split token), 2 full (elevated admin), 3 limited (an administrator's filtered token);
+/// 0 when Windows doesn't say.
 pub fn token_elevation_type(tok: &Owned) -> u32 {
     // SAFETY: TokenElevationType answers a TOKEN_ELEVATION_TYPE.
     TokenInfo::of(tok, TokenElevationType).map_or(0, |i| unsafe { i.read::<TOKEN_ELEVATION_TYPE>() }.0 as u32)
@@ -116,13 +118,12 @@ pub fn helper_allowed(agent_sid: Option<&str>, mode: &str, user_sid: &str, eleva
     if mode == "agent" {
         return Err("the signed-in user isn't the agent user: the agent only works in the agent's own session".into());
     }
-    if elevation_type == 3 {
-        return Err("the signed-in user is an administrator: the agent doesn't work in an administrator's session".into());
+    match elevation_type {
+        1 => Ok(()),
+        2 => Err("the signed-in user's session is elevated".into()),
+        3 => Err("the signed-in user is an administrator: the agent doesn't work in an administrator's session".into()),
+        _ => Err("can't tell whether the signed-in user is an administrator".into()),
     }
-    if elevation_type == 2 {
-        return Err("the signed-in user's session is elevated".into());
-    }
-    Ok(())
 }
 
 /// True when this process runs as the agent user (by SID, never by name).
@@ -150,6 +151,7 @@ mod tests {
         assert!(helper_allowed(Some(A), "previous", P, 1).is_ok(), "person mode: a standard person");
         assert!(helper_allowed(Some(A), "previous", P, 3).is_err(), "never an admin's filtered token");
         assert!(helper_allowed(Some(A), "previous", P, 2).is_err());
+        assert!(helper_allowed(Some(A), "previous", P, 0).is_err(), "a token that can't be read is not a standard person's");
         assert!(helper_allowed(None, "agent", A, 1).is_err(), "not installed");
         assert!(helper_allowed(Some(A), "previous", A, 1).is_ok());
     }
@@ -160,6 +162,10 @@ mod tests {
         assert!(token_integrity(&tok).is_some_and(|il| il >= IL_LOW));
         assert!(token_sid(&tok).unwrap().starts_with("S-1-5-"));
         assert!((1..=3).contains(&token_elevation_type(&tok)));
+        assert!(token_elevated(&tok).is_some());
+        // SAFETY: a null, which stands for a token that couldn't be opened.
+        let none = unsafe { Owned::own(HANDLE::default()) };
+        assert_eq!((token_elevated(&none), token_elevation_type(&none), token_integrity(&none)), (None, 0, None));
         assert!(!token_uiaccess(&tok));
         let own = process_info(std::process::id());
         assert_eq!(own.integrity, token_integrity(&tok));

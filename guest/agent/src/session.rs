@@ -42,8 +42,10 @@ pub fn user_token(session: u32) -> Result<Owned, String> {
     unsafe { WTSQueryUserToken(session, &mut tok) }.map_err(|e| format!("no signed-in user in session {session} ({})", e.code().0 & 0xffff))?;
     // SAFETY: the token it just opened for this caller to close.
     let tok = unsafe { Owned::own(tok) };
-    if token_elevated(&tok) {
-        return Err("the signed-in user's token is elevated (UAC off?): the helper never runs elevated".into());
+    match token_elevated(&tok) {
+        Some(false) => {}
+        Some(true) => return Err("the signed-in user's token is elevated (UAC off?): the helper never runs elevated".into()),
+        None => return Err("can't tell whether the signed-in user's token is elevated".into()),
     }
     match token_integrity(&tok) {
         Some(il) if il <= IL_MEDIUM => {}
