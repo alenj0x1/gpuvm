@@ -413,6 +413,7 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
     let agent = t.meta["use"].as_str() == Some("agent");
     let streams = t.meta["streaming"].is_object() && t.meta["streaming"]["provider"].as_str() == Some("sunshine");
     let mut created = false;
+    let mut placed = false;
     let made = (|| -> Result<Value, String> {
         if layer.exists() {
             if !templates::children_of(root, std::slice::from_ref(&layer)).is_empty() {
@@ -513,6 +514,7 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
             return Err(format!("Couldn't set the permissions of {}.", building.display()));
         }
         std::fs::rename(&building, &layer).map_err(|e| format!("{}: {e}", layer.display()))?;
+        placed = true;
         set_read_only(&layer, true);
         let mut data = js::read(&meta_path)?;
         let mut layers: Vec<Value> = t.layers.iter().map(|p| json!(p.file_name().unwrap_or_default().to_string_lossy())).collect();
@@ -534,9 +536,10 @@ fn add_layer(root: &Path, t: &templates::Template, bundled: &Map<String, Value>,
         Ok(json!({ "name": n, "layer": layer_name, "layers": index + 1, "ms": timing }))
     })();
     if let Err(message) = &made {
-        // Written but not recorded (template.json is swapped in whole, so it either lists it or not): not the template's.
+        // Put there by this run but not recorded (template.json is swapped in whole, so it either lists it or not): not
+        // the template's. One that was there before can be a machine's.
         let listed = js::read(&meta_path).ok().and_then(|d| d["layers"].as_array().cloned()).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(layer_name.as_str())));
-        if layer.exists() && !listed {
+        if placed && layer.exists() && !listed {
             set_read_only(&layer, false);
             let _ = std::fs::remove_file(&layer);
         }
@@ -822,5 +825,22 @@ mod layers {
         assert_eq!(js::read(&env.dir.join("updating.json")).unwrap(), mark);
         assert!(env.dir.join("tpl.1.building.vhdx").exists());
         assert!(!env.dir.join("update-failed.json").exists());
+    }
+
+    // template.json put back from a backup no longer lists the newest layer, and a machine made on it is still there.
+    #[test]
+    fn an_unlisted_disk_a_machine_uses_survives_the_update_that_refuses_it() {
+        let env = env();
+        let used = env.dir.join("tpl.1.vhdx");
+        std::fs::write(&used, b"a machine's Windows").unwrap();
+        set_read_only(&used, true);
+        env.machine("m1", &used);
+        for _ in 0..2 {
+            let (e, _) = env.update();
+            assert_eq!(e, "The template 'tpl' has a disk tpl.1.vhdx that it doesn't list and a machine uses; GpuVM leaves it alone.");
+            assert_eq!(std::fs::read(&used).unwrap(), b"a machine's Windows");
+            assert!(std::fs::metadata(&used).unwrap().permissions().readonly());
+        }
+        set_read_only(&used, false);
     }
 }
