@@ -212,22 +212,10 @@ pub fn ui_tree(p: &Value) -> CallResult {
     // SAFETY: a window, or the number of one that is gone, which is refused, and objects held until the end.
     let query = |h| unsafe { auto.ElementFromHandleBuildCache(h, &cr) };
     let mut root = None;
-    let mut first_total = 0;
     for _ in 0..if twice { 2 } else { 1 } {
         queries += 1;
-        let r = query(f.hwnd).map_err(|e| ("internal", format!("UI Automation: {e}")))?;
-        let mut n = 0usize;
-        fn count(e: &IUIAutomationElement, n: &mut usize) {
-            *n += 1;
-            for c in cached_children(e) {
-                count(&c, n);
-            }
-        }
-        count(&r, &mut n);
-        first_total = first_total.max(n);
-        root = Some(r);
+        root = Some(query(f.hwnd).map_err(|e| ("internal", format!("UI Automation: {e}")))?);
     }
-    let _ = first_total;
     walk(root.as_ref().unwrap(), 0, &mut w);
     for h in popups(f.hwnd) {
         if let Ok(r) = query(h) {
