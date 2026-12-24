@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # The test layers a release needs on its exact commit (tests/layers.py records them).
-LAYERS = ("ui", "host", "app", "real")
+LAYERS = ("ui", "host", "app", "agent", "real")
 REPO_URL = "https://github.com/alenj0x1/gpuvm"
 CHANGELOGS = [(ROOT / "CHANGELOG.md", "Unreleased"), (ROOT / "CHANGELOG.es.md", "Sin publicar")]
 VERSION_SPOTS = [
