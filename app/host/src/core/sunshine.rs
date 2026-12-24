@@ -100,8 +100,13 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
         }
         let session = Net(session);
         WinHttpSetTimeouts(session.0, 15000, 15000, 15000, 15000);
+        // Without the callback nothing would look at the certificate: the login is not sent.
         if check.is_some() {
-            WinHttpSetStatusCallback(session.0, Some(on_status), WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, 0);
+            // It answers the callback there was before (none), or WINHTTP_INVALID_STATUS_CALLBACK (-1) when it fails.
+            let before = WinHttpSetStatusCallback(session.0, Some(on_status), WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, 0);
+            if before.is_some_and(|f| f as usize == usize::MAX) {
+                return Err(os_error("certificate check"));
+            }
         }
         let connect = WinHttpConnect(session.0, wide(address).as_ptr(), port, 0);
         if connect.is_null() {
@@ -112,18 +117,22 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
         if request.is_null() {
             return Err(os_error("request"));
         }
+        let request = Net(request);
         let check_ptr = check.map(|c| c as *mut Check);
         if let Some(c) = check_ptr {
             let mut context = c as usize;
-            WinHttpSetOption(request, WINHTTP_OPTION_CONTEXT_VALUE, (&mut context as *mut usize).cast(), std::mem::size_of::<usize>() as u32);
+            if WinHttpSetOption(request.0, WINHTTP_OPTION_CONTEXT_VALUE, (&mut context as *mut usize).cast(), std::mem::size_of::<usize>() as u32) == 0 {
+                return Err(os_error("certificate check"));
+            }
         }
-        let request = Net(request);
         if secure {
             let mut flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
             WinHttpSetOption(request.0, WINHTTP_OPTION_SECURITY_FLAGS, (&mut flags as *mut u32).cast(), 4);
         }
         let mut feature = WINHTTP_DISABLE_REDIRECTS;
-        WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&mut feature as *mut u32).cast(), 4);
+        if WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&mut feature as *mut u32).cast(), 4) == 0 {
+            return Err(os_error("redirect policy"));
+        }
         // A machine answering 401 with NTLM or Negotiate never gets this user's Windows logon.
         let mut autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
         if WinHttpSetOption(request.0, WINHTTP_OPTION_AUTOLOGON_POLICY, (&mut autologon as *mut u32).cast(), 4) == 0 {
@@ -134,12 +143,14 @@ fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, header
             Some(p) => (p.as_ptr() as *const core::ffi::c_void, p.len() as u32),
             None => (std::ptr::null(), 0),
         };
-        if WinHttpSendRequest(request.0, h.as_ptr(), (h.len() - 1) as u32, data, len, len, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
-            let e = os_error("request");
-            if check_ptr.is_some_and(|c| (*c).refused) {
-                // Already closed by the check.
-                std::mem::forget(request);
-            }
+        let failed = WinHttpSendRequest(request.0, h.as_ptr(), (h.len() - 1) as u32, data, len, len, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0;
+        let e = failed.then(|| os_error("request"));
+        if check_ptr.is_some_and(|c| (*c).refused) {
+            // Already closed by the check, whatever the calls answered.
+            std::mem::forget(request);
+            return Err(e.unwrap_or_else(|| "The certificate was refused.".into()));
+        }
+        if let Some(e) = e {
             return Err(e);
         }
         let mut status = 0u32;
@@ -303,6 +314,46 @@ mod tests {
         let kept = Api::new(host, "gpuvm-lab", "x".into(), Some(seen.to_uppercase()));
         assert!(kept.request_at(443, "GET", "/robots.txt", None).is_ok_and(|t| !t.is_empty()));
         println!("@@pinned {seen}: wrong pin refused, kept pin answered");
+    }
+
+    // Answers one connection with `answer` and says what it was sent.
+    fn answer_once(answer: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let got = std::thread::spawn(move || {
+            let (mut client, _) = server.accept().unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 4096]);
+            while !got.ends_with(b"\r\n\r\n") {
+                match client.read(&mut buf) {
+                    Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                    _ => break,
+                }
+            }
+            let _ = client.write_all(answer.as_bytes());
+            String::from_utf8_lossy(&got).into_owned()
+        });
+        (port, got)
+    }
+
+    // Plain HTTP shows no certificate, so the check refuses it: the real callback runs and closes the request.
+    #[test]
+    fn a_server_whose_certificate_is_refused_never_gets_the_login() {
+        for expected in [None, Some("0".repeat(64))] {
+            let (port, got) = answer_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            let mut check = Check { expected, seen: None, refused: false };
+            let answer = send("127.0.0.1", port, false, "GET", "/api", "Authorization: Basic c2VjcmV0\r\n", None, Some(&mut check));
+            assert!(answer.is_err() && check.refused && check.seen.is_none(), "{answer:?}");
+            assert_eq!(got.join().unwrap(), "", "nothing was written");
+        }
+    }
+
+    #[test]
+    fn a_redirect_is_an_error_and_never_followed() {
+        let (port, got) = answer_once("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\n\r\n");
+        let e = send("127.0.0.1", port, false, "GET", "/serverinfo", "", None, None).unwrap_err();
+        assert!(e.contains("302 (Found)"), "{e}");
+        assert!(got.join().unwrap().starts_with("GET /serverinfo HTTP/1.1\r\n"));
     }
 
     #[test]
