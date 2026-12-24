@@ -66,7 +66,8 @@ fn signer(state: HANDLE) -> Option<*const CRYPT_PROVIDER_SGNR> {
     (!signer.is_null()).then_some(signer.cast_const())
 }
 
-// The signer's chain ends at a Microsoft root (2011's product root included), checked by Windows' own policy.
+// The signer's chain ends at the Microsoft root that signs its applications (2011's), checked by Windows' own policy. What
+// is part of Windows is signed with another one (2010's) and isn't taken here.
 fn microsoft_root(state: HANDLE) -> bool {
     let Some(signer) = signer(state) else { return false };
     // SAFETY: a signer of the state, still open.

@@ -192,11 +192,16 @@ pub fn monitors() -> Vec<Monitor> {
 // Windows' "Virtual Machine Platform": Enabled (also while it waits for a restart), Disabled or Unknown.
 pub fn virtual_machine_platform() -> &'static str {
     static STATE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    STATE.get_or_init(|| match super::dism::feature_state("VirtualMachinePlatform") {
+    if let Some(known) = STATE.get() {
+        return known;
+    }
+    let state = match super::dism::feature_state("VirtualMachinePlatform") {
         Some(4 | 5 | 7) => "Enabled",
         Some(0..=3 | 6) => "Disabled",
-        _ => "Unknown",
-    })
+        // Not kept: what couldn't be read now can be read the next time.
+        _ => return "Unknown",
+    };
+    STATE.get_or_init(|| state)
 }
 
 pub fn service_exists(name: &str) -> bool {

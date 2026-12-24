@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 
-use crate::win::{open_process, process_arguments, text_of, wide, zeroed, Handle};
+use crate::win::{open_process, open_process_for, process_arguments, text_of, wide, zeroed, Handle};
 
 pub struct Process {
     pub pid: u32,
@@ -44,13 +44,11 @@ pub fn working_set(pid: u32) -> u64 {
 }
 
 pub fn alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::STILL_ACTIVE;
-    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-    let Ok(h) = open_process(pid) else { return false };
-    let mut code = 0u32;
-    // SAFETY: an open process and a u32 of ours to fill.
-    let ok = unsafe { GetExitCodeProcess(h.raw(), &mut code) };
-    ok != 0 && code == STILL_ACTIVE as u32
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    let Ok(h) = open_process_for(pid, PROCESS_SYNCHRONIZE) else { return false };
+    // Its exit code wouldn't tell: a program can end with the number that stands for one still running.
+    // SAFETY: an open process.
+    unsafe { WaitForSingleObject(h.raw(), 0) == WAIT_TIMEOUT }
 }
 
 /// What a process was started with, its program first, joined by spaces (without the quotes).
@@ -145,5 +143,13 @@ mod tests {
         let line = command_line(me).unwrap();
         assert!(line.to_lowercase().contains(&listed.name.to_lowercase()), "{line}");
         assert!(!alive(0) && working_set(0) == 0 && command_line(0).is_none());
+    }
+
+    #[test]
+    fn a_program_that_ended_isnt_alive_whatever_it_said() {
+        let mut child = std::process::Command::new("cmd.exe").args(["/c", "exit 259"]).spawn().unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(259));
+        // `child` still holds the process, so its id is still its own.
+        assert!(!alive(child.id()));
     }
 }

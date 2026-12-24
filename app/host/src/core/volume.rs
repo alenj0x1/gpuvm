@@ -44,7 +44,7 @@ macro_rules! plain {
         $(unsafe impl Plain for $t {})*
     };
 }
-plain!((), i64, CREATE_DISK, DISK_GROW_PARTITION, VOLUME_DISK_EXTENTS);
+plain!((), i64, CREATE_DISK, DISK_GEOMETRY, DISK_GROW_PARTITION, VOLUME_DISK_EXTENTS);
 // SAFETY: the same: a disk's layout, written out below.
 unsafe impl<const N: usize> Plain for Layout<N> {}
 
@@ -351,7 +351,10 @@ pub fn grow_to_max(number: u32, volume: &str) -> Result<(), String> {
     ioctl::<(), ()>(&disk, IOCTL_DISK_UPDATE_PROPERTIES, None, None, "refresh the disk")?;
     let h = create_file(volume.trim_end_matches('\\'), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0)
         .map_err(|e| format!("open the volume: {e}"))?;
-    let sectors: i64 = (length + grow) / 512;
+    let mut geometry: DISK_GEOMETRY = zeroed();
+    ioctl::<(), _>(&disk, IOCTL_DISK_GET_DRIVE_GEOMETRY, None, Some(&mut geometry), "read the disk's sector size")?;
+    // 512 bytes in the disks GpuVM makes; one the person brings can have 4,096.
+    let sectors: i64 = (length + grow) / i64::from(geometry.BytesPerSector.max(512));
     ioctl::<_, ()>(&h, FSCTL_EXTEND_VOLUME, Some(&sectors), None, "extend the volume")
 }
 
