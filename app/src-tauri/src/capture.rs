@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::Storage::FileSystem::{
-    FileDispositionInfo, GetFileInformationByHandle, GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_SHARE_READ,
+    FileDispositionInfoEx, GetFileInformationByHandle, GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_INFO_EX,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FILE_SHARE_READ,
 };
 
 const MAX_SHOT: u64 = 256 << 20;
@@ -290,10 +291,11 @@ fn into_vault(app: &AppHandle, vm: &str, name: &str, msg: &Value) {
 
 // Said when Windows refuses: the viewer's unprotected copy is still there.
 fn delete_through(file: &std::fs::File) -> bool {
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    let size = std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32;
+    // Whatever its attributes: a read-only copy would stay otherwise.
+    let disposition = FILE_DISPOSITION_INFO_EX { Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE };
+    let size = std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32;
     // SAFETY: an open file, and the structure this kind of information asks for, with its size.
-    let deleted = unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo, (&raw const disposition).cast(), size) } != 0;
+    let deleted = unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfoEx, (&raw const disposition).cast(), size) } != 0;
     if !deleted {
         crate::diag::log_error("capture", &format!("the viewer's copy couldn't be deleted: {}", std::io::Error::last_os_error()));
     }
@@ -499,17 +501,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_copy_windows_wont_delete_is_told_apart() {
+    fn a_copy_is_deleted_also_when_it_is_read_only_and_one_that_isnt_is_told_apart() {
         let path = std::env::temp_dir().join(format!("gpuvm-delete-{}.png", std::process::id()));
         std::fs::write(&path, b"png").unwrap();
-        let read_only = |on: bool| {
-            let mut to = std::fs::metadata(&path).unwrap().permissions();
-            to.set_readonly(on);
-            std::fs::set_permissions(&path, to).unwrap();
-        };
-        read_only(true);
-        assert!(!delete_through(&open_no_follow(&path).unwrap()));
-        read_only(false);
+        // Opened without the right to delete: Windows refuses.
+        assert!(!delete_through(&std::fs::File::open(&path).unwrap()));
+        let mut to = std::fs::metadata(&path).unwrap().permissions();
+        to.set_readonly(true);
+        std::fs::set_permissions(&path, to).unwrap();
         assert!(delete_through(&open_no_follow(&path).unwrap()));
         assert!(!path.exists());
     }

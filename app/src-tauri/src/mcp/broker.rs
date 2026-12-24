@@ -316,9 +316,9 @@ fn finish_create(run: &Run, args: &Value, name: &str, pause: &dyn Fn(Duration)) 
 }
 
 // A disposable turned off deletes itself within seconds; true while it is still listed after that.
-const SELF_DELETE_SECS: u32 = if cfg!(test) { 0 } else { 30 };
 fn gone_soon(left: &dyn Fn() -> Result<bool>) -> Result<bool> {
-    for _ in 0..SELF_DELETE_SECS {
+    let seconds = if cfg!(test) { 0 } else { 30 };
+    for _ in 0..seconds {
         if !left()? {
             return Ok(false);
         }

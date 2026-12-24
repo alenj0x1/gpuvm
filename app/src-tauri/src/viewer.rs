@@ -1115,15 +1115,48 @@ fn fence_of(msg: &Value) -> Option<[i32; 4]> {
     (r[2] > 0 && r[3] > 0).then_some(r)
 }
 
+/// The clip GpuVM set on the PC's pointer: what it asked for and what Windows set, which it trims to the screens (a
+/// picture partly outside them).
+#[derive(Clone, Copy)]
+struct Clip {
+    asked: [i32; 4],
+    set: [i32; 4],
+}
+
+#[derive(Debug, PartialEq)]
+enum Fence {
+    Keep,
+    Set([i32; 4]),
+    Release,
+}
+
+// Only a clip GpuVM set is ever removed: one another program put since then is its own.
+fn fence_step(ours: Option<Clip>, now: [i32; 4], want: Option<[i32; 4]>) -> Fence {
+    match (ours, want) {
+        (Some(clip), Some(want)) if clip.asked == want && clip.set == now => Fence::Keep,
+        (_, Some(want)) => Fence::Set(want),
+        (Some(clip), None) if clip.set == now => Fence::Release,
+        _ => Fence::Keep,
+    }
+}
+
+/// Where the pointer is kept now, as left, top, right and bottom; None when Windows doesn't say.
+fn pointer_clip() -> Option<[i32; 4]> {
+    let mut r = windows_sys::Win32::Foundation::RECT::default();
+    // SAFETY: a rectangle of ours to fill.
+    let ok = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetClipCursor(&mut r) } != 0;
+    ok.then_some([r.left, r.top, r.right, r.bottom])
+}
+
 // The viewer's sandbox may not clip the PC's pointer, so GpuVM does it: to the picture of the viewer in front that
-// asked for it, and lets go once another window is in front. Only a clip GpuVM set is ever removed.
+// asked for it, and lets go once another window is in front.
 fn start_fence() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
         std::thread::spawn(|| {
             use windows_sys::Win32::Foundation::RECT;
-            use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClipCursor, GetForegroundWindow};
-            let mut ours: Option<RECT> = None;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetForegroundWindow};
+            let mut ours: Option<Clip> = None;
             loop {
                 std::thread::sleep(Duration::from_millis(50));
                 // SAFETY: reading the foreground window has no preconditions.
@@ -1132,31 +1165,25 @@ fn start_fence() {
                     all.values().find(|v| front != 0 && v.hwnd.load(Ordering::Relaxed) == front && v.visible.load(Ordering::Relaxed) && window_of(front, v.child.pid))
                         .and_then(|v| *v.fence.lock().unwrap_or_else(|e| e.into_inner()))
                 });
-                let mut now = RECT::default();
-                // SAFETY: a rectangle of ours to fill.
-                if unsafe { GetClipCursor(&mut now) } == 0 {
-                    // Another desktop is in front (a permission question): taken for "someone else's clip", ours would
-                    // never be let go. Asked again in a moment.
-                    continue;
+                // Another desktop is in front (a permission question): taken for "someone else's clip", ours would
+                // never be let go. Asked again in a moment.
+                let Some(now) = pointer_clip() else { continue };
+                match fence_step(ours, now, want.map(|[x, y, w, h]| [x, y, x + w, y + h])) {
+                    Fence::Keep => {}
+                    Fence::Set(asked) => {
+                        let [left, top, right, bottom] = asked;
+                        // SAFETY: a rectangle of ours, read during the call.
+                        if unsafe { ClipCursor(&RECT { left, top, right, bottom }) } != 0 {
+                            ours = Some(Clip { asked, set: pointer_clip().unwrap_or(asked) });
+                        }
+                    }
+                    // SAFETY: a null rectangle frees the pointer.
+                    Fence::Release => unsafe {
+                        ClipCursor(std::ptr::null());
+                    },
                 }
-                let same = |a: &RECT, b: &RECT| a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
-                match want {
-                    Some([x, y, w, h]) => {
-                        let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
-                        if !same(&now, &r) {
-                            // SAFETY: a rectangle of ours, read during the call.
-                            unsafe { ClipCursor(&r) };
-                        }
-                        ours = Some(r);
-                    }
-                    None => {
-                        if let Some(r) = ours.take() {
-                            if same(&now, &r) {
-                                // SAFETY: a null rectangle frees the pointer.
-                                unsafe { ClipCursor(std::ptr::null()) };
-                            }
-                        }
-                    }
+                if want.is_none() {
+                    ours = None;
                 }
             }
         });
@@ -2046,5 +2073,18 @@ mod restart_tests {
         for state in ["preparing", "opening", "failed", "closed", ""] {
             assert!(!closes(state), "{state}");
         }
+    }
+
+    #[test]
+    fn the_pointer_is_let_go_also_when_windows_trimmed_its_clip() {
+        let (free, picture) = ([0, 0, 1920, 1080], [-200, 100, 1000, 900]);
+        let trimmed = [0, 100, 1000, 900];
+        let ours = Some(Clip { asked: picture, set: trimmed });
+        assert_eq!(fence_step(None, free, Some(picture)), Fence::Set(picture));
+        assert_eq!(fence_step(ours, trimmed, Some(picture)), Fence::Keep, "not set again on every look");
+        assert_eq!(fence_step(ours, trimmed, None), Fence::Release);
+        assert_eq!(fence_step(ours, free, Some(picture)), Fence::Set(picture), "another program freed it");
+        assert_eq!(fence_step(ours, [5, 5, 50, 50], None), Fence::Keep, "another program's clip is its own");
+        assert_eq!(fence_step(None, trimmed, None), Fence::Keep);
     }
 }
