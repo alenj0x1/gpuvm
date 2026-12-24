@@ -197,9 +197,9 @@ pub fn virtual_machine_platform() -> &'static str {
         };
         let (init, open, get, delete, close): (DismInitialize, DismOpenSession, DismGetFeatureInfo, DismDelete, DismCloseSession) =
             (std::mem::transmute(init), std::mem::transmute(open), std::mem::transmute(get), std::mem::transmute(delete), std::mem::transmute(close));
-        if init(0, std::ptr::null(), std::ptr::null()) != 0 {
-            return "Unknown";
-        }
+        // It isn't S_OK when this process started DISM before (to read an ISO's images); if it really can't start, the
+        // session can't open.
+        init(0, std::ptr::null(), std::ptr::null());
         let mut session = 0u32;
         if open(wide(ONLINE).as_ptr(), std::ptr::null(), std::ptr::null(), &mut session) != 0 {
             return "Unknown";
