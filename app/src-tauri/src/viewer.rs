@@ -678,7 +678,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn random_hex(bytes: usize) -> Result<String, String> {
+pub(crate) fn random_hex(bytes: usize) -> Result<String, String> {
     let mut buffer = vec![0u8; bytes];
     // SAFETY: the buffer is valid for its length; the system RNG needs no algorithm handle.
     let status = unsafe { BCryptGenRandom(std::ptr::null_mut(), buffer.as_mut_ptr(), buffer.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
@@ -697,7 +697,7 @@ fn current_user_sid() -> Result<String, String> {
         }
         let mut size = 0u32;
         GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size);
-        let mut buffer = vec![0u8; size as usize];
+        let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(2)];
         let ok = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut size);
         CloseHandle(token);
         if ok == 0 {

@@ -555,16 +555,6 @@ enum Approval {
     Reply(Value),
 }
 
-fn random_hex() -> String {
-    let mut bytes = [0u8; 16];
-    // SAFETY: a valid buffer of the given size; the system RNG needs no algorithm handle.
-    unsafe {
-        windows_sys::Win32::Security::Cryptography::BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), 16,
-            windows_sys::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn approve(ctx: &Ctx, name: &str, call: &Call) -> Approval {
     let machine = call.args["machine"].as_str().unwrap_or("the machine");
     let what = match name {
@@ -603,7 +593,10 @@ Ask the person to answer it another way: turn off approvals for this client in G
             Approval::Reply(tool_error("The person declined this. Don't retry it; ask them what to do instead."))
         };
     }
-    let nonce = random_hex();
+    let nonce = match crate::viewer::random_hex(16) {
+        Ok(nonce) => nonce,
+        Err(_) => return Approval::Reply(tool_error("Windows gave no random number to protect this approval; try again.")),
+    };
     ctx.pending.lock().unwrap().insert(nonce.clone(), Pending { tool: name.into(), args, created: Instant::now() });
     Approval::Reply(json!({
         "resultType": "input_required",

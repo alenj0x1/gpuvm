@@ -40,8 +40,8 @@ pub fn status() -> Status {
     {
         return missing;
     }
-    let mut buf = vec![0u8; 8192];
-    let with_windows = unsafe { QueryServiceConfigW(svc.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut needed) } != 0
+    let mut buf = vec![0u64; 1024];
+    let with_windows = unsafe { QueryServiceConfigW(svc.0, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf[..]) as u32, &mut needed) } != 0
         && unsafe { (*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW)).dwStartType } == SERVICE_AUTO_START;
     let state = match s.dwCurrentState {
         SERVICE_RUNNING => "running",

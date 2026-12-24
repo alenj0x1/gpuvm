@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
-use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::RemoteDesktop::*;
@@ -18,21 +17,27 @@ pub fn wide_path(p: &Path) -> Vec<u16> {
 }
 
 pub fn last_error(what: &str) -> String {
+    // SAFETY: no arguments; reads this thread's last error.
     format!("{what} failed (error {})", unsafe { GetLastError() })
 }
 
+/// A kernel handle, closed when dropped.
 pub struct Handle(pub HANDLE);
+// SAFETY: a kernel handle belongs to the process, not to the thread that opened it, and only its owner closes it.
 unsafe impl Send for Handle {}
+// SAFETY: the same; sharing it shares only its value.
 unsafe impl Sync for Handle {}
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+            // SAFETY: a valid handle this value owns, closed once.
             unsafe { CloseHandle(self.0) };
         }
     }
 }
 
 pub fn open_process(pid: u32) -> Result<Handle, String> {
+    // SAFETY: plain values; the handle is owned by Handle from here on.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() { Err(last_error("OpenProcess")) } else { Ok(Handle(h)) }
 }
@@ -40,6 +45,7 @@ pub fn open_process(pid: u32) -> Result<Handle, String> {
 pub fn process_image(process: HANDLE) -> Result<PathBuf, String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
+    // SAFETY: the buffer is valid for the length given, and Windows says how much of it it wrote.
     if unsafe { QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len) } == 0 {
         return Err(last_error("QueryFullProcessImageNameW"));
     }
@@ -50,14 +56,18 @@ pub fn process_image(process: HANDLE) -> Result<PathBuf, String> {
 pub fn process_arguments(process: HANDLE) -> Result<Vec<String>, String> {
     use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
     let mut len = 0u32;
+    // SAFETY: without a buffer it only says the size it needs.
     unsafe { NtQueryInformationProcess(process, ProcessCommandLineInformation, std::ptr::null_mut(), 0, &mut len) };
     if len < 16 || len > 1 << 20 {
         return Err("The program's command line couldn't be read.".into());
     }
     let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: the buffer holds at least `len` bytes.
     if unsafe { NtQueryInformationProcess(process, ProcessCommandLineInformation, buf.as_mut_ptr().cast(), len, &mut len) } < 0 {
         return Err("The program's command line couldn't be read.".into());
     }
+    // SAFETY: a successful query leaves a UNICODE_STRING at the start of the buffer (aligned, and at least its 16 bytes
+    // long), whose text is in the same buffer.
     let text = unsafe {
         let us = &*(buf.as_ptr() as *const windows_sys::Win32::Foundation::UNICODE_STRING);
         if us.Buffer.is_null() { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(us.Buffer, us.Length as usize / 2)) }
@@ -71,21 +81,25 @@ pub fn split_arguments(text: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut n = 0;
+    // SAFETY: a NUL-terminated text; the array it returns is freed below.
     let argv = unsafe { CommandLineToArgvW(wide(text).as_ptr(), &mut n) };
     if argv.is_null() {
         return Vec::new();
     }
+    // SAFETY: the array has `n` NUL-terminated texts, alive until it is freed after this.
     let out = (0..n as usize).map(|i| unsafe {
         let p = *argv.add(i);
         let len = (0..).take_while(|&j| *p.add(j) != 0).count();
         String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
     }).collect();
+    // SAFETY: allocated by CommandLineToArgvW and no longer used.
     unsafe { windows_sys::Win32::Foundation::LocalFree(argv.cast()) };
     out
 }
 
 pub fn process_token(process: HANDLE) -> Result<Handle, String> {
     let mut token = std::ptr::null_mut();
+    // SAFETY: the token it opens is owned by Handle from here on.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(last_error("OpenProcessToken"));
     }
@@ -94,41 +108,76 @@ pub fn process_token(process: HANDLE) -> Result<Handle, String> {
 
 pub fn session_of(pid: u32) -> u32 {
     let mut session = u32::MAX;
+    // SAFETY: writes one u32; on failure the value stays "no session".
     unsafe { ProcessIdToSessionId(pid, &mut session) };
     session
 }
 
-fn token_info(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<Vec<u8>, String> {
+/// What Windows says of a token: one of its structures, which can point at SIDs further on in the same buffer. Kept as
+/// u64 so any of them is aligned.
+struct TokenInfo(Vec<u64>);
+
+impl TokenInfo {
+    /// # Safety
+    /// `T` is the structure Windows documents for the class that was asked for.
+    unsafe fn read<T>(&self) -> &T {
+        assert!(std::mem::size_of::<T>() <= self.0.len() * 8 && std::mem::align_of::<T>() <= 8);
+        // SAFETY: aligned and inside the buffer (checked above), and written by Windows as a T (the caller's part).
+        unsafe { &*self.0.as_ptr().cast() }
+    }
+}
+
+fn token_info(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Result<TokenInfo, String> {
     let mut len = 0u32;
+    // SAFETY: without a buffer it only says the size it needs.
     unsafe { GetTokenInformation(token, class, std::ptr::null_mut(), 0, &mut len) };
-    let mut buf = vec![0u8; len.max(8) as usize];
+    let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+    // SAFETY: the buffer holds at least `len` bytes.
     if unsafe { GetTokenInformation(token, class, buf.as_mut_ptr().cast(), len, &mut len) } == 0 {
         return Err(last_error("GetTokenInformation"));
     }
-    Ok(buf)
+    Ok(TokenInfo(buf))
+}
+
+fn elevation_type(token: HANDLE) -> Result<TOKEN_ELEVATION_TYPE, String> {
+    // SAFETY: TokenElevationType answers a TOKEN_ELEVATION_TYPE.
+    Ok(unsafe { *token_info(token, TokenElevationType)?.read::<TOKEN_ELEVATION_TYPE>() })
+}
+
+fn linked_token(token: HANDLE) -> Result<Handle, String> {
+    // SAFETY: TokenLinkedToken answers a TOKEN_LINKED_TOKEN, whose handle is the caller's to close.
+    Ok(Handle(unsafe { token_info(token, TokenLinkedToken)?.read::<TOKEN_LINKED_TOKEN>().LinkedToken }))
 }
 
 fn sid_text(sid: PSID) -> Result<String, String> {
     let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: callers pass a SID inside a token's information, still alive; the text is freed below.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(last_error("ConvertSidToStringSidW"));
     }
+    // SAFETY: Windows gave a NUL-terminated text.
     let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    // SAFETY: the same text, up to its NUL.
     let out = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    // SAFETY: allocated by ConvertSidToStringSidW and no longer used.
     unsafe { LocalFree(text.cast()) };
     Ok(out)
 }
 
 pub fn token_sid(token: HANDLE) -> Result<String, String> {
-    let buf = token_info(token, TokenUser)?;
-    let user = unsafe { &*(buf.as_ptr() as *const TOKEN_USER) };
+    let info = token_info(token, TokenUser)?;
+    // SAFETY: TokenUser answers a TOKEN_USER.
+    let user = unsafe { info.read::<TOKEN_USER>() };
     sid_text(user.User.Sid)
 }
 
 fn token_groups(token: HANDLE) -> Result<Vec<(String, u32)>, String> {
-    let buf = token_info(token, TokenGroups)?;
-    let groups = unsafe { &*(buf.as_ptr() as *const TOKEN_GROUPS) };
-    let list = unsafe { std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize) };
+    let info = token_info(token, TokenGroups)?;
+    // SAFETY: TokenGroups answers a TOKEN_GROUPS.
+    let count = unsafe { info.read::<TOKEN_GROUPS>() }.GroupCount as usize;
+    let groups = info.0.as_ptr().cast::<TOKEN_GROUPS>();
+    // SAFETY: the structure declares one group and is followed, in the same buffer, by as many as it counts.
+    let list = unsafe { std::slice::from_raw_parts((&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(), count) };
     list.iter().map(|g| sid_text(g.Sid).map(|s| (s, g.Attributes as u32))).collect()
 }
 
@@ -151,12 +200,10 @@ pub fn admin_decision(elevation_type: i32, own: &[(String, u32)], linked: Option
 
 /// Whether the user behind `token` is an administrator of this PC, elevated now or through UAC.
 pub fn token_is_admin(token: HANDLE) -> Result<bool, String> {
-    let kind = i32::from_ne_bytes(token_info(token, TokenElevationType)?[..4].try_into().unwrap());
+    let kind = elevation_type(token)?;
     let own = token_groups(token)?;
     let linked = if kind == TokenElevationTypeLimited {
-        let buf = token_info(token, TokenLinkedToken)?;
-        let linked = Handle(unsafe { (*(buf.as_ptr() as *const TOKEN_LINKED_TOKEN)).LinkedToken });
-        Some(token_groups(linked.0)?)
+        Some(token_groups(linked_token(token)?.0)?)
     } else {
         None
     };
@@ -164,13 +211,14 @@ pub fn token_is_admin(token: HANDLE) -> Result<bool, String> {
 }
 
 pub fn token_elevated(token: HANDLE) -> Result<bool, String> {
-    let buf = token_info(token, TokenElevation)?;
-    Ok(unsafe { (*(buf.as_ptr() as *const TOKEN_ELEVATION)).TokenIsElevated } != 0)
+    // SAFETY: TokenElevation answers a TOKEN_ELEVATION.
+    Ok(unsafe { token_info(token, TokenElevation)?.read::<TOKEN_ELEVATION>().TokenIsElevated } != 0)
 }
 
 // The linked token of their filtered token: the rights a UAC "Yes" gives; non-administrators have none.
 pub fn elevated_user_token(session: u32, expected_sid: &str) -> Result<Handle, String> {
     let mut raw = std::ptr::null_mut();
+    // SAFETY: the token it opens is owned by Handle from here on.
     if unsafe { WTSQueryUserToken(session, &mut raw) } == 0 {
         return Err(last_error("WTSQueryUserToken"));
     }
@@ -178,16 +226,15 @@ pub fn elevated_user_token(session: u32, expected_sid: &str) -> Result<Handle, S
     if token_sid(token.0)? != expected_sid {
         return Err("The Windows session belongs to another user.".into());
     }
-    let kind = i32::from_ne_bytes(token_info(token.0, TokenElevationType)?[..4].try_into().unwrap());
-    let source = if kind == TokenElevationTypeLimited {
-        let buf = token_info(token.0, TokenLinkedToken)?;
-        Handle(unsafe { (*(buf.as_ptr() as *const TOKEN_LINKED_TOKEN)).LinkedToken })
+    let source = if elevation_type(token.0)? == TokenElevationTypeLimited {
+        linked_token(token.0)?
     } else if token_elevated(token.0)? {
         token
     } else {
         return Err("GpuVM needs an administrator account on this PC.".into());
     };
     let mut primary = std::ptr::null_mut();
+    // SAFETY: an open token; the copy is owned by Handle from here on.
     if unsafe { DuplicateTokenEx(source.0, TOKEN_ALL_ACCESS, std::ptr::null(), SecurityImpersonation, TokenPrimary, &mut primary) } == 0 {
         return Err(last_error("DuplicateTokenEx"));
     }
@@ -197,6 +244,7 @@ pub fn elevated_user_token(session: u32, expected_sid: &str) -> Result<Handle, S
 /// Turns on a privilege the process token holds but has off (administrators hold SeRestorePrivilege, which lets a
 /// file be created with SYSTEM as its owner).
 pub fn enable_privilege(name: &str) -> Result<(), String> {
+    // SAFETY: this process's own token (owned by Handle), a NUL-terminated name and structures that outlive the calls.
     unsafe {
         let mut token: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token) == 0 {
@@ -218,11 +266,13 @@ pub fn enable_privilege(name: &str) -> Result<(), String> {
 
 /// The session at this PC's screen and the SID of whoever is signed in to it.
 pub fn console_user() -> Option<(u32, String)> {
+    // SAFETY: no arguments.
     let session = unsafe { WTSGetActiveConsoleSessionId() };
     if session == u32::MAX {
         return None;
     }
     let mut raw = std::ptr::null_mut();
+    // SAFETY: the token it opens is owned by Handle from here on.
     if unsafe { WTSQueryUserToken(session, &mut raw) } == 0 {
         return None;
     }
@@ -233,6 +283,7 @@ pub fn console_user() -> Option<(u32, String)> {
 /// The SID of the user signed in to `session`, while Windows still has their token.
 pub fn session_sid(session: u32) -> Option<String> {
     let mut raw = std::ptr::null_mut();
+    // SAFETY: the token it opens is owned by Handle from here on.
     if unsafe { WTSQueryUserToken(session, &mut raw) } == 0 {
         return None;
     }
@@ -241,16 +292,12 @@ pub fn session_sid(session: u32) -> Option<String> {
 }
 
 pub fn own_sid() -> Result<String, String> {
-    let own = Handle(unsafe { GetCurrentProcess() });
-    let t = process_token(own.0);
-    std::mem::forget(own);
-    token_sid(t?.0)
+    // SAFETY: no arguments; a constant that stands for this process and is never closed.
+    token_sid(process_token(unsafe { GetCurrentProcess() })?.0)
 }
 
 pub fn random_hex() -> String {
-    let mut bytes = [0u8; 16];
-    unsafe { BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    crate::wire::hex(&crate::wire::random::<16>())
 }
 
 pub fn is_plain_local_path(path: &str) -> bool {
@@ -273,11 +320,13 @@ pub fn check_access(path: &str, kind: PathAccess) -> Result<(), String> {
         PathAccess::ListFolder => (FILE_LIST_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS),
         PathAccess::WriteFolder => (FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS),
     };
+    // SAFETY: a NUL-terminated path and no optional structures; the handle is owned by Handle once it is valid.
     let h = unsafe {
         CreateFileW(wide(path).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(),
             OPEN_EXISTING, flags, std::ptr::null_mut())
     };
     if h == INVALID_HANDLE_VALUE {
+        // SAFETY: no arguments; the error of the call above.
         return Err(match unsafe { GetLastError() } {
             ERROR_ACCESS_DENIED => format!("Your user has no access to {path}."),
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => format!("{path} doesn't exist."),
@@ -286,6 +335,7 @@ pub fn check_access(path: &str, kind: PathAccess) -> Result<(), String> {
     }
     let h = Handle(h);
     let mut buf = [0u16; 1024];
+    // SAFETY: an open handle and a buffer valid for the length given.
     let len = unsafe { GetFinalPathNameByHandleW(h.0, buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED) } as usize;
     if len == 0 || len >= buf.len() {
         return Err(last_error("GetFinalPathNameByHandleW"));
@@ -302,6 +352,7 @@ pub fn check_access(path: &str, kind: PathAccess) -> Result<(), String> {
 /// own name, so a path through one still differs from the opened handle's final path. Unchanged when it can't be read.
 pub fn long_path(path: &str) -> String {
     let mut buf = vec![0u16; 32768];
+    // SAFETY: a NUL-terminated path and a buffer valid for the length given.
     let n = unsafe { GetLongPathNameW(wide(path).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { path.to_string() }
 }
@@ -320,6 +371,17 @@ mod tests {
 
     fn groups(list: &[(&str, u32)]) -> Vec<(String, u32)> {
         list.iter().map(|(s, a)| (s.to_string(), *a)).collect()
+    }
+
+    #[test]
+    fn this_process_reads_its_own_token() {
+        // SAFETY: no arguments; the constant that stands for this process.
+        let token = process_token(unsafe { GetCurrentProcess() }).unwrap();
+        let sid = own_sid().unwrap();
+        assert!(sid.starts_with("S-1-") && sid == token_sid(token.0).unwrap(), "{sid}");
+        let groups = token_groups(token.0).unwrap();
+        assert!(groups.iter().any(|(sid, _)| sid == "S-1-1-0"), "Everyone is a group of any token: {groups:?}");
+        assert!([TokenElevationTypeDefault, TokenElevationTypeFull, TokenElevationTypeLimited].contains(&elevation_type(token.0).unwrap()));
     }
 
     #[test]

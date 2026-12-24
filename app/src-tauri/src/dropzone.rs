@@ -299,9 +299,9 @@ unsafe fn source_trusted() -> bool {
     let mut level = 0u32;
     let mut token = std::ptr::null_mut();
     if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) != 0 {
-        let mut buf = [0u8; 128];
+        let mut buf = [0u64; 16];
         let mut len = 0u32;
-        if GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), buf.len() as u32, &mut len) != 0 {
+        if GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut len) != 0 {
             let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
             let count = *GetSidSubAuthorityCount(label.Label.Sid);
             if count > 0 {
@@ -441,16 +441,6 @@ fn update(app: &AppHandle, id: &str, change: impl FnOnce(&mut Value)) {
     let _ = app.emit("transfer", snapshot);
 }
 
-fn new_id() -> String {
-    let mut bytes = [0u8; 16];
-    // SAFETY: fills the buffer with random bytes.
-    unsafe {
-        windows_sys::Win32::Security::Cryptography::BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), 16,
-            windows_sys::Win32::Security::Cryptography::BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn percent_of(message: &str) -> Option<u32> {
     let rest = message.strip_prefix("Sending ")?;
     rest.split_whitespace().next()?.parse().ok()
@@ -466,7 +456,7 @@ async fn start(app: &AppHandle, vm: String, paths: Vec<String>, from: Option<Str
         return Err("Choose between 1 and 1000 items.".into());
     }
     let from = from.filter(|f| !f.is_empty());
-    let id = new_id();
+    let id = crate::viewer::random_hex(16)?;
     let names: Vec<String> = paths.iter().map(|p| p.rsplit(['\\', '/']).next().unwrap_or(p).to_string()).collect();
     let entry = json!({ "id": id, "vm": vm, "from": from, "names": names, "state": "running", "percent": 0, "message": "", "error": null, "items": [] });
     {
