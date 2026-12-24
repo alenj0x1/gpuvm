@@ -258,7 +258,7 @@ unsafe fn read_block(mut p: *const u16) -> Vec<(String, String)> {
         }
         let line = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
         // "=C:=C:\..." entries keep their leading '='.
-        if let Some(i) = line[1..].find('=').map(|i| i + 1) {
+        if let Some((i, _)) = line.char_indices().skip(1).find(|&(_, c)| c == '=') {
             out.push((line[..i].to_string(), line[i + 1..].to_string()));
         }
         p = p.add(len + 1);
@@ -1078,6 +1078,13 @@ mod tests {
         assert_eq!(get("USERNAME"), ["person"]);
         assert_eq!(get("APPDATA"), [r"C:\Users\person\AppData\Roaming"]);
         assert!(!env.iter().any(|(_, v)| v.starts_with("Q:")));
+        let block = write_block(&env);
+        assert_eq!(unsafe { read_block(block.as_ptr()) }, env);
+    }
+
+    #[test]
+    fn a_variable_of_the_user_can_start_with_any_letter() {
+        let env = [("=C:", r"C:\x"), ("ñandú", "1"), ("é", "a=b"), ("日本", "")].map(|(k, v)| (k.to_string(), v.to_string()));
         let block = write_block(&env);
         assert_eq!(unsafe { read_block(block.as_ptr()) }, env);
     }
