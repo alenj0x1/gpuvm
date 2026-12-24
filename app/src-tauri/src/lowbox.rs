@@ -10,7 +10,7 @@ use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, Conver
 use windows_sys::Win32::Security::Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName, GetAppContainerFolderPath};
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, FreeSid, GetLengthSid, SetTokenInformation, TokenIntegrityLevel, DISABLE_MAX_PRIVILEGE,
-    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows_sys::Win32::System::JobObjects::{
@@ -503,6 +503,13 @@ fn environment(extra: &[(&str, &str)], temp: &str, data: &str) -> Vec<u16> {
     block
 }
 
+// The length Windows asks for with a label counts its SID too, so there is as much memory as is said.
+#[repr(C)]
+struct LabelWithRoom {
+    label: TOKEN_MANDATORY_LABEL,
+    _sid: [u8; SECURITY_MAX_SID_SIZE as usize],
+}
+
 static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Starts the viewer in a machine's sandbox. `inherit` are the only handles it gets (made for it, not inheritable,
@@ -527,8 +534,11 @@ pub fn spawn_low(sandbox: &str, exe: &Path, args: &[String], env: &[(&str, &str)
         }
         let low = Handle(low);
         let level = Sid::from_string(LOW).ok_or_else(fail)?;
-        let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.ptr, Attributes: SE_GROUP_INTEGRITY } };
-        if SetTokenInformation(low.0, TokenIntegrityLevel, (&label as *const TOKEN_MANDATORY_LABEL).cast(), (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + GetLengthSid(level.ptr) as usize) as u32) == 0 {
+        let label = LabelWithRoom {
+            label: TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: level.ptr, Attributes: SE_GROUP_INTEGRITY } },
+            _sid: [0; SECURITY_MAX_SID_SIZE as usize],
+        };
+        if SetTokenInformation(low.0, TokenIntegrityLevel, (&raw const label).cast(), (std::mem::size_of::<TOKEN_MANDATORY_LABEL>() + GetLengthSid(level.ptr) as usize) as u32) == 0 {
             return Err(fail());
         }
 
