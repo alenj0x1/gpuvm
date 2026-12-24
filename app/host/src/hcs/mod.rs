@@ -13,6 +13,7 @@ mod platform;
 pub mod relay;
 pub mod safe;
 pub mod spec;
+mod tables;
 pub mod viewer_net;
 pub mod wan;
 pub mod wfp;

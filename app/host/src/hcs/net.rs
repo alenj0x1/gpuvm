@@ -23,7 +23,7 @@ use super::platform::{
     HcnOpenNetwork, HcnQueryEndpointProperties, HcnQueryNetworkProperties, Instant,
 };
 
-use crate::win::{wide, LocalText};
+use crate::win::{text_of, wide, LocalText};
 
 /// The network's id is fixed so every part of GpuVM finds the same one.
 pub const NETWORK_ID: GUID = GUID::from_u128(0x6e1a3c5f_1d2b_4f0e_9a65_0657b0c0e7a1);
@@ -101,11 +101,17 @@ fn host_networks() -> Vec<(Ipv4Addr, u8)> {
 
 /// The host's IPv4 addresses (with their prefix), on every adapter or on the one with this name ("vEthernet (GpuVM)").
 pub fn adapter_networks(alias: Option<&str>) -> Vec<(Ipv4Addr, u8)> {
+    networks_of(|name| alias.is_none_or(|want| name.eq_ignore_ascii_case(want)))
+}
+
+/// The host's IPv4 addresses, with their prefix, on the adapters whose name passes `keep`.
+pub(super) fn networks_of(keep: impl Fn(&str) -> bool) -> Vec<(Ipv4Addr, u8)> {
     let mut out = Vec::new();
     let mut size = 16 * 1024u32;
     for _ in 0..3 {
         let mut buf = vec![0u64; (size as usize).div_ceil(8)];
         let first = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+        // SAFETY: a buffer of ours of at least `size` bytes, aligned for the structure.
         let code = unsafe { GetAdaptersAddresses(AF_INET as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, std::ptr::null(), first, &mut size) };
         if code == ERROR_BUFFER_OVERFLOW {
             continue;
@@ -113,27 +119,23 @@ pub fn adapter_networks(alias: Option<&str>) -> Vec<(Ipv4Addr, u8)> {
         if code != ERROR_SUCCESS {
             return out;
         }
-        unsafe {
-            let mut a = first;
-            while !a.is_null() {
-                if let Some(want) = alias {
-                    let name = (*a).FriendlyName;
-                    let len = (0..).take_while(|&i| *name.add(i) != 0).count();
-                    if !String::from_utf16_lossy(std::slice::from_raw_parts(name, len)).eq_ignore_ascii_case(want) {
-                        a = (*a).Next;
-                        continue;
-                    }
+        let mut next = first.cast_const();
+        // SAFETY: the call filled the buffer with a list that ends in null; what it points to is inside `buf`, alive here.
+        while let Some(a) = unsafe { next.as_ref() } {
+            next = a.Next;
+            // SAFETY: the adapter's name, null or ended by a zero, inside `buf`.
+            if !keep(&unsafe { text_of(a.FriendlyName) }) {
+                continue;
+            }
+            let mut unicast = a.FirstUnicastAddress.cast_const();
+            // SAFETY: like the adapters, a list inside `buf` that ends in null.
+            while let Some(u) = unsafe { unicast.as_ref() } {
+                unicast = u.Next;
+                // SAFETY: null or an address inside `buf`: only IPv4 ones were asked for, and the family is checked.
+                if let Some(sa) = unsafe { u.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref() }.filter(|sa| sa.sin_family == AF_INET) {
+                    // SAFETY: every member of the union is plain numbers.
+                    out.push((Ipv4Addr::from(u32::from_be(unsafe { sa.sin_addr.S_un.S_addr })), u.OnLinkPrefixLength));
                 }
-                let mut u = (*a).FirstUnicastAddress;
-                while !u.is_null() {
-                    let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
-                    if !sa.is_null() && (*sa).sin_family == AF_INET {
-                        let ip = Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
-                        out.push((ip, (*u).OnLinkPrefixLength));
-                    }
-                    u = (*u).Next;
-                }
-                a = (*a).Next;
             }
         }
         return out;

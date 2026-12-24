@@ -17,9 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::NetworkManagement::IpHelper::*;
-use windows_sys::Win32::Networking::WinSock::AF_INET;
-
+use super::tables;
 use crate::hv::{self, Sock};
 
 /// The relay's Hyper-V socket service; isolated machines get it in their service table (machine.rs).
@@ -82,28 +80,12 @@ pub fn is_public(ip: Ipv4Addr, host_nets: &[(Ipv4Addr, u8)]) -> bool {
 
 pub(super) fn host_networks() -> HostNets {
     let mut out = HostNets::new();
-    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
-    if unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) } == 0 {
-        unsafe {
-            for r in std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) {
-                out.push((Ipv4Addr::from(u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr)), r.OnLinkPrefixLength.max(8)));
-                out.push((Ipv4Addr::from(u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr)), 32));
-            }
-            FreeMibTable(table.cast());
-        }
+    for a in tables::addresses().unwrap_or_default() {
+        out.push((a.ip, a.prefix.max(8)));
+        out.push((a.ip, 32));
     }
-    let mut routes: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
-    if unsafe { GetIpForwardTable2(AF_INET, &mut routes) } == 0 {
-        unsafe {
-            for r in std::slice::from_raw_parts((*routes).Table.as_ptr(), (*routes).NumEntries as usize) {
-                let hop = Ipv4Addr::from(u32::from_be(r.NextHop.Ipv4.sin_addr.S_un.S_addr));
-                if r.DestinationPrefix.PrefixLength == 0 && !hop.is_unspecified() {
-                    out.push((hop, 32));
-                }
-            }
-            FreeMibTable(routes.cast());
-        }
-    }
+    let gateways = tables::routes().unwrap_or_default().into_iter().filter(|r| r.prefix == 0 && !r.next_hop.is_unspecified());
+    out.extend(gateways.map(|r| (r.next_hop, 32)));
     out
 }
 
@@ -127,15 +109,7 @@ pub fn default_like(prefix_len: u8) -> bool {
 
 /// The interface index and source address of the host's best route to `ip`, when that route is a default-like one.
 pub(super) fn egress_route(ip: Ipv4Addr) -> Option<(u32, Ipv4Addr)> {
-    use windows_sys::Win32::Networking::WinSock::SOCKADDR_INET;
-    let mut dst: SOCKADDR_INET = unsafe { std::mem::zeroed() };
-    let mut row: MIB_IPFORWARD_ROW2 = unsafe { std::mem::zeroed() };
-    let mut src: SOCKADDR_INET = unsafe { std::mem::zeroed() };
-    dst.Ipv4.sin_family = AF_INET;
-    dst.Ipv4.sin_addr.S_un.S_addr = u32::from(ip).to_be();
-    let rc = unsafe { GetBestRoute2(std::ptr::null(), 0, std::ptr::null(), &dst, 0, &mut row, &mut src) };
-    let from = Ipv4Addr::from(u32::from_be(unsafe { src.Ipv4.sin_addr.S_un.S_addr }));
-    (rc == 0 && default_like(row.DestinationPrefix.PrefixLength)).then_some((row.InterfaceIndex, from))
+    tables::best_route(ip, 0).filter(|r| default_like(r.prefix)).map(|r| (r.index, r.from))
 }
 
 pub(super) fn egress(ip: Ipv4Addr) -> Option<u32> {

@@ -15,6 +15,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Networking::WinSock::AF_INET;
 
+use super::tables;
 use crate::win::{failed, last_error, wide, Handle, SecurityDescriptor};
 
 /// GpuVM's sublayer: the highest weight a sublayer can have, and hard blocks (the action right cleared), so a permit
@@ -88,37 +89,16 @@ pub fn interface_by_alias(alias: &str) -> Result<(u64, u32), String> {
 /// The LUIDs of every host interface holding the IPv4 address `ip`.
 pub fn interfaces_with(ip: &str) -> Vec<u64> {
     let Ok(want) = ip.parse::<std::net::Ipv4Addr>() else { return Vec::new() };
-    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
-    if unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) } != 0 {
-        return Vec::new();
-    }
-    let v = unsafe {
-        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
-            .iter()
-            .filter(|r| std::net::Ipv4Addr::from(u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr)) == want)
-            .map(|r| r.InterfaceLuid.Value)
-            .collect()
-    };
-    unsafe { FreeMibTable(table.cast()) };
-    v
+    tables::addresses().unwrap_or_default().into_iter().filter(|a| a.ip == want).map(|a| a.luid).collect()
 }
 
 /// The host interface whose IPv4 address is `host_ip`: its LUID and index.
 pub fn interface_of(host_ip: &str) -> Result<(u64, u32), String> {
     let want: std::net::Ipv4Addr = host_ip.parse().map_err(|_| format!("not an IPv4 address: {host_ip}"))?;
-    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
-    let rc = unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) };
-    if rc != 0 {
-        return Err(format!("GetUnicastIpAddressTable failed ({rc})"));
+    match tables::addresses() {
+        Ok(all) => all.into_iter().find(|a| a.ip == want).map(|a| (a.luid, a.index)).ok_or_else(|| format!("no host interface has {host_ip}")),
+        Err(rc) => Err(format!("GetUnicastIpAddressTable failed ({rc})")),
     }
-    let found = unsafe {
-        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-        rows.iter()
-            .find(|r| std::net::Ipv4Addr::from(u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr)) == want)
-            .map(|r| (r.InterfaceLuid.Value, r.InterfaceIndex))
-    };
-    unsafe { FreeMibTable(table.cast()) };
-    found.ok_or_else(|| format!("no host interface has {host_ip}"))
 }
 
 
@@ -475,19 +455,11 @@ fn hairpin_blocks(conds: &[HairpinCond], remote: u32, loopback: bool) -> bool {
 
 /// Every IPv4 address of the host but loopback's.
 fn host_addresses() -> Result<Vec<u32>, String> {
-    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
-    let rc = unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) };
-    if rc != 0 {
-        return Err(format!("the host's addresses couldn't be read ({rc})"));
-    }
-    let mut v: Vec<u32> = unsafe {
-        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
-            .iter()
-            .map(|r| u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr))
-            .filter(|a| a >> 24 != 127)
-            .collect()
+    let all = match tables::addresses() {
+        Ok(all) => all,
+        Err(rc) => return Err(format!("the host's addresses couldn't be read ({rc})")),
     };
-    unsafe { FreeMibTable(table.cast()) };
+    let mut v: Vec<u32> = all.into_iter().filter(|a| !a.ip.is_loopback()).map(|a| a.ip.into()).collect();
     v.sort_unstable();
     v.dedup();
     Ok(v)
@@ -717,21 +689,10 @@ fn split_stale(filters: &[GUID], present: &[(u64, u32, String)]) -> (Vec<GUID>, 
 
 /// Every host interface: LUID, index and alias.
 fn interfaces() -> Result<Vec<(u64, u32, String)>, String> {
-    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
-    if unsafe { GetIfTable2(&mut table) } != 0 {
-        return Err("GetIfTable2 failed".into());
+    match tables::interfaces() {
+        Ok(all) => Ok(all.into_iter().map(|i| (i.luid, i.index, i.alias)).collect()),
+        Err(_) => Err("GetIfTable2 failed".into()),
     }
-    let v = unsafe {
-        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
-            .iter()
-            .map(|r| {
-                let len = r.Alias.iter().position(|c| *c == 0).unwrap_or(r.Alias.len());
-                (r.InterfaceLuid.Value, r.InterfaceIndex, String::from_utf16_lossy(&r.Alias[..len]))
-            })
-            .collect()
-    };
-    unsafe { FreeMibTable(table.cast()) };
-    Ok(v)
 }
 
 /// The keys of GpuVM's per-interface filters, in this sublayer or the earlier one.

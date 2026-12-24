@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::Networking::WinSock::AF_INET;
 
-use super::relay;
+use super::{relay, tables};
 
 const PORT_MAPPING: u16 = 5351;
 const SSDP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
@@ -368,16 +368,9 @@ pub fn parse_soap_external(xml: &str) -> Option<Ipv4Addr> {
 /// The host's default gateways, each with the interface its route goes out of.
 pub fn default_gateways() -> Vec<(Ipv4Addr, u32)> {
     let mut out = Vec::new();
-    let mut routes: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
-    if unsafe { GetIpForwardTable2(AF_INET, &mut routes) } == 0 {
-        unsafe {
-            for r in std::slice::from_raw_parts((*routes).Table.as_ptr(), (*routes).NumEntries as usize) {
-                let hop = Ipv4Addr::from(u32::from_be(r.NextHop.Ipv4.sin_addr.S_un.S_addr));
-                if r.DestinationPrefix.PrefixLength == 0 && !hop.is_unspecified() && !out.contains(&(hop, r.InterfaceIndex)) {
-                    out.push((hop, r.InterfaceIndex));
-                }
-            }
-            FreeMibTable(routes.cast());
+    for r in tables::routes().unwrap_or_default() {
+        if r.prefix == 0 && !r.next_hop.is_unspecified() && !out.contains(&(r.next_hop, r.index)) {
+            out.push((r.next_hop, r.index));
         }
     }
     out.sort();
@@ -624,29 +617,15 @@ pub fn depths(traces: &[(u32, Vec<Hop>)], inside: impl Fn(Ipv4Addr) -> bool) -> 
 
 /// The source address the host sends from to `dst` out of interface `index`, when that route is default-like.
 fn source_via(dst: Ipv4Addr, index: u32) -> Option<Ipv4Addr> {
-    use windows_sys::Win32::Networking::WinSock::SOCKADDR_INET;
-    let mut to: SOCKADDR_INET = unsafe { std::mem::zeroed() };
-    let mut row: MIB_IPFORWARD_ROW2 = unsafe { std::mem::zeroed() };
-    let mut src: SOCKADDR_INET = unsafe { std::mem::zeroed() };
-    to.Ipv4.sin_family = AF_INET;
-    to.Ipv4.sin_addr.S_un.S_addr = u32::from(dst).to_be();
-    let rc = unsafe { GetBestRoute2(std::ptr::null(), index, std::ptr::null(), &to, 0, &mut row, &mut src) };
-    let from = Ipv4Addr::from(u32::from_be(unsafe { src.Ipv4.sin_addr.S_un.S_addr }));
-    (rc == 0 && relay::default_like(row.DestinationPrefix.PrefixLength) && !from.is_unspecified()).then_some(from)
+    tables::best_route(dst, index).filter(|r| relay::default_like(r.prefix) && !r.from.is_unspecified()).map(|r| r.from)
 }
 
 /// Every interface with a default-like route (two uplinks, a full-tunnel VPN), each with its source address.
 pub fn uplinks() -> Vec<(u32, Ipv4Addr)> {
     let mut indexes = Vec::new();
-    let mut routes: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
-    if unsafe { GetIpForwardTable2(AF_INET, &mut routes) } == 0 {
-        unsafe {
-            for r in std::slice::from_raw_parts((*routes).Table.as_ptr(), (*routes).NumEntries as usize) {
-                if relay::default_like(r.DestinationPrefix.PrefixLength) && !indexes.contains(&r.InterfaceIndex) {
-                    indexes.push(r.InterfaceIndex);
-                }
-            }
-            FreeMibTable(routes.cast());
+    for r in tables::routes().unwrap_or_default() {
+        if relay::default_like(r.prefix) && !indexes.contains(&r.index) {
+            indexes.push(r.index);
         }
     }
     indexes.sort();

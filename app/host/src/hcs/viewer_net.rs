@@ -18,11 +18,10 @@ use std::net::Ipv4Addr;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
-use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 
+use super::tables;
 use super::wfp::{is_gpuvm_adapter, SUNSHINE_TCP, SUNSHINE_UDP};
 use crate::win::{sid_text, wide, Local};
 
@@ -72,58 +71,17 @@ fn network_of(ip: Ipv4Addr, prefix: u8) -> Option<(u32, u32)> {
 /// GpuVM's machine networks on this host (network address and mask, host order).
 fn machine_networks() -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    let mut size = 16 * 1024u32;
-    for _ in 0..3 {
-        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-        let first = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
-        let code = unsafe { GetAdaptersAddresses(AF_INET as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, std::ptr::null(), first, &mut size) };
-        if code == windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW {
-            continue;
+    for n in super::net::networks_of(is_gpuvm_adapter).into_iter().filter_map(|(ip, prefix)| network_of(ip, prefix)) {
+        if !out.contains(&n) {
+            out.push(n);
         }
-        if code != 0 {
-            return out;
-        }
-        unsafe {
-            let mut a = first;
-            while !a.is_null() {
-                let name = (*a).FriendlyName;
-                let len = (0..).take_while(|&i| *name.add(i) != 0).count();
-                if is_gpuvm_adapter(&String::from_utf16_lossy(std::slice::from_raw_parts(name, len))) {
-                    let mut u = (*a).FirstUnicastAddress;
-                    while !u.is_null() {
-                        let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
-                        if !sa.is_null() && (*sa).sin_family == AF_INET {
-                            let ip = Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
-                            if let Some(n) = network_of(ip, (*u).OnLinkPrefixLength) {
-                                if !out.contains(&n) {
-                                    out.push(n);
-                                }
-                            }
-                        }
-                        u = (*u).Next;
-                    }
-                }
-                a = (*a).Next;
-            }
-        }
-        return out;
     }
     out
 }
 
 /// Every IPv4 address the host holds, on any adapter.
 fn host_addresses() -> Vec<Ipv4Addr> {
-    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
-    if unsafe { GetUnicastIpAddressTable(AF_INET, &mut table) } != 0 {
-        return Vec::new();
-    }
-    let mut v: Vec<Ipv4Addr> = unsafe {
-        std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize)
-            .iter()
-            .map(|r| Ipv4Addr::from(u32::from_be(r.Address.Ipv4.sin_addr.S_un.S_addr)))
-            .collect()
-    };
-    unsafe { FreeMibTable(table.cast()) };
+    let mut v: Vec<Ipv4Addr> = tables::addresses().unwrap_or_default().into_iter().map(|a| a.ip).collect();
     v.sort();
     v.dedup();
     v
