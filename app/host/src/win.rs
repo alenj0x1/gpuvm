@@ -15,7 +15,7 @@ mod memory;
 mod security;
 
 pub use client::{known_folder, AsClient};
-pub use files::{create_file, delete_on_close, file_info, final_path, volume_names};
+pub use files::{create_file, create_file_for, delete_on_close, file_info, final_path, volume_names};
 pub use memory::{text_of, zeroed, Local, LocalText, Zeroed};
 pub use security::{sid_text, SecurityDescriptor};
 

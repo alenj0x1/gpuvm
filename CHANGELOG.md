@@ -14,6 +14,11 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - Deleting a template, or cleaning up after an update that was cut short, is refused while a machine's disk can't be read or, for an update, while a machine is locked: it could be built on it.
 - A new machine whose settings couldn't be saved (a full disk, for one) stayed half made, with its name taken and no way to delete it. Now nothing of it is left.
 - If the PC lost power while a machine was being created, the machine stayed half made, with its name taken, and GpuVM couldn't delete it. It can be deleted from its menu now.
+- A machine isn't started, nor its picture opened, while Windows can't say which addresses and routes this PC has: it could have been put on a VPN's or your network's own range, or the picture's sandbox left without its blocks.
+- When Windows refused a change to GpuVM's network filters, some of the old ones could stay without anyone knowing, such as permission to reach an address that another machine now has. The whole change is now undone and said.
+- The filter that keeps shared machines off this PC's other addresses is checked every minute, and not only when an address changes.
+- Any program of this PC could keep the isolated machines from starting by taking the name of GpuVM's network lock. The lock is now a file only Windows and administrators can touch.
+- GpuVM's folder is also taken back for administrators when its permissions have an entry GpuVM can't read or that applies with a condition.
 
 ### Security
 - The programs in the installer no longer carry the folders of the PC that built them.

@@ -14,6 +14,11 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - Borrar una plantilla, o limpiar lo que dejó una actualización interrumpida, se rechaza mientras no se pueda leer el disco de una máquina o, al actualizar, mientras haya una máquina bloqueada: podría depender de él.
 - Una máquina nueva cuyos ajustes no se podían guardar (por un disco lleno, por ejemplo) quedaba a medio crear, con el nombre ocupado y sin forma de borrarla. Ahora no queda nada de ella.
 - Si se cortaba la luz mientras se creaba una máquina, quedaba a medio crear, con el nombre ocupado, y GpuVM no podía borrarla. Ahora se borra desde su menú.
+- Una máquina no se enciende, ni se abre su imagen, mientras Windows no pueda decir qué direcciones y rutas tiene esta PC: podía quedar en el rango de una VPN o de tu propia red, o el visor sin sus bloqueos.
+- Cuando Windows rechazaba un cambio en los filtros de red de GpuVM, podía quedar alguno viejo sin que nadie lo supiera, como el permiso hacia una dirección que ahora tiene otra máquina. Ahora se deshace todo el cambio y se avisa.
+- El filtro que impide a las máquinas con red compartida llegar a las otras direcciones de esta PC se revisa cada minuto, y no solo cuando cambia una dirección.
+- Cualquier programa de esta PC podía impedir que se encendieran las máquinas aisladas si tomaba el nombre del candado de red de GpuVM. Ahora el candado es un archivo que solo Windows y los administradores pueden tocar.
+- La carpeta de GpuVM también se recupera para los administradores cuando sus permisos tienen una entrada que GpuVM no puede leer o que se aplica con una condición.
 
 ### Seguridad
 - Los programas del instalador ya no llevan dentro las carpetas de la PC que los compiló.

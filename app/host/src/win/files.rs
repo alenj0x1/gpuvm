@@ -8,13 +8,23 @@ use std::os::windows::io::AsRawHandle;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::*;
 
-use super::{zeroed, Handle};
+use super::{zeroed, Handle, SecurityDescriptor};
 
 /// CreateFileW with the security Windows gives by default and a handle no child process inherits.
 pub fn create_file(path: impl AsRef<OsStr>, access: u32, share: FILE_SHARE_MODE, disposition: FILE_CREATION_DISPOSITION, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<Handle> {
-    let path: Vec<u16> = path.as_ref().encode_wide().chain(Some(0)).collect();
-    // SAFETY: a NUL-terminated path and no optional structures.
-    let h = unsafe { CreateFileW(path.as_ptr(), access, share, std::ptr::null(), disposition, flags, std::ptr::null_mut()) };
+    open(path.as_ref(), access, share, None, disposition, flags)
+}
+
+/// `create_file`, giving the file these permissions when it is made (one that already exists keeps its own).
+pub fn create_file_for(sd: &SecurityDescriptor, path: impl AsRef<OsStr>, access: u32, share: FILE_SHARE_MODE, disposition: FILE_CREATION_DISPOSITION, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<Handle> {
+    open(path.as_ref(), access, share, Some(sd), disposition, flags)
+}
+
+fn open(path: &OsStr, access: u32, share: FILE_SHARE_MODE, sd: Option<&SecurityDescriptor>, disposition: FILE_CREATION_DISPOSITION, flags: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<Handle> {
+    let path: Vec<u16> = path.encode_wide().chain(Some(0)).collect();
+    let attributes = sd.map(SecurityDescriptor::attributes);
+    // SAFETY: a NUL-terminated path, and attributes that are null or alive during the call.
+    let h = unsafe { CreateFileW(path.as_ptr(), access, share, attributes.as_ref().map_or(std::ptr::null(), |a| a.as_ptr()), disposition, flags, std::ptr::null_mut()) };
     if h == INVALID_HANDLE_VALUE { Err(io::Error::last_os_error()) } else { Ok(Handle(h)) }
 }
 

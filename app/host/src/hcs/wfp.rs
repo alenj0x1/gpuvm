@@ -15,7 +15,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
 use super::engine::{guid_u128, Engine};
 use super::tables;
-use crate::win::{failed, last_error, wide, zeroed, Handle, SecurityDescriptor};
+use crate::win::{code_of, create_file_for, failed, wide, zeroed, Handle, SecurityDescriptor};
 
 /// GpuVM's sublayer: the highest weight a sublayer can have, and hard blocks (the action right cleared), so a permit
 /// another provider adds (a VPN client, for example) does not override them; the viewer's sublayer (viewer_net.rs)
@@ -33,40 +33,64 @@ const MAX_RULES: u16 = 16;
 
 /// One process at a time makes, filters or removes isolated networks (each `gpuvm-host hcs start` is its own
 /// process): two starts could otherwise pick the same subnet, or the startup sweep remove a new network's filters.
-/// Windows lets only the thread that took it release it, so it can't be sent to another.
-pub struct HostLock(Handle, PhantomData<*const ()>);
+/// It is a file of GpuVM's protected folder, open by one process at a time: a mutex's name can be taken first by any
+/// program of this PC, which then keeps every isolated machine from starting. Windows closes it when its process ends.
+/// The thread that holds it can take it again.
+pub struct HostLock(PhantomData<*const ()>);
 
 /// SYSTEM and Administrators only.
-const LOCK_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
-/// SYNCHRONIZE | MUTEX_MODIFY_STATE: what waiting on the lock and releasing it need.
-const LOCK_ACCESS: u32 = 0x0010_0001;
+const LOCK_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+
+thread_local! {
+    /// How many `HostLock`s this thread has, and the open file while there is any.
+    static HELD: std::cell::RefCell<(usize, Option<Handle>)> = const { std::cell::RefCell::new((0, None)) };
+}
 
 impl HostLock {
     pub fn take() -> Result<HostLock, String> {
-        use windows_sys::Win32::System::Threading::{CreateMutexExW, WaitForSingleObject};
-        let name = wide(r"Global\GpuVMIsolatedNetworks");
-        // Made by the service (SYSTEM) or an administrator's worker, whichever comes first: SYSTEM's default DACL gave
-        // the worker only read access, and asking for every right failed. Both get full access, and only the rights
-        // waiting and releasing need are asked for.
-        let sd = SecurityDescriptor::from_sddl(LOCK_SDDL).map_err(|e| failed("the isolated networks' lock", &e))?;
-        // SAFETY: a NUL-terminated name and attributes alive during the call; the mutex (or null) is this value's alone.
-        let h = unsafe { Handle::own(CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS)) };
-        if h.raw().is_null() {
-            return Err(last_error("couldn't create the isolated networks' lock"));
-        }
-        // WAIT_OBJECT_0 or WAIT_ABANDONED (a holder that died): either way this process holds it now.
-        // SAFETY: an open mutex, with the right to wait on it.
-        match unsafe { WaitForSingleObject(h.raw(), 120_000) } {
-            0 | 0x80 => Ok(HostLock(h, PhantomData)),
-            _ => Err("another start kept the isolated networks busy for two minutes".into()),
-        }
+        HostLock::take_at(&crate::core::paths::data_root().join("isolated-networks.lock"), LOCK_SDDL, std::time::Duration::from_secs(120))
+    }
+
+    fn take_at(file: &std::path::Path, sddl: &str, wait: std::time::Duration) -> Result<HostLock, String> {
+        HELD.with_borrow_mut(|(count, held)| {
+            if held.is_none() {
+                *held = Some(open_lock(file, sddl, wait)?);
+            }
+            *count += 1;
+            Ok(HostLock(PhantomData))
+        })
     }
 }
 
 impl Drop for HostLock {
     fn drop(&mut self) {
-        // SAFETY: an open mutex that `take` left held by this same thread, which this value can't leave.
-        unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(self.0.raw()) };
+        HELD.with_borrow_mut(|(count, held)| {
+            *count -= 1;
+            if *count == 0 {
+                *held = None;
+            }
+        });
+    }
+}
+
+fn open_lock(file: &std::path::Path, sddl: &str, wait: std::time::Duration) -> Result<Handle, String> {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE, OPEN_ALWAYS};
+    let what = "couldn't create the isolated networks' lock";
+    let sd = SecurityDescriptor::from_sddl(sddl).map_err(|e| failed(what, &e))?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match create_file_for(&sd, file, GENERIC_WRITE | DELETE, 0, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE) {
+            Ok(h) => return Ok(h),
+            // Another process has it, or just let go of it and Windows is still deleting it.
+            Err(e) if matches!(code_of(&e), ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err("another start kept the isolated networks busy for two minutes".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(failed(what, &e)),
+        }
     }
 }
 
@@ -816,29 +840,32 @@ mod tests {
         }
     }
 
-    /// A lock made with SYSTEM's default DACL (administrators: read and execute) can't be opened by an administrator
-    /// asking for every right, as the earlier code did, but can with the rights `HostLock` asks for now
-    /// (`cargo test lab_lock_opens_under_a_system_dacl -- --ignored`, elevated).
     #[test]
-    #[ignore]
-    fn lab_lock_opens_under_a_system_dacl() {
-        use windows_sys::Win32::System::Threading::{CreateMutexExW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
-        let name = wide(&format!(r"Global\GpuVMLab088Lock{}", std::process::id()));
-        let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GRGX;;;BA)").unwrap();
-        // SAFETY: a NUL-terminated name and attributes alive during the call; the mutex (or null) is this value's alone.
-        let first = unsafe { Handle::own(CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS)) };
-        assert!(!first.raw().is_null(), "{}", crate::win::last_error("create"));
-        // SAFETY: the same name and no attributes; the mutex (or null) is this value's alone.
-        let old = unsafe { Handle::own(CreateMutexW(std::ptr::null(), 0, name.as_ptr())) };
-        println!("old way: {}", if old.raw().is_null() { crate::win::last_error("open") } else { "opened".into() });
-        // SAFETY: the same.
-        let new = unsafe { Handle::own(CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, LOCK_ACCESS)) };
-        assert!(!new.raw().is_null(), "{}", crate::win::last_error("open with the lock's rights"));
-        // SAFETY: an open mutex, with the right to wait on it.
-        assert_eq!(unsafe { WaitForSingleObject(new.raw(), 1000) }, 0);
-        // SAFETY: the mutex this thread just took.
-        assert_ne!(unsafe { ReleaseMutex(new.raw()) }, 0);
-        assert!(old.raw().is_null(), "the earlier way is refused");
+    fn the_lock_is_one_thread_s_at_a_time_and_that_thread_can_take_it_again() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("gpuvm-host-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("lock");
+        // One left behind by a power cut holds nothing.
+        std::fs::write(&file, b"").unwrap();
+        let sddl = format!("D:P(A;;FA;;;{})", crate::win::own_sid().unwrap());
+        let take = |wait| HostLock::take_at(&file, &sddl, Duration::from_millis(wait));
+        let others = |wait| std::thread::scope(|s| s.spawn(|| take(wait).map(drop)).join().unwrap());
+
+        let first = take(0).unwrap();
+        let again = take(0).unwrap();
+        assert!(others(50).unwrap_err().contains("busy"));
+        drop(again);
+        assert!(others(50).is_err(), "still held by the first");
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| take(5000).map(drop));
+            std::thread::sleep(Duration::from_millis(100));
+            drop(first);
+            waiting.join().unwrap().unwrap();
+        });
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(take(0).err().unwrap().contains("lock failed"), "without its folder it says why");
     }
 
     fn gpuvm(luid: u64, index: u32) -> (u64, u32, String, Kind) {
