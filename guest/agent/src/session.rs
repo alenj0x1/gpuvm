@@ -1,14 +1,12 @@
 use crate::token::*;
 use crate::util::wide;
+use crate::win::{inheritable, inheritable_pipe, ChildStdio, Owned};
 use std::fs::File;
-use std::os::windows::io::FromRawHandle;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Environment::*;
 use windows::Win32::System::JobObjects::*;
-use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::RemoteDesktop::*;
 use windows::Win32::System::Threading::*;
 
@@ -25,133 +23,124 @@ pub struct Helper {
 
 impl Helper {
     pub fn exited(&self) -> bool {
-        unsafe { WaitForSingleObject(self.process.0, 0) == WAIT_OBJECT_0 }
+        self.process.wait(0)
     }
     pub fn kill(&self) {
-        unsafe {
-            let _ = TerminateProcess(self.process.0, 1);
-        }
+        self.process.terminate();
     }
 }
 
 pub fn active_session() -> Option<u32> {
+    // SAFETY: no arguments.
     let s = unsafe { WTSGetActiveConsoleSessionId() };
     (s != 0xFFFF_FFFF).then_some(s)
 }
 
 pub fn user_token(session: u32) -> Result<Owned, String> {
-    unsafe {
-        let mut tok = HANDLE::default();
-        WTSQueryUserToken(session, &mut tok).map_err(|e| format!("no signed-in user in session {session} ({})", e.code().0 & 0xffff))?;
-        let tok = Owned(tok);
-        if token_elevated(tok.0) {
-            return Err("the signed-in user's token is elevated (UAC off?): the helper never runs elevated".into());
-        }
-        match token_integrity(tok.0) {
-            Some(il) if il <= IL_MEDIUM => {}
-            il => return Err(format!("the signed-in user's token has integrity {il:?}, above medium")),
-        }
-        let (agent, mode) = agent_mode();
-        let sid = token_sid(tok.0).ok_or("can't read the signed-in user's SID")?;
-        helper_allowed(agent.as_deref(), &mode, &sid, token_elevation_type(tok.0))?;
-        Ok(tok)
+    let mut tok = HANDLE::default();
+    // SAFETY: writes the token's handle, which outlives the call.
+    unsafe { WTSQueryUserToken(session, &mut tok) }.map_err(|e| format!("no signed-in user in session {session} ({})", e.code().0 & 0xffff))?;
+    // SAFETY: the token it just opened for this caller to close.
+    let tok = unsafe { Owned::own(tok) };
+    if token_elevated(&tok) {
+        return Err("the signed-in user's token is elevated (UAC off?): the helper never runs elevated".into());
+    }
+    match token_integrity(&tok) {
+        Some(il) if il <= IL_MEDIUM => {}
+        il => return Err(format!("the signed-in user's token has integrity {il:?}, above medium")),
+    }
+    let (agent, mode) = agent_mode();
+    let sid = token_sid(&tok).ok_or("can't read the signed-in user's SID")?;
+    helper_allowed(agent.as_deref(), &mode, &sid, token_elevation_type(&tok))?;
+    Ok(tok)
+}
+
+/// A user's own environment variables.
+struct Environment(*mut core::ffi::c_void);
+
+impl Environment {
+    fn of(tok: &Owned) -> Option<Environment> {
+        let mut block = std::ptr::null_mut();
+        // SAFETY: an open token; the block it writes is this value's to destroy.
+        unsafe { CreateEnvironmentBlock(&mut block, Some(tok.raw()), false) }.ok()?;
+        Some(Environment(block))
     }
 }
 
-fn pipe() -> Result<(HANDLE, HANDLE), String> {
-    unsafe {
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: TRUE };
-        let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
-        CreatePipe(&mut r, &mut w, Some(&sa), 1 << 20).map_err(|e| format!("CreatePipe {e}"))?;
-        Ok((r, w))
+impl Drop for Environment {
+    fn drop(&mut self) {
+        // SAFETY: a block CreateEnvironmentBlock made, destroyed once.
+        let _ = unsafe { DestroyEnvironmentBlock(self.0) };
     }
+}
+
+/// The job that ends the helper with the service, and lets what `exec.run` starts out of it.
+fn helper_job() -> Result<Owned, String> {
+    // SAFETY: no pointers; the job is owned from here on.
+    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()).map(|h| Owned::own(h)) }.map_err(|e| format!("job {e}"))?;
+    let mut lim = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    // SAFETY: the structure this class takes, with its size.
+    let _ = unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const lim).cast(), std::mem::size_of_val(&lim) as u32) };
+    Ok(job)
 }
 
 pub fn launch(exe: &std::path::Path, session: u32) -> Result<Helper, String> {
     let tok = user_token(session)?;
-    let user = token_user(tok.0).0;
+    let user = token_user(&tok).0;
+    let pipe = || inheritable_pipe(1 << 20).map_err(|e| format!("CreatePipe {e}"));
+    let (child_in, to_helper) = pipe()?;
+    let (from_helper, child_out) = pipe()?;
+    let _ = to_helper.stop_inheriting();
+    let _ = from_helper.stop_inheriting();
+    let nul_name = wide("NUL");
+    // SAFETY: a NUL-terminated name and a structure that outlive the call; the handle is owned from here on.
+    let nul = unsafe {
+        CreateFileW(PCWSTR(nul_name.as_ptr()), FILE_GENERIC_WRITE.0, FILE_SHARE_READ | FILE_SHARE_WRITE, Some(&inheritable()), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+            .map(|h| Owned::own(h))
+    }
+    .map_err(|e| format!("NUL {e}"))?;
+
+    let mut stdio = ChildStdio::new(&child_in, &child_out, &nul)?;
+    let mut si = stdio.startup_info();
+    let mut desktop = wide("winsta0\\default");
+    si.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
+
+    // the user's own environment: with SYSTEM's, Edge never opened
+    let env = Environment::of(&tok);
+    let exe_w = wide(&exe.to_string_lossy());
+    let mut cmd = wide(&format!("\"{}\" helper", exe.display()));
+    let mut pi = PROCESS_INFORMATION::default();
     // Default process DACL: a restricted one broke Windows.Graphics.Capture with E_ACCESSDENIED (the process opens itself by id).
+    // SAFETY: an open token, NUL-terminated texts (the command line and the desktop buffers of their own), an environment
+    // in UTF-16 as its flag says, and an extended startup structure (its flag too) whose list `stdio` keeps; all of them
+    // outlive the call.
     unsafe {
-        let (in_r, in_w) = pipe()?;
-        let (out_r, out_w) = pipe()?;
-        let _ = SetHandleInformation(in_w, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-        let _ = SetHandleInformation(out_r, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-        let to_helper = File::from_raw_handle(in_w.0 as _);
-        let from_helper = File::from_raw_handle(out_r.0 as _);
-        let child_in = Owned(in_r);
-        let child_out = Owned(out_w);
-        let nul_name = wide("NUL");
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: TRUE };
-        let nul = Owned(
-            CreateFileW(PCWSTR(nul_name.as_ptr()), (FILE_GENERIC_WRITE).0, FILE_SHARE_READ | FILE_SHARE_WRITE, Some(&sa), OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
-                .map_err(|e| format!("NUL {e}"))?,
-        );
-
-        // explicit inherit list: exactly these three handles
-        let handles = [child_in.0, child_out.0, nul.0];
-        let mut size = 0usize;
-        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
-        let mut attr_buf = vec![0u8; size];
-        let attrs = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as _);
-        InitializeProcThreadAttributeList(Some(attrs), 1, None, &mut size).map_err(|e| format!("attr list {e}"))?;
-        UpdateProcThreadAttribute(
-            attrs,
-            0,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            Some(handles.as_ptr() as *const _),
-            std::mem::size_of_val(&handles),
-            None,
-            None,
-        )
-        .map_err(|e| format!("handle list {e}"))?;
-
-        let mut desktop = wide("winsta0\\default");
-        let mut si = STARTUPINFOEXW::default();
-        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        si.StartupInfo.lpDesktop = PWSTR(desktop.as_mut_ptr());
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = child_in.0;
-        si.StartupInfo.hStdOutput = child_out.0;
-        si.StartupInfo.hStdError = nul.0;
-        si.lpAttributeList = attrs;
-
-        // the user's own environment: with SYSTEM's, Edge never opened
-        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
-        let have_env = CreateEnvironmentBlock(&mut env, Some(tok.0), false).is_ok();
-        let exe_w = wide(&exe.to_string_lossy());
-        let mut cmd = wide(&format!("\"{}\" helper", exe.display()));
-        let mut pi = PROCESS_INFORMATION::default();
-        let r = CreateProcessAsUserW(
-            Some(tok.0),
+        CreateProcessAsUserW(
+            Some(tok.raw()),
             PCWSTR(exe_w.as_ptr()),
             Some(PWSTR(cmd.as_mut_ptr())),
             None,
             None,
             true,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED | if have_env { CREATE_UNICODE_ENVIRONMENT } else { PROCESS_CREATION_FLAGS(0) },
-            if have_env { Some(env as *const _) } else { None },
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED | if env.is_some() { CREATE_UNICODE_ENVIRONMENT } else { PROCESS_CREATION_FLAGS(0) },
+            env.as_ref().map(|e| e.0.cast_const()),
             PCWSTR::null(),
-            &si.StartupInfo,
+            (&raw const si).cast(),
             &mut pi,
-        );
-        if have_env {
-            let _ = DestroyEnvironmentBlock(env);
-        }
-        DeleteProcThreadAttributeList(attrs);
-        r.map_err(|e| format!("CreateProcessAsUser {e}"))?;
-        let process = std::sync::Arc::new(Owned(pi.hProcess));
-        let thread = Owned(pi.hThread);
-
-        let job = Owned(CreateJobObjectW(None, PCWSTR::null()).map_err(|e| format!("job {e}"))?);
-        let mut lim = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        let _ = SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &lim as *const _ as *const _, std::mem::size_of_val(&lim) as u32);
-        if let Err(e) = AssignProcessToJobObject(job.0, process.0) {
-            let _ = TerminateProcess(process.0, 1);
-            return Err(format!("job assign {e}"));
-        }
-        ResumeThread(thread.0);
-        drop((child_in, child_out, nul));
-        Ok(Helper { pid: pi.dwProcessId, session, user, process, job, to_helper, from_helper })
+        )
     }
+    .map_err(|e| format!("CreateProcessAsUser {e}"))?;
+    // SAFETY: the two handles of the process just created, for this caller to close.
+    let (process, thread) = unsafe { (Owned::own(pi.hProcess), Owned::own(pi.hThread)) };
+
+    let job = helper_job()?;
+    // SAFETY: plain values: the job and the process are open.
+    if let Err(e) = unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } {
+        process.terminate();
+        return Err(format!("job assign {e}"));
+    }
+    // SAFETY: plain values: the thread is open.
+    unsafe { ResumeThread(thread.raw()) };
+    Ok(Helper { pid: pi.dwProcessId, session, user, process: process.into(), job, to_helper: to_helper.into(), from_helper: from_helper.into() })
 }

@@ -1,6 +1,8 @@
 use crate::util::wstr;
+use crate::win::{open_process, text_of, Local, Owned};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::*;
 use windows::Win32::System::Threading::*;
 
@@ -19,95 +21,85 @@ pub fn il_name(il: u32) -> &'static str {
     }
 }
 
-pub struct Owned(pub HANDLE);
-impl Drop for Owned {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() && !self.0 .0.is_null() {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-unsafe impl Send for Owned {}
-unsafe impl Sync for Owned {}
+/// What Windows says of a token: one of its structures, which can point at a SID further on in the same buffer. Kept
+/// as u64 so any of them is aligned.
+struct TokenInfo(Vec<u64>);
 
-pub fn token_integrity(tok: HANDLE) -> Option<u32> {
-    unsafe {
+impl TokenInfo {
+    fn of(tok: &Owned, class: TOKEN_INFORMATION_CLASS) -> Option<TokenInfo> {
         let mut len = 0u32;
-        let _ = GetTokenInformation(tok, TokenIntegrityLevel, None, 0, &mut len);
-        if len == 0 {
-            return None;
-        }
-        let mut buf = vec![0u8; len as usize];
-        GetTokenInformation(tok, TokenIntegrityLevel, Some(buf.as_mut_ptr() as *mut _), len, &mut len).ok()?;
-        let tml = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
-        let n = *GetSidSubAuthorityCount(tml.Label.Sid) as u32;
-        Some(*GetSidSubAuthority(tml.Label.Sid, n - 1))
+        // SAFETY: without a buffer it only says the size it needs.
+        let _ = unsafe { GetTokenInformation(tok.raw(), class, None, 0, &mut len) };
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        // SAFETY: the buffer holds at least `len` bytes.
+        unsafe { GetTokenInformation(tok.raw(), class, Some(buf.as_mut_ptr().cast()), len, &mut len) }.ok()?;
+        Some(TokenInfo(buf))
+    }
+
+    /// # Safety
+    /// `T` is the structure Windows documents for the class that was asked for.
+    unsafe fn read<T>(&self) -> &T {
+        assert!(std::mem::size_of::<T>() <= self.0.len() * 8 && std::mem::align_of::<T>() <= 8);
+        // SAFETY: aligned and inside the buffer (checked above), and written by Windows as a T (the caller's part).
+        unsafe { &*self.0.as_ptr().cast() }
     }
 }
 
-pub fn token_elevated(tok: HANDLE) -> bool {
-    unsafe {
-        let mut e = TOKEN_ELEVATION::default();
-        let mut len = 0u32;
-        GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len).is_ok()
-            && e.TokenIsElevated != 0
+pub fn token_integrity(tok: &Owned) -> Option<u32> {
+    let info = TokenInfo::of(tok, TokenIntegrityLevel)?;
+    // SAFETY: TokenIntegrityLevel answers a TOKEN_MANDATORY_LABEL.
+    let sid = unsafe { info.read::<TOKEN_MANDATORY_LABEL>() }.Label.Sid;
+    // SAFETY: a valid SID in the same buffer, still alive; the count is one of its bytes.
+    let n = unsafe { *GetSidSubAuthorityCount(sid) } as u32;
+    // SAFETY: the same SID, and the last of the `n` sub-authorities it has.
+    (n > 0).then(|| unsafe { *GetSidSubAuthority(sid, n - 1) })
+}
+
+pub fn token_elevated(tok: &Owned) -> bool {
+    // SAFETY: TokenElevation answers a TOKEN_ELEVATION.
+    TokenInfo::of(tok, TokenElevation).is_some_and(|i| unsafe { i.read::<TOKEN_ELEVATION>() }.TokenIsElevated != 0)
+}
+
+pub fn token_user(tok: &Owned) -> (String, String) {
+    let unknown = || ("?".to_string(), "?".to_string());
+    let Some(info) = TokenInfo::of(tok, TokenUser) else { return unknown() };
+    // SAFETY: TokenUser answers a TOKEN_USER.
+    let sid = unsafe { info.read::<TOKEN_USER>() }.User.Sid;
+    let mut name = [0u16; 256];
+    let mut dom = [0u16; 256];
+    let (mut nl, mut dl) = (256u32, 256u32);
+    let mut use_ = SID_NAME_USE::default();
+    // SAFETY: a valid SID in `info`, still alive, and two buffers of the lengths given, in characters.
+    let found = unsafe { LookupAccountSidW(PCWSTR::null(), sid, Some(PWSTR(name.as_mut_ptr())), &mut nl, Some(PWSTR(dom.as_mut_ptr())), &mut dl, &mut use_) };
+    if found.is_ok() {
+        (format!("{}\\{}", wstr(&dom), wstr(&name)), wstr(&name))
+    } else {
+        unknown()
     }
 }
 
-pub fn token_user(tok: HANDLE) -> (String, String) {
-    unsafe {
-        let mut len = 0u32;
-        let _ = GetTokenInformation(tok, TokenUser, None, 0, &mut len);
-        let mut buf = vec![0u8; len.max(1) as usize];
-        if GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr() as *mut _), len, &mut len).is_err() {
-            return ("?".into(), "?".into());
-        }
-        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut name = [0u16; 256];
-        let mut dom = [0u16; 256];
-        let (mut nl, mut dl) = (256u32, 256u32);
-        let mut use_ = SID_NAME_USE::default();
-        if LookupAccountSidW(PCWSTR::null(), tu.User.Sid, Some(PWSTR(name.as_mut_ptr())), &mut nl, Some(PWSTR(dom.as_mut_ptr())), &mut dl, &mut use_).is_ok() {
-            (format!("{}\\{}", wstr(&dom), wstr(&name)), wstr(&name))
-        } else {
-            ("?".into(), "?".into())
-        }
-    }
-}
-
-pub fn token_sid(tok: HANDLE) -> Option<String> {
-    unsafe {
-        let mut len = 0u32;
-        let _ = GetTokenInformation(tok, TokenUser, None, 0, &mut len);
-        let mut buf = vec![0u8; len.max(1) as usize];
-        GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr() as *mut _), len, &mut len).ok()?;
-        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
-        let mut s = PWSTR::null();
-        windows::Win32::Security::Authorization::ConvertSidToStringSidW(tu.User.Sid, &mut s).ok()?;
-        let r = s.to_string().ok();
-        let _ = LocalFree(Some(HLOCAL(s.0 as _)));
-        r
-    }
+pub fn token_sid(tok: &Owned) -> Option<String> {
+    let info = TokenInfo::of(tok, TokenUser)?;
+    // SAFETY: TokenUser answers a TOKEN_USER.
+    let sid = unsafe { info.read::<TOKEN_USER>() }.User.Sid;
+    let mut text = PWSTR::null();
+    // SAFETY: a valid SID in `info`, still alive.
+    unsafe { ConvertSidToStringSidW(sid, &mut text) }.ok()?;
+    // SAFETY: a successful call leaves a text for this caller to free with LocalFree.
+    let _freed = unsafe { Local::own(text.0.cast()) };
+    // SAFETY: that text, NUL-terminated and alive until `_freed` is dropped.
+    unsafe { text_of(text) }
 }
 
 /// TokenElevationType: 1 default (no split token), 2 full (elevated admin), 3 limited (an administrator's filtered token).
-pub fn token_elevation_type(tok: HANDLE) -> u32 {
-    unsafe {
-        let mut t = TOKEN_ELEVATION_TYPE::default();
-        let mut len = 0u32;
-        let _ = GetTokenInformation(tok, TokenElevationType, Some(&mut t as *mut _ as *mut _), 4, &mut len);
-        t.0 as u32
-    }
+pub fn token_elevation_type(tok: &Owned) -> u32 {
+    // SAFETY: TokenElevationType answers a TOKEN_ELEVATION_TYPE.
+    TokenInfo::of(tok, TokenElevationType).map_or(0, |i| unsafe { i.read::<TOKEN_ELEVATION_TYPE>() }.0 as u32)
 }
 
-pub fn token_uiaccess(tok: HANDLE) -> bool {
-    unsafe {
-        let mut v = 0u32;
-        let mut len = 0u32;
-        GetTokenInformation(tok, TokenUIAccess, Some(&mut v as *mut _ as *mut _), 4, &mut len).is_ok() && v != 0
-    }
+pub fn token_uiaccess(tok: &Owned) -> bool {
+    // SAFETY: TokenUIAccess answers a DWORD.
+    TokenInfo::of(tok, TokenUIAccess).is_some_and(|i| *unsafe { i.read::<u32>() } != 0)
 }
 
 pub fn agent_mode() -> (Option<String>, String) {
@@ -138,7 +130,7 @@ pub fn is_agent_process() -> bool {
     static A: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *A.get_or_init(|| {
         let (agent, _) = agent_mode();
-        match (agent, token_sid(self_token().0)) {
+        match (agent, token_sid(&self_token())) {
             (Some(a), Some(me)) => a.eq_ignore_ascii_case(&me),
             _ => false,
         }
@@ -147,7 +139,7 @@ pub fn is_agent_process() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::helper_allowed;
+    use super::*;
     const A: &str = "S-1-5-21-1-2-3-1001";
     const P: &str = "S-1-5-21-1-2-3-1000";
     #[test]
@@ -161,14 +153,34 @@ mod tests {
         assert!(helper_allowed(None, "agent", A, 1).is_err(), "not installed");
         assert!(helper_allowed(Some(A), "previous", A, 1).is_ok());
     }
+
+    #[test]
+    fn this_process_reads_its_own_token() {
+        let tok = self_token();
+        assert!(token_integrity(&tok).is_some_and(|il| il >= IL_LOW));
+        assert!(token_sid(&tok).unwrap().starts_with("S-1-5-"));
+        assert!((1..=3).contains(&token_elevation_type(&tok)));
+        assert!(!token_uiaccess(&tok));
+        let own = process_info(std::process::id());
+        assert_eq!(own.integrity, token_integrity(&tok));
+        assert!(own.image.ends_with(".exe"), "{}", own.image);
+    }
 }
 
 pub fn self_token() -> Owned {
-    unsafe {
-        let mut t = HANDLE::default();
-        let _ = OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t);
-        Owned(t)
-    }
+    // SAFETY: no arguments; a constant that stands for this process and is never closed.
+    process_token(unsafe { GetCurrentProcess() }).unwrap_or_else(|| {
+        // SAFETY: a null, which stands for a token that couldn't be opened.
+        unsafe { Owned::own(HANDLE::default()) }
+    })
+}
+
+fn process_token(process: HANDLE) -> Option<Owned> {
+    let mut t = HANDLE::default();
+    // SAFETY: a handle that isn't an open process's is refused, and `t` outlives the call.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut t) }.ok()?;
+    // SAFETY: the token it just opened for this caller alone.
+    Some(unsafe { Owned::own(t) })
 }
 
 pub struct ProcInfo {
@@ -178,26 +190,19 @@ pub struct ProcInfo {
 }
 
 pub fn process_info(pid: u32) -> ProcInfo {
-    unsafe {
-        let p = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            Ok(p) => Owned(p),
-            Err(_) => return ProcInfo { integrity: None, image: String::new(), uiaccess: false },
-        };
-        let mut buf = [0u16; 520];
-        let mut n = buf.len() as u32;
-        let image = if QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n).is_ok() {
-            let full = String::from_utf16_lossy(&buf[..n as usize]);
-            full.rsplit('\\').next().unwrap_or("").to_string()
-        } else {
-            String::new()
-        };
-        let mut t = HANDLE::default();
-        let (integrity, uiaccess) = if OpenProcessToken(p.0, TOKEN_QUERY, &mut t).is_ok() {
-            let t = Owned(t);
-            (token_integrity(t.0), token_uiaccess(t.0))
-        } else {
-            (None, false)
-        };
-        ProcInfo { integrity, image, uiaccess }
-    }
+    let Some(p) = open_process(pid) else { return ProcInfo { integrity: None, image: String::new(), uiaccess: false } };
+    let mut buf = [0u16; 520];
+    let mut n = buf.len() as u32;
+    // SAFETY: the buffer is valid for the length given, and Windows says how much of it it wrote.
+    let image = if unsafe { QueryFullProcessImageNameW(p.raw(), PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n) }.is_ok() {
+        let full = String::from_utf16_lossy(&buf[..n as usize]);
+        full.rsplit('\\').next().unwrap_or("").to_string()
+    } else {
+        String::new()
+    };
+    let (integrity, uiaccess) = match process_token(p.raw()) {
+        Some(t) => (token_integrity(&t), token_uiaccess(&t)),
+        None => (None, false),
+    };
+    ProcInfo { integrity, image, uiaccess }
 }

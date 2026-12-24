@@ -50,7 +50,7 @@ struct HelperLink {
     /// frames for the helper, written by its own writer thread (never under a lock)
     tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     busy: Arc<Mutex<Option<Instant>>>,
-    process: Arc<crate::token::Owned>,
+    process: Arc<crate::win::Owned>,
     pid: u32,
     user: Option<String>,
 }
@@ -244,7 +244,7 @@ impl Agent {
             let conn = self.conn.fetch_add(1, Ordering::SeqCst) + 1;
             let stream = Arc::new(s);
             *self.host.lock().unwrap() = Some(HostLink { stream: stream.clone(), sealer: Sealer::new(key) });
-            let uptime = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+            let uptime = crate::win::uptime_ms();
             note(format!(
                 "connected to the host (conn {conn}, vm {vm} from {vm_src}, dial {dial_ms:.1} ms, handshake {:.1} ms, {:.1} s after boot)",
                 t_hs.elapsed().as_secs_f64() * 1e3,
@@ -413,9 +413,7 @@ impl Agent {
             if let Some(h) = self.helper.lock().unwrap().as_ref() {
                 if h.busy.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(10)) {
                     logf!("session helper {} stopped reading for 10 s: ending it", h.pid);
-                    unsafe {
-                        let _ = windows::Win32::System::Threading::TerminateProcess(h.process.0, 1);
-                    }
+                    h.process.terminate();
                 }
             }
             if last_ping.elapsed() >= Duration::from_millis(PING_EVERY_MS) {
@@ -687,7 +685,9 @@ mod scm {
             SERVICE_TABLE_ENTRYW { lpServiceName: PWSTR(name.as_mut_ptr()), lpServiceProc: Some(service_main) },
             SERVICE_TABLE_ENTRYW::default(),
         ];
-        unsafe { StartServiceCtrlDispatcherW(table.as_ptr()).map_err(|e| format!("not started by the service manager: {e}")) }
+        // SAFETY: a table that ends in an empty entry; it and the name in it outlive the call, which returns once the
+        // service has stopped.
+        unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) }.map_err(|e| format!("not started by the service manager: {e}"))
     }
 }
 

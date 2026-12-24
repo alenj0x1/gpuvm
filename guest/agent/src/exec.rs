@@ -1,15 +1,14 @@
 use crate::capture::CallResult;
-use crate::token::Owned;
 use crate::util::wide;
+use crate::win::{each_window, inheritable_pipe, open_process, ChildStdio, Owned};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
-use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::JobObjects::*;
-use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
+use windows::Win32::System::Pipes::PeekNamedPipe;
 use windows::Win32::System::Threading::*;
 
 const CAP: usize = 1 << 20;
@@ -46,26 +45,24 @@ fn decode(b: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(b) {
         return s.to_string();
     }
-    unsafe {
-        let n = MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, None);
-        let mut w = vec![0u16; n.max(0) as usize];
-        MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w));
-        String::from_utf16_lossy(&w)
-    }
+    // SAFETY: both texts are slices, passed with their lengths; without the second one it only says the size it needs.
+    let n = unsafe { MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, None) };
+    let mut w = vec![0u16; n.max(0) as usize];
+    // SAFETY: the same, with a buffer of the size it asked for.
+    unsafe { MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut w)) };
+    String::from_utf16_lossy(&w)
 }
 
 fn pipe() -> Result<(Owned, Owned), (&'static str, String)> {
-    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: TRUE };
-    let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
-    unsafe { CreatePipe(&mut r, &mut w, Some(&sa), 1 << 16) }.map_err(|e| ("internal", format!("pipe: {e}")))?;
-    Ok((Owned(r), Owned(w)))
+    inheritable_pipe(1 << 16).map_err(|e| ("internal", format!("pipe: {e}")))
 }
 
-fn drain(h: HANDLE, out: &mut Vec<u8>, dropped: &mut usize) -> bool {
+fn drain(pipe: &Owned, out: &mut Vec<u8>, dropped: &mut usize) -> bool {
     let mut buf = [0u8; 65536];
     loop {
         let mut avail = 0u32;
-        if unsafe { PeekNamedPipe(h, None, 0, None, Some(&mut avail), None) }.is_err() {
+        // SAFETY: a pipe's open reading end; it only writes `avail`, which outlives the call.
+        if unsafe { PeekNamedPipe(pipe.raw(), None, 0, None, Some(&mut avail), None) }.is_err() {
             return false;
         }
         if avail == 0 {
@@ -73,7 +70,8 @@ fn drain(h: HANDLE, out: &mut Vec<u8>, dropped: &mut usize) -> bool {
         }
         let mut n = 0u32;
         let want = (avail as usize).min(buf.len());
-        if unsafe { ReadFile(h, Some(&mut buf[..want]), Some(&mut n), None) }.is_err() || n == 0 {
+        // SAFETY: a synchronous read, done with the buffer and `n` when it returns.
+        if unsafe { ReadFile(pipe.raw(), Some(&mut buf[..want]), Some(&mut n), None) }.is_err() || n == 0 {
             return false;
         }
         let keep = (CAP - out.len().min(CAP)).min(n as usize);
@@ -117,34 +115,22 @@ pub fn exec_run(p: &Value, id: u64) -> CallResult {
     let (in_r, in_w) = pipe()?;
     let (out_r, out_w) = pipe()?;
     let (err_r, err_w) = pipe()?;
-    unsafe {
-        for h in [&in_w, &out_r, &err_r] {
-            let _ = SetHandleInformation(h.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-        }
+    for h in [&in_w, &out_r, &err_r] {
+        let _ = h.stop_inheriting();
     }
-    let job = Owned(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|e| ("internal", format!("job: {e}")))?);
+    // SAFETY: no pointers; the job is owned from here on.
+    let job = unsafe { CreateJobObjectW(None, PCWSTR::null()).map(|h| Owned::own(h)) }.map_err(|e| ("internal", format!("job: {e}")))?;
     let t0 = Instant::now();
     let mut pi = PROCESS_INFORMATION::default();
+    // exactly these three handles are inherited, never the helper's pipes to the service or another exec.run's
+    let mut stdio = ChildStdio::new(&in_r, &out_w, &err_w).map_err(|e| ("internal", e))?;
+    let si = stdio.startup_info();
+    let mut cmd = wide(&line);
+    let cwd_w = wide(&cwd.to_string_lossy());
+    // SAFETY: NUL-terminated texts, the command line a buffer of its own that Windows may change, and an extended
+    // startup structure (its flag says so) whose list `stdio` keeps; all of them outlive the call.
     unsafe {
-        // exactly these three handles are inherited, never the helper's pipes to the service or another exec.run's
-        let handles = [in_r.0, out_w.0, err_w.0];
-        let mut size = 0usize;
-        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
-        let mut attr_buf = vec![0u8; size];
-        let attrs = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as _);
-        InitializeProcThreadAttributeList(Some(attrs), 1, None, &mut size).map_err(|e| ("internal", format!("attr list {e}")))?;
-        UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize, Some(handles.as_ptr() as *const _), std::mem::size_of_val(&handles), None, None)
-            .map_err(|e| ("internal", format!("handle list {e}")))?;
-        let mut si = STARTUPINFOEXW::default();
-        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        si.StartupInfo.hStdInput = in_r.0;
-        si.StartupInfo.hStdOutput = out_w.0;
-        si.StartupInfo.hStdError = err_w.0;
-        si.lpAttributeList = attrs;
-        let mut cmd = wide(&line);
-        let cwd_w = wide(&cwd.to_string_lossy());
-        let r = CreateProcessW(
+        CreateProcessW(
             PCWSTR::null(),
             Some(PWSTR(cmd.as_mut_ptr())),
             None,
@@ -153,43 +139,42 @@ pub fn exec_run(p: &Value, id: u64) -> CallResult {
             EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB,
             None,
             PCWSTR(cwd_w.as_ptr()),
-            &si.StartupInfo,
+            (&raw const si).cast(),
             &mut pi,
-        );
-        DeleteProcThreadAttributeList(attrs);
-        r.map_err(|e| {
-            let code = (e.code().0 & 0xffff) as u32;
-            if code == 2 || code == 3 {
-                ("not_found", format!("'{file}' wasn't found"))
-            } else {
-                ("internal", format!("can't start '{file}': {e}"))
-            }
-        })?;
+        )
     }
-    let proc_ = Owned(pi.hProcess);
-    let thread = Owned(pi.hThread);
+    .map_err(|e| {
+        let code = (e.code().0 & 0xffff) as u32;
+        if code == 2 || code == 3 {
+            ("not_found", format!("'{file}' wasn't found"))
+        } else {
+            ("internal", format!("can't start '{file}': {e}"))
+        }
+    })?;
+    drop(stdio);
+    // SAFETY: the two handles of the process just created, for this caller to close.
+    let (proc_, thread) = unsafe { (Owned::own(pi.hProcess), Owned::own(pi.hThread)) };
     let before = top_windows();
+    // SAFETY: plain values: the job, the process and its thread, all open.
     unsafe {
-        let _ = AssignProcessToJobObject(job.0, proc_.0);
-        ResumeThread(thread.0);
+        let _ = AssignProcessToJobObject(job.raw(), proc_.raw());
+        ResumeThread(thread.raw());
     }
-    front_new_window(job.0, before);
+    front_new_window(&job, before);
     drop((in_r, out_w, err_w));
     // stdin from its own thread: a child that doesn't read must not block us
-    let in_w_raw = in_w.0 .0 as isize;
     let data = stdin.as_bytes().to_vec();
     let writer = std::thread::spawn(move || {
-        let h = Owned(HANDLE(in_w_raw as _));
         let mut off = 0;
         while off < data.len() {
             let mut n = 0u32;
-            if unsafe { WriteFile(h.0, Some(&data[off..]), Some(&mut n), None) }.is_err() || n == 0 {
+            // SAFETY: a synchronous write, done with the slice and `n` when it returns.
+            if unsafe { WriteFile(in_w.raw(), Some(&data[off..]), Some(&mut n), None) }.is_err() || n == 0 {
                 break;
             }
             off += n as usize;
         }
     });
-    std::mem::forget(in_w); // owned by the writer thread now
 
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (mut dout, mut derr) = (0usize, 0usize);
@@ -197,44 +182,41 @@ pub fn exec_run(p: &Value, id: u64) -> CallResult {
     let mut cancelled = false;
     let deadline = Duration::from_millis(timeout);
     loop {
-        drain(out_r.0, &mut out, &mut dout);
-        drain(err_r.0, &mut err, &mut derr);
-        if unsafe { WaitForSingleObject(proc_.0, 5) } == WAIT_OBJECT_0 {
+        drain(&out_r, &mut out, &mut dout);
+        drain(&err_r, &mut err, &mut derr);
+        if proc_.wait(5) {
             break;
         }
         cancelled = crate::helper::is_cancelled(id);
         if t0.elapsed() >= deadline || cancelled {
             timed_out = !cancelled;
-            unsafe {
-                let _ = TerminateJobObject(job.0, 1);
-                WaitForSingleObject(proc_.0, 2000);
-            }
+            // SAFETY: plain values: the job is open.
+            let _ = unsafe { TerminateJobObject(job.raw(), 1) };
+            proc_.wait(2000);
             break;
         }
     }
     // children that inherited the pipes may keep them open: give them 100 ms
     let grace = Instant::now();
     while grace.elapsed() < Duration::from_millis(100) {
-        let a = drain(out_r.0, &mut out, &mut dout);
-        let b = drain(err_r.0, &mut err, &mut derr);
+        let a = drain(&out_r, &mut out, &mut dout);
+        let b = drain(&err_r, &mut err, &mut derr);
         if !a && !b {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
     let mut code = 0u32;
-    unsafe {
-        let _ = GetExitCodeProcess(proc_.0, &mut code);
-    }
+    // SAFETY: an open process, and a number that outlives the call.
+    let _ = unsafe { GetExitCodeProcess(proc_.raw(), &mut code) };
     drop(job); // no kill-on-close: what the program started on its own keeps running
     // a stdin write can block forever when a grandchild holds stdin and nobody reads: cancel it
     if !writer.is_finished() {
         let th = HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&writer) as _);
         let t = Instant::now();
         while !writer.is_finished() && t.elapsed() < Duration::from_millis(500) {
-            unsafe {
-                let _ = windows::Win32::System::IO::CancelSynchronousIo(th);
-            }
+            // SAFETY: `writer` keeps its thread's handle open.
+            let _ = unsafe { windows::Win32::System::IO::CancelSynchronousIo(th) };
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -282,52 +264,49 @@ mod tests {
 
 fn top_windows() -> Vec<isize> {
     use windows::Win32::UI::WindowsAndMessaging::*;
-    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
-        let out = &mut *(l.0 as *mut Vec<isize>);
-        if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && GetWindowTextLengthW(h) > 0 {
+    let mut out = Vec::new();
+    each_window(|h| {
+        // SAFETY: plain values; a window that is gone answers no.
+        if unsafe { IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && GetWindowTextLengthW(h) > 0 } {
             out.push(h.0 as isize);
         }
-        TRUE
-    }
-    let mut out = Vec::new();
-    unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut Vec<isize> as isize));
-    }
+    });
     out
 }
 
 /// A program started from here can't take the foreground by itself (Windows' focus rules): its first window is
 /// brought forward for it, as when a person starts it.
-fn front_new_window(job: HANDLE, before: Vec<isize>) {
+fn front_new_window(job: &Owned, before: Vec<isize>) {
     let mut dup = HANDLE::default();
-    let ok = unsafe {
+    // SAFETY: this process, by its constant, and its own open job; the copy is written to `dup`.
+    let copied = unsafe {
         let me = GetCurrentProcess();
-        windows::Win32::Foundation::DuplicateHandle(me, job, me, &mut dup, 0, false, DUPLICATE_SAME_ACCESS)
+        DuplicateHandle(me, job.raw(), me, &mut dup, 0, false, DUPLICATE_SAME_ACCESS)
     };
-    if ok.is_err() {
+    if copied.is_err() {
         return;
     }
-    let job = dup.0 as isize;
+    // SAFETY: the copy just made, for this caller to close.
+    let job = unsafe { Owned::own(dup) };
     std::thread::spawn(move || {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         use windows::Win32::UI::WindowsAndMessaging::*;
-        let job = Owned(HANDLE(job as _));
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_secs(8) {
             std::thread::sleep(Duration::from_millis(120));
-            let found = top_windows().into_iter().filter(|h| !before.contains(h)).find(|h| unsafe {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(HWND(*h as _), Some(&mut pid));
-                let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-                let p = Owned(p);
+            let found = top_windows().into_iter().filter(|h| !before.contains(h)).find(|h| {
+                let Some(p) = open_process(crate::state::window_pid(HWND(*h as _))) else { return false };
                 let mut inside = FALSE;
-                IsProcessInJob(p.0, Some(job.0), &mut inside).is_ok() && inside.as_bool()
+                // SAFETY: an open process and an open job; the answer outlives the call.
+                unsafe { IsProcessInJob(p.raw(), Some(job.raw()), &mut inside) }.is_ok() && inside.as_bool()
             });
             if let Some(h) = found {
                 let h = HWND(h as _);
+                // An input event of our own (a move by zero) gives this process the right to set the foreground.
+                let nudge = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } } };
+                // SAFETY: a slice of one event, with its size; the rest are plain values, and a window that is gone is
+                // refused.
                 unsafe {
-                    // An input event of our own (a move by zero) gives this process the right to set the foreground.
-                    let nudge = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_MOVE, ..Default::default() } } };
                     SendInput(&[nudge], std::mem::size_of::<INPUT>() as i32);
                     if IsIconic(h).as_bool() {
                         let _ = ShowWindow(h, SW_RESTORE);

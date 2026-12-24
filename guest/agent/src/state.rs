@@ -1,6 +1,7 @@
 //! An elevated window drops our input silently; a csrss hard-error box leaves no foreground window and blocks all input.
 use crate::token::*;
 use crate::util::wstr;
+use crate::win::{each_window, object_name, own_session, session_information, text_of, Owned, WtsMemory};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -12,116 +13,131 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// OpenInputDesktop fails (error 5) on the secure desktop: UAC prompt, Ctrl+Alt+Del screen.
 pub fn desktop_state() -> &'static str {
-    unsafe {
-        if let Ok(h) = OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x0001)) {
-            let mut name = [0u16; 64];
-            let mut need = 0u32;
-            let ok = GetUserObjectInformationW(HANDLE(h.0), UOI_NAME, Some(name.as_mut_ptr() as *mut _), (name.len() * 2) as u32, Some(&mut need)).is_ok();
-            let _ = CloseDesktop(h);
-            if ok && wstr(&name).eq_ignore_ascii_case("Default") {
-                return "default";
-            }
+    // SAFETY: plain values; the desktop it opens is closed below.
+    if let Ok(h) = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0x0001)) } {
+        let name = object_name(HANDLE(h.0));
+        // SAFETY: the desktop just opened, closed once; no thread was moved to it.
+        let _ = unsafe { CloseDesktop(h) };
+        if name.is_some_and(|n| n.eq_ignore_ascii_case("Default")) {
+            return "default";
         }
-        if session_locked() {
-            "locked"
-        } else {
-            "secure"
-        }
+    }
+    if session_locked() {
+        "locked"
+    } else {
+        "secure"
     }
 }
 
 fn session_locked() -> bool {
-    unsafe {
-        let mut buf = windows::core::PWSTR::null();
-        let mut len = 0u32;
-        if WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buf, &mut len).is_err() {
-            return false;
-        }
-        let info = &*(buf.0 as *const WTSINFOEXW);
-        let locked = info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32;
-        WTSFreeMemory(buf.0 as *mut _);
-        locked
+    let Some((info, bytes)) = session_information(WTS_CURRENT_SESSION, WTSSessionInfoEx) else { return false };
+    if bytes < std::mem::size_of::<WTSINFOEXW>() {
+        return false;
     }
+    // SAFETY: WTSSessionInfoEx answers a WTSINFOEXW, all of it there (checked above), in a block Windows aligns for any
+    // structure and `info` keeps.
+    let info = unsafe { &*info.as_ptr().cast::<WTSINFOEXW>() };
+    // SAFETY: level 1 says that this is the member Windows wrote.
+    info.Level == 1 && unsafe { info.Data.WTSInfoExLevel1 }.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+}
+
+/// This session's processes by name, as the terminal server lists them.
+fn session_processes(session: u32) -> Option<Vec<(u32, String)>> {
+    let mut list: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
+    let mut n = 0u32;
+    // SAFETY: both places it writes to outlive the call.
+    unsafe { WTSEnumerateProcessesW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut list, &mut n) }.ok()?;
+    if list.is_null() {
+        return Some(Vec::new());
+    }
+    // SAFETY: a successful call leaves one block, names included, for this caller to free with WTSFreeMemory.
+    let _freed = unsafe { WtsMemory::own(list.cast()) };
+    // SAFETY: the block starts with `n` of these structures and lives until `_freed` is dropped.
+    let list = unsafe { std::slice::from_raw_parts(list, n as usize) };
+    // SAFETY: each name is null or NUL-terminated, in the same block.
+    Some(list.iter().filter(|p| p.SessionId == session).filter_map(|p| Some((p.ProcessId, unsafe { text_of(p.pProcessName) }?))).collect())
+}
+
+/// Every process by name.
+fn all_processes() -> Vec<(u32, String)> {
+    let mut v = Vec::new();
+    // SAFETY: plain values; the snapshot is owned from here on.
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).map(|h| Owned::own(h)) }) else { return v };
+    let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    // SAFETY: an open snapshot and a structure that says its size.
+    let mut ok = unsafe { Process32FirstW(snap.raw(), &mut e) }.is_ok();
+    while ok {
+        v.push((e.th32ProcessID, wstr(&e.szExeFile)));
+        // SAFETY: the same.
+        ok = unsafe { Process32NextW(snap.raw(), &mut e) }.is_ok();
+    }
+    v
 }
 
 /// A standard user can't open csrss (protected), so it can't be filtered by opening the process.
 fn csrss_pids() -> &'static Vec<u32> {
     static P: OnceLock<Vec<u32>> = OnceLock::new();
-    P.get_or_init(|| unsafe {
+    P.get_or_init(|| {
         // the terminal server's list carries the session id without opening csrss: this session's only; Toolhelp by name as a fallback
-        let mut own = 0u32;
-        let _ = windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut own);
-        let mut v = Vec::new();
-        let mut info: *mut WTS_PROCESS_INFOW = std::ptr::null_mut();
-        let mut n = 0u32;
-        if WTSEnumerateProcessesW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut info, &mut n).is_ok() {
-            for p in std::slice::from_raw_parts(info, n as usize) {
-                if p.SessionId == own && p.pProcessName.to_string().is_ok_and(|s| s.eq_ignore_ascii_case("csrss.exe")) {
-                    v.push(p.ProcessId);
-                }
-            }
-            WTSFreeMemory(info as *mut _);
-            return v;
-        }
-        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            let snap = Owned(snap);
-            let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-            let mut ok = Process32FirstW(snap.0, &mut e).is_ok();
-            while ok {
-                if wstr(&e.szExeFile).eq_ignore_ascii_case("csrss.exe") {
-                    v.push(e.th32ProcessID);
-                }
-                ok = Process32NextW(snap.0, &mut e).is_ok();
-            }
-        }
-        v
+        let list = session_processes(own_session()).unwrap_or_else(all_processes);
+        list.into_iter().filter(|(_, name)| name.eq_ignore_ascii_case("csrss.exe")).map(|(pid, _)| pid).collect()
     })
 }
 
 pub fn window_text(h: HWND) -> String {
     let mut t = [0u16; 256];
+    // SAFETY: a buffer passed with its length; a window that is gone has no text.
     let n = unsafe { GetWindowTextW(h, &mut t) };
     String::from_utf16_lossy(&t[..n.max(0) as usize])
 }
 
 pub fn window_class(h: HWND) -> String {
     let mut t = [0u16; 128];
+    // SAFETY: a buffer passed with its length; a window that is gone has no class.
     let n = unsafe { GetClassNameW(h, &mut t) };
     String::from_utf16_lossy(&t[..n.max(0) as usize])
 }
 
 pub fn window_pid(h: HWND) -> u32 {
     let mut pid = 0u32;
+    // SAFETY: writes one number, which outlives the call; a window that is gone leaves it at zero.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     pid
 }
 
+pub fn window_visible(h: HWND) -> bool {
+    // SAFETY: a plain value; a window that is gone isn't visible.
+    unsafe { IsWindowVisible(h) }.as_bool()
+}
+
+fn window_rect(h: HWND) -> Option<RECT> {
+    let mut rc = RECT::default();
+    // SAFETY: writes one structure, which outlives the call; a window that is gone is refused.
+    unsafe { GetWindowRect(h, &mut rc) }.ok()?;
+    Some(rc)
+}
+
+pub fn foreground_window() -> HWND {
+    // SAFETY: no arguments.
+    unsafe { GetForegroundWindow() }
+}
+
 pub fn error_boxes() -> Vec<(isize, String)> {
-    struct Acc<'a> {
-        pids: &'a [u32],
-        out: Vec<(isize, String)>,
-    }
-    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> windows::core::BOOL {
-        let a = &mut *(lp.0 as *mut Acc);
-        if IsWindowVisible(h).as_bool() && a.pids.contains(&window_pid(h)) {
-            a.out.push((h.0 as isize, window_text(h)));
-        }
-        true.into()
-    }
     let pids = csrss_pids();
-    if pids.is_empty() {
-        return Vec::new();
+    let mut out = Vec::new();
+    if !pids.is_empty() {
+        each_window(|h| {
+            if window_visible(h) && pids.contains(&window_pid(h)) {
+                out.push((h.0 as isize, window_text(h)));
+            }
+        });
     }
-    let mut a = Acc { pids, out: Vec::new() };
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut a as *mut Acc as isize));
-    }
-    a.out
+    out
 }
 
 pub fn own_integrity() -> u32 {
     static IL: OnceLock<u32> = OnceLock::new();
-    *IL.get_or_init(|| token_integrity(self_token().0).unwrap_or(IL_MEDIUM))
+    *IL.get_or_init(|| token_integrity(&self_token()).unwrap_or(IL_MEDIUM))
 }
 
 pub struct Fg {
@@ -145,11 +161,11 @@ pub fn window_block(h: HWND) -> (Option<&'static str>, ProcInfo) {
 /// Right after a window closes there briefly is no foreground window.
 pub fn foreground(wait: Duration) -> Fg {
     let desk = desktop_state();
-    let mut hwnd = unsafe { GetForegroundWindow() };
+    let mut hwnd = foreground_window();
     let t = Instant::now();
     while hwnd.0.is_null() && t.elapsed() < wait {
         std::thread::sleep(Duration::from_millis(20));
-        hwnd = unsafe { GetForegroundWindow() };
+        hwnd = foreground_window();
     }
     if desk != "default" {
         return Fg { hwnd, title: String::new(), process: String::new(), integrity: None, blocked: Some("secure_desktop") };
@@ -190,10 +206,7 @@ pub fn block_message(code: &str, f: &Fg) -> String {
 }
 
 pub fn window_on_screen(h: HWND) -> bool {
-    let mut rc = windows::Win32::Foundation::RECT::default();
-    if unsafe { GetWindowRect(h, &mut rc) }.is_err() {
-        return false;
-    }
+    let Some(rc) = window_rect(h) else { return false };
     match crate::capture::output_rect() {
         Some(s) => rc.right > s.left && rc.left < s.right && rc.bottom > s.top && rc.top < s.bottom,
         None => true,
@@ -210,10 +223,7 @@ pub fn screen_state() -> Value {
     let rects: Vec<Value> = all
         .iter()
         .map(|(h, t)| {
-            let mut rc = windows::Win32::Foundation::RECT::default();
-            unsafe {
-                let _ = GetWindowRect(HWND(*h as _), &mut rc);
-            }
+            let rc = window_rect(HWND(*h as _)).unwrap_or_default();
             json!({"title": t, "bbox": [rc.left - origin.0, rc.top - origin.1, rc.right - rc.left, rc.bottom - rc.top], "onScreen": window_on_screen(HWND(*h as _))})
         })
         .collect();

@@ -3,15 +3,12 @@ use crate::capture::{self, CallResult};
 use crate::proto::*;
 use crate::state;
 use crate::util::*;
+use crate::win::Owned;
 use serde_json::{json, Value};
 use std::fs::File;
-use std::os::windows::io::FromRawHandle;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::Win32::System::Com::*;
 use windows::Win32::System::Console::*;
-use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 type Out = Arc<Mutex<File>>;
 
@@ -41,9 +38,7 @@ const LANE_QUEUE: usize = 64;
 pub fn spawn_lane<J: Send + 'static>(name: &str, run: impl Fn(J) + Send + 'static) -> std::sync::mpsc::SyncSender<J> {
     let (tx, rx) = std::sync::mpsc::sync_channel::<J>(LANE_QUEUE);
     let _ = std::thread::Builder::new().name(format!("lane-{name}")).spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        crate::win::start_com();
         while let Ok(job) = rx.recv() {
             run(job);
         }
@@ -84,11 +79,8 @@ fn hlog(out: &Out, msg: &str) {
 fn info() -> Value {
     let (os, lang) = os_info();
     let tok = crate::token::self_token();
-    let user = crate::token::token_user(tok.0).0;
-    let mut session = 0u32;
-    unsafe {
-        let _ = windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(std::process::id(), &mut session);
-    }
+    let user = crate::token::token_user(&tok).0;
+    let session = crate::win::own_session();
     let screen = capture::output_rect().map(|r| json!({"w": r.right - r.left, "h": r.bottom - r.top}));
     json!({"version": VERSION, "os": os, "lang": lang, "user": user, "session": session, "screen": screen, "signedIn": true,
            "integrity": crate::token::il_name(state::own_integrity()), "agentUser": crate::files::root().is_ok(),
@@ -117,6 +109,7 @@ fn dispatch(method: &str, p: &Value, blob: Option<Vec<u8>>, id: u64) -> CallResu
 pub fn refresh() -> Value {
     use windows::Win32::Graphics::Gdi::*;
     let t = Instant::now();
+    // SAFETY: no pointers; no window stands for all of them.
     let ok = unsafe { RedrawWindow(None, None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW).as_bool() };
     // a repaint of identical pixels barely helped: add a real pixel change nobody can see or touch
     let blipped = blip();
@@ -126,24 +119,30 @@ pub fn refresh() -> Value {
 fn blip() -> bool {
     use windows::core::PCWSTR;
     use windows::Win32::UI::WindowsAndMessaging::*;
+    let class = crate::util::wide("STATIC");
+    let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    let (x, y) = capture::output_rect().map(|r| (r.left, r.top)).unwrap_or((0, 0));
+    // SAFETY: a NUL-terminated class name of Windows' own that outlives the call.
+    let Ok(h) = (unsafe { CreateWindowExW(ex, PCWSTR(class.as_ptr()), PCWSTR::null(), WS_POPUP, x, y, 1, 1, None, None, None, None) }) else { return false };
+    // SAFETY: plain values, for the window just created.
     unsafe {
-        let class = crate::util::wide("STATIC");
-        let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let (x, y) = capture::output_rect().map(|r| (r.left, r.top)).unwrap_or((0, 0));
-        let Ok(h) = CreateWindowExW(ex, PCWSTR(class.as_ptr()), PCWSTR::null(), WS_POPUP, x, y, 1, 1, None, None, None, None) else { return false };
         let _ = SetLayeredWindowAttributes(h, windows::Win32::Foundation::COLORREF(0), 1, LWA_ALPHA);
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
-        let mut msg = MSG::default();
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_millis(50) {
+    }
+    let mut msg = MSG::default();
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(50) {
+        // SAFETY: only this window's messages, on the thread that created it, into a structure that outlives the calls.
+        unsafe {
             while PeekMessageW(&mut msg, Some(h), 0, 0, PM_REMOVE).as_bool() {
                 let _ = DispatchMessageW(&msg);
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
-        let _ = DestroyWindow(h);
-        true
+        std::thread::sleep(Duration::from_millis(5));
     }
+    // SAFETY: destroyed once, by the thread that created it.
+    let _ = unsafe { DestroyWindow(h) };
+    true
 }
 
 fn reply(out: &Out, id: u64, r: CallResult) {
@@ -161,7 +160,7 @@ fn guarded(method: &str, p: &Value, blob: Option<Vec<u8>>, id: u64) -> CallResul
 
 fn events(out: Out) {
     let mut desk = state::desktop_state();
-    let mut fg = unsafe { GetForegroundWindow() }.0 as isize;
+    let mut fg = state::foreground_window().0 as isize;
     let mut fg_dirty = false;
     let mut fg_sent = Instant::now() - Duration::from_secs(1);
     let mut boxes: Vec<isize> = Vec::new();
@@ -176,7 +175,7 @@ fn events(out: Out) {
             send(&out, &json!({"t": "evt", "event": "secure_desktop", "data": {"on": d != "default", "desktop": d}}), None);
             desk = d;
         }
-        let h = unsafe { GetForegroundWindow() }.0 as isize;
+        let h = state::foreground_window().0 as isize;
         if h != fg {
             fg = h;
             fg_dirty = true;
@@ -225,27 +224,28 @@ fn events(out: Out) {
     }
 }
 
-pub fn run() {
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+/// One of the pipes the service started this helper with; None when there is none.
+fn standard_handle(which: STD_HANDLE) -> Option<Owned> {
+    // SAFETY: a plain value. The service opened these handles for this process alone and nothing else in it closes them:
+    // `run` asks for each one once and keeps it until the process exits.
+    let h = unsafe { GetStdHandle(which).map(|h| Owned::own(h)) }.ok()?;
+    if h.raw().is_invalid() {
+        return None;
     }
-    let (mut input, out) = unsafe {
-        let i = GetStdHandle(STD_INPUT_HANDLE).unwrap_or_default();
-        let o = GetStdHandle(STD_OUTPUT_HANDLE).unwrap_or_default();
-        if i.is_invalid() || o.is_invalid() || i.0.is_null() || o.0.is_null() {
-            eprintln!("the helper is started by the GpuVM agent service");
-            std::process::exit(2);
-        }
-        // the pipes to the service must never reach a program the helper starts
-        use windows::Win32::Foundation::{SetHandleInformation, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
-        for h in [i, o, GetStdHandle(STD_ERROR_HANDLE).unwrap_or_default()] {
-            if !h.is_invalid() && !h.0.is_null() {
-                let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
-            }
-        }
-        (File::from_raw_handle(i.0 as _), Arc::new(Mutex::new(File::from_raw_handle(o.0 as _))))
+    // the pipes to the service must never reach a program the helper starts
+    let _ = h.stop_inheriting();
+    Some(h)
+}
+
+pub fn run() {
+    crate::win::use_real_pixels();
+    crate::win::start_com();
+    let (Some(input), Some(out)) = (standard_handle(STD_INPUT_HANDLE), standard_handle(STD_OUTPUT_HANDLE)) else {
+        eprintln!("the helper is started by the GpuVM agent service");
+        std::process::exit(2);
     };
+    let _stderr = standard_handle(STD_ERROR_HANDLE);
+    let (mut input, out) = (File::from(input), Arc::new(Mutex::new(File::from(out))));
     // before announcing itself: the host treats `signed_in` as ready
     // right after sign-in the input desktop is still Winlogon's: Windows refuses captures and the display layout
     let t = Instant::now();
