@@ -4,10 +4,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED};
 use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING};
 
 use super::json;
-use crate::win::wide_path;
+use crate::win::{code_of, wide_path};
 
 pub fn path(root: &Path, name: &str) -> PathBuf {
     root.join(name).join("gpuvm.json")
@@ -21,6 +22,13 @@ pub fn load(root: &Path, name: &str) -> Result<Value, String> {
     json::read(&p)
 }
 
+// Whether a swap that failed can work a moment later. A reader that doesn't share deletion (an antivirus scan of the file
+// just written) holds the old file: both files are left as they were. The two that can't move the replacement can leave
+// nothing at the path: the next try puts the new file there.
+fn worth_another_try(code: u32) -> bool {
+    matches!(code, ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_UNABLE_TO_REMOVE_REPLACED | ERROR_UNABLE_TO_MOVE_REPLACEMENT | ERROR_UNABLE_TO_MOVE_REPLACEMENT_2)
+}
+
 // Written next to it and swapped in; replacing keeps the file's own permissions.
 pub fn write(path: &Path, data: &Value) -> Result<(), String> {
     if let Some(dir) = path.parent() {
@@ -29,13 +37,11 @@ pub fn write(path: &Path, data: &Value) -> Result<(), String> {
     let tmp = path.with_extension(format!("json.{:x}{:x}.tmp", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
     // Line breaks as ConvertTo-Json writes them on Windows (inside strings they are escaped, so only layout changes).
     let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?.replace('\n', "\r\n") + "\r\n";
+    let replaces = path.exists();
     let result = (|| {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
         drop(f);
-        // A reader that doesn't share deletion (an antivirus scan of the file just written) holds the old file for a
-        // moment: access denied, sharing violation or "unable to remove the file to be replaced", with both files
-        // left as they were.
         let mut tries = 0;
         loop {
             let ok = unsafe {
@@ -50,13 +56,16 @@ pub fn write(path: &Path, data: &Value) -> Result<(), String> {
             }
             let e = std::io::Error::last_os_error();
             tries += 1;
-            if tries >= 20 || !matches!(e.raw_os_error(), Some(5 | 32 | 1175)) {
+            if tries >= 20 || !worth_another_try(code_of(&e)) {
                 return Err(format!("{}: {e}", path.display()));
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     })();
-    let _ = std::fs::remove_file(&tmp);
+    // When the old file is gone and the new one couldn't take its place, the new one is the only copy left.
+    if result.is_ok() || !replaces || path.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    }
     result
 }
 
@@ -167,6 +176,12 @@ mod tests {
         assert_eq!(load(&dir, "vm").unwrap()["a"], 2);
         assert_eq!(std::fs::read_dir(dir.join("vm")).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_swap_that_can_leave_nothing_at_the_path_is_tried_again() {
+        assert!([5, 32, 1175, 1176, 1177].into_iter().all(worth_another_try));
+        assert!(![2, 87, 112].into_iter().any(worth_another_try));
     }
 
     #[test]
