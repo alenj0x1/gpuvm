@@ -675,6 +675,7 @@ export const patterns: [RegExp, string][] = [
   [/^The viewer closed as it started \(code (\w+)\)\.$/, "El visor se cerró al iniciar (código $1)."],
   [/^Nothing was deleted: the disk of '(.+?)' couldn't be read, and it may be built on this template \((.+)\)\.$/s, "No se borró nada: no se pudo leer el disco de '$1', y puede depender de esta plantilla ($2)."],
   [/^What was made of '(.+?)' couldn't be deleted: (.+)$/s, "No se pudo borrar lo que se alcanzó a crear de '$1': $2"],
+  [/^The machine '(.+?)' is still being created\.$/, "La máquina '$1' todavía se está creando."],
   // Last: the specific "No existe …" messages above go first.
   [/^The VM '(.+?)' doesn't exist\.$/, "No existe la VM '$1'."],
   [/^(.+) doesn't exist\.$/, "No existe $1."],

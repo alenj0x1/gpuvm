@@ -572,10 +572,11 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     let gpu = gpu.decide(disposable, agent_copy)?;
 
     // The HCS backend's Clone.
+    acl::init_root(root)?;
+    let creation = state::Creation::begin(root, name)?;
     if root.join(name).exists() {
         return Err(format!("The folder {} already exists from an earlier attempt. Choose another name or delete it.", root.join(name).display()));
     }
-    acl::init_root(root)?;
     ctx.progress(&format!("Creating the disk on top of the template '{template}'"));
     let layer = base.layers.last().cloned().ok_or("The template has no disk.")?;
     let dir = machine_from_disk(root, name, &config, machine::DiskSource::Template(&layer), gpu)?;
@@ -620,6 +621,7 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
         undo(root, name, ctx);
         return Err(e);
     }
+    drop(creation);
     ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
     let started = start.then(|| start_new(root, name, disposable, ctx));
     with_start(root, name, started, ctx)

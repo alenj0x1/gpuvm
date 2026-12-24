@@ -125,6 +125,7 @@ export default {
   "Its folder and disk are renamed too. The viewer stays paired and shared disks stay connected.": "其文件夹和磁盘也会一并重命名。查看器保持配对，共享磁盘保持连接。",
 
   "Delete {name}": "删除 {name}",
+  "This machine was never finished. It is removed with its disk, and this can't be undone.": "此机器未创建完成。它将连同磁盘一起删除，且无法撤销。",
   "The machine is removed. This can't be undone.": "机器将被移除。此操作无法撤销。",
   "Keep the disk": "保留磁盘",
   "You can use the .vhdx file again later.": "之后仍可再次使用该 .vhdx 文件。",

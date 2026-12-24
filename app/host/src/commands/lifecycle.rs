@@ -111,6 +111,15 @@ fn whatif(args: &Args) -> bool {
     args.get("WhatIf").is_some_and(js::truthy)
 }
 
+// A machine without its state is one whose creation was cut short (the PC lost power): it can only go whole, and only
+// once nobody is making it. Holding its name keeps a new creation out meanwhile.
+fn removable(root: &Path, name: &str, delete_disk: bool) -> Result<Option<state::Creation>, String> {
+    if delete_disk && !root.join(name).join("gpuvm.json").exists() {
+        return state::Creation::begin(root, name).map(Some);
+    }
+    state::load(root, name).map(|_| None)
+}
+
 pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "DeleteDisk", "Confirm", "WhatIf"])?;
     let name = name_arg(args, "Name")?;
@@ -118,11 +127,12 @@ pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     if !paths::valid_name(name) || machine::load(&root, name).is_err() {
         return Err(crate::fault::not_found(name));
     }
-    state::load(&root, name)?;
+    let delete_disk = args.get("DeleteDisk").is_some_and(js::truthy);
+    let _creation = removable(&root, name, delete_disk)?;
     if whatif(args) {
         return Ok(Vec::new());
     }
-    remove_machine(&root, name, args.get("DeleteDisk").is_some_and(js::truthy), ctx)?;
+    remove_machine(&root, name, delete_disk, ctx)?;
     Ok(Vec::new())
 }
 
@@ -494,6 +504,20 @@ mod tests {
         assert!(rename(args.as_object().unwrap(), &mut Ctx::new(&id, &mut out)).unwrap_err().contains("NewName"));
         let args = json!({ "Name": "old", "NewName": "" });
         assert!(rename(args.as_object().unwrap(), &mut Ctx::new(&id, &mut out)).unwrap_err().contains("empty string"));
+    }
+
+    #[test]
+    fn a_half_made_machine_goes_with_its_disk_once_nobody_is_making_it() {
+        let root = temp_root("half-made");
+        std::fs::create_dir_all(root.join("m1")).unwrap();
+        let making = state::Creation::begin(&root, "m1").unwrap();
+        assert_eq!(removable(&root, "m1", true).err().unwrap(), "The machine 'm1' is still being created.");
+        drop(making);
+        assert!(removable(&root, "m1", true).unwrap().is_some());
+        assert!(removable(&root, "m1", false).is_err(), "without its state its disk can't be used again");
+        state::save(&root, "m1", &json!({ "name": "m1" })).unwrap();
+        assert!(removable(&root, "m1", true).unwrap().is_none());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -125,6 +125,7 @@ export default {
   "Its folder and disk are renamed too. The viewer stays paired and shared disks stay connected.": "Cambian también su carpeta y su disco. El visor sigue emparejado y los discos compartidos siguen conectados.",
 
   "Delete {name}": "Eliminar {name}",
+  "This machine was never finished. It is removed with its disk, and this can't be undone.": "Esta máquina nunca se terminó de crear. Se elimina junto con su disco y no se puede deshacer.",
   "The machine is removed. This can't be undone.": "La máquina se quita. Esto no se puede deshacer.",
   "Keep the disk": "Conservar el disco",
   "You can use the .vhdx file again later.": "Puedes volver a usar el archivo .vhdx después.",

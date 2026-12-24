@@ -783,7 +783,7 @@ function Header({ vm, vms = [], busy, variant, startJob, run, onRemoved, onRenam
             )}
             <button role="menuitem" onClick={() => { setMenu(false); onPattern(); }}><IconPalette size={16} />{t("Another icon")}</button>
             <button role="menuitem" onClick={() => { setMenu(false); setBanner(nextSceneStyle(vm.name)); }}><IconLayoutBoard size={16} />{t("Another banner")}</button>
-            {!locked && vm.managed && (
+            {!locked && (
               <>
                 <hr />
                 <button role="menuitem" className="danger" onClick={() => { setMenu(false); setConfirm(true); }}><IconTrash size={16} />{t("Delete machine")}</button>
@@ -912,7 +912,9 @@ function RenameMachine({ vm, vms, onClose, onDraft, onRename }: {
 }
 
 function ConfirmRemove({ vm, run, onClose, onRemoved }: { vm: VmOverview; run: Props["run"]; onClose: () => void; onRemoved: () => void }) {
-  const [deleteDisk, setDeleteDisk] = useState(false);
+  // A machine GpuVM doesn't manage is one whose creation was cut short: its disk is of no use without the rest.
+  const halfMade = !vm.managed;
+  const [deleteDisk, setDeleteDisk] = useState(halfMade);
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
@@ -924,8 +926,8 @@ function ConfirmRemove({ vm, run, onClose, onRemoved }: { vm: VmOverview; run: P
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog narrow" role="dialog" aria-modal="true" aria-label={t("Delete {name}", { name: vm.name })}>
         <div className="dialog-head"><MachineIcon name={vm.name} size={40} radius={10} /><h2>{t("Delete {name}", { name: vm.name })}</h2></div>
-        <p className="dialog-text">{t("The machine is removed. This can't be undone.")}</p>
-        <div className="choice-list" role="radiogroup">
+        <p className="dialog-text">{halfMade ? t("This machine was never finished. It is removed with its disk, and this can't be undone.") : t("The machine is removed. This can't be undone.")}</p>
+        {!halfMade && <div className="choice-list" role="radiogroup">
           <button role="radio" aria-checked={!deleteDisk} className={`choice ${!deleteDisk ? "on" : ""}`} onClick={() => setDeleteDisk(false)}>
             <span className="check">{!deleteDisk && <CheckMark />}</span>
             <span className="grow"><span className="title">{t("Keep the disk")}</span><span className="desc">{t("You can use the .vhdx file again later.")}</span></span>
@@ -934,7 +936,7 @@ function ConfirmRemove({ vm, run, onClose, onRemoved }: { vm: VmOverview; run: P
             <span className="check">{deleteDisk && <CheckMark />}</span>
             <span className="grow"><span className="title">{t("Delete the disk too")}</span><span className="desc">{t("Frees the space in the VM's folder.")}</span></span>
           </button>
-        </div>
+        </div>}
         <div className="dialog-foot">
           <button ref={cancelRef} className="btn ghost" onClick={onClose}>{t("Cancel")}</button>
           <button className="btn danger-fill" onClick={async () => {

@@ -605,6 +605,7 @@ pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Ok(Vec::new());
     }
     acl::init_root(&root)?;
+    let creation = state::Creation::begin(&root, &vm_name)?;
     let vm_dir = root.join(&vm_name);
     if vm_dir.exists() {
         return Err(format!("The folder {} already exists. Choose another name or delete it.", vm_dir.display()));
@@ -620,6 +621,7 @@ pub fn import(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         let _ = std::fs::remove_file(&staging);
         return Err(e);
     }
+    drop(creation);
     drop(a);
     ctx.progress(&format!("Machine '{vm_name}' imported"));
     if flag(args, "Start") {

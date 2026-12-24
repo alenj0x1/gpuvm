@@ -231,6 +231,19 @@ test.describe("delete", () => {
     await expect(page.getByRole("heading", { level: 1, name: "win11-pruebas" })).toBeVisible();
   });
 
+  test("a machine whose creation was cut short is deleted whole, with no choice about its disk", async ({ app, page }) => {
+    const vms = defaultWorld().vms.map((v) => (v.name === "win11-pruebas" ? { ...v, managed: false, profile: null, edition: null, options: null, streaming: false, guestCredential: false } : v));
+    await app.open({ world: { vms } });
+    await sideRow(page, "win11-pruebas").click();
+    await (await menu(page)).getByRole("menuitem", { name: "Eliminar máquina" }).click();
+    const dialog = page.getByRole("dialog", { name: "Eliminar win11-pruebas" });
+    await expect(dialog).toContainText("Esta máquina nunca se terminó de crear.");
+    await expect(dialog.getByRole("radio")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Eliminar", exact: true }).click();
+    expect((await app.sent("ps:Remove-GpuVM")).args).toEqual({ Name: "win11-pruebas", DeleteDisk: true, Confirm: false });
+    await expect(sideRow(page, "win11-pruebas")).toHaveCount(0);
+  });
+
   test("a delete the service refuses shows why and the machine stays", async ({ app, page }) => {
     app.allowError(/won't be deleted with its disk/);
     await openMachine(app, page, "win11-pruebas");

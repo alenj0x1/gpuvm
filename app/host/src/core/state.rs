@@ -94,19 +94,42 @@ pub fn update(root: &Path, name: &str, change: impl FnOnce(&mut Value) -> Result
 // gpuvm.json.lock, open by one saver at a time across GpuVM's processes, and gone once closed.
 struct Lock(#[allow(dead_code)] std::fs::File);
 
+fn open_alone(file: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(false).access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(file)
+}
+
+/// Held while a machine with this name is being made, until its state is saved. Windows lets go of it when the process
+/// ends, however it ends: a file a power cut left behind holds nothing.
+pub struct Creation(#[allow(dead_code)] std::fs::File);
+
+impl Creation {
+    fn file(root: &Path, name: &str) -> PathBuf {
+        root.join(format!(".creating-{name}.lock"))
+    }
+
+    pub fn begin(root: &Path, name: &str) -> Result<Creation, String> {
+        let file = Creation::file(root, name);
+        match open_alone(&file) {
+            Ok(f) => Ok(Creation(f)),
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => Err(format!("The machine '{name}' is still being created.")),
+            Err(e) => Err(format!("{}: {e}", file.display())),
+        }
+    }
+}
+
 impl Lock {
     fn take(state: &Path) -> Result<Lock, String> {
-        use std::os::windows::fs::OpenOptionsExt;
-        const DELETE: u32 = 0x0001_0000;
-        const GENERIC_WRITE: u32 = 0x4000_0000;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
         if let Some(dir) = state.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let file = state.with_extension("json.lock");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            match std::fs::OpenOptions::new().write(true).create(true).access_mode(GENERIC_WRITE | DELETE).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(&file) {
+            match open_alone(&file) {
                 Ok(f) => return Ok(Lock(f)),
                 Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
                 Err(e) => return Err(format!("{}: {e}", file.display())),
@@ -119,6 +142,21 @@ impl Lock {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn one_creation_holds_a_name_and_a_file_left_behind_holds_nothing() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-creating-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Creation::file(&dir, "vm"), b"").unwrap();
+        let first = Creation::begin(&dir, "vm").unwrap();
+        assert_eq!(Creation::begin(&dir, "VM").err().unwrap(), "The machine 'VM' is still being created.");
+        assert!(Creation::begin(&dir, "other").is_ok());
+        drop(first);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert!(Creation::begin(&dir, "vm").is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn writes_and_replaces_a_state_file() {

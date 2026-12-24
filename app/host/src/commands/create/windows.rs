@@ -87,10 +87,11 @@ pub(super) fn install(root: &Path, r: &Request, args: &Args, ctx: &mut Ctx) -> R
     let streaming = streaming_payload(&config, ctx)?;
 
     // The HCS backend's New.
+    acl::init_root(root)?;
+    let creation = state::Creation::begin(root, name)?;
     if root.join(name).exists() {
         return Err(format!("The folder {} already exists from an earlier attempt. Choose another name or delete it.", root.join(name).display()));
     }
-    acl::init_root(root)?;
     if gpu_shared && host.is_none() {
         return Err(format!("The GPU '{gpu_match}' wasn't found on the host."));
     }
@@ -98,6 +99,7 @@ pub(super) fn install(root: &Path, r: &Request, args: &Args, ctx: &mut Ctx) -> R
     let driver = gpu.as_ref().map(|g| driver_files(g, ctx)).transpose()?;
     let new = Install { root, name, config: &config, image: &image, unattend, streaming, gpu, driver };
     new.make_or_undo(&wanted, ctx)?;
+    drop(creation);
     if let Err(e) = register_iso(&image.path, name) {
         ctx.warning(&format!("Couldn't remember the ISO: {e}"));
     }
@@ -122,24 +124,21 @@ impl Install<'_> {
 
     // The machine and its saved state; when a step fails, nothing of the machine is left.
     fn make_or_undo(&self, wanted: &Wanted, ctx: &mut Ctx) -> Result<(), String> {
-        let mut ours = false;
-        let made = self.make(&mut ours, ctx).and_then(|(dir, agent)| state::save(self.root, self.name, &self.state(&dir, agent, wanted)?));
+        // Left by an attempt that a power cut ended: nobody else is making this machine now.
+        let _ = std::fs::remove_file(self.staging());
+        let made = self.make(ctx).and_then(|(dir, agent)| state::save(self.root, self.name, &self.state(&dir, agent, wanted)?));
         made.inspect_err(|_| {
-            // Another creation can have taken the name while this one prepared its disk: that machine isn't this one's to delete.
-            if ours {
-                undo(self.root, self.name, ctx);
-            }
+            undo(self.root, self.name, ctx);
             let _ = std::fs::remove_file(self.staging());
         })
     }
 
-    fn make(&self, ours: &mut bool, ctx: &mut Ctx) -> Result<(PathBuf, Value), String> {
+    fn make(&self, ctx: &mut Ctx) -> Result<(PathBuf, Value), String> {
         let staging = self.staging();
         let base = base_disk(self.root, &self.image.file, &self.image.edition, &self.image.language, ctx)?;
         let size_gb = self.config["vm"]["disk"]["sizeGB"].as_f64().unwrap_or(128.0) as u64;
         let mut prepare = |win: &Path, ctx: &mut Ctx| prepare_guest(win, self.config, &self.unattend, self.streaming.as_ref(), self.driver.as_ref(), ctx);
         machine_disk(&staging, size_gb, &base, &mut prepare, ctx)?;
-        *ours = !self.root.join(self.name).exists();
         let dir = machine_from_disk(self.root, self.name, self.config, machine::DiskSource::Own(&staging), self.gpu.is_some())?;
         let agent = install_agent(self.root, self.name, ctx)?;
         Ok((dir, agent))
