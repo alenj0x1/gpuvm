@@ -18,12 +18,14 @@ fn ticks_of(t: SystemTime) -> u64 {
 fn to_system(ticks: u64) -> SYSTEMTIME {
     let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
     let mut st: SYSTEMTIME = zeroed();
+    // SAFETY: two structures of ours; one that can't be converted leaves the zeros.
     unsafe { FileTimeToSystemTime(&ft, &mut st) };
     st
 }
 
 fn to_ticks(st: &SYSTEMTIME) -> u64 {
     let mut ft = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: the same.
     unsafe { SystemTimeToFileTime(st, &mut ft) };
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
@@ -31,6 +33,7 @@ fn to_ticks(st: &SYSTEMTIME) -> u64 {
 pub fn local_iso(t: SystemTime) -> String {
     let utc = ticks_of(t);
     let mut local = zeroed();
+    // SAFETY: the same; without a time zone it takes this PC's.
     unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &to_system(utc), &mut local) };
     let local_ticks = to_ticks(&local) + utc % 10_000;
     let offset_min = (local_ticks as i64 - utc as i64) / 600_000_000;

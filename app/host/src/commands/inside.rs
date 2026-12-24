@@ -664,6 +664,7 @@ fn host_clipboard_text() -> String {
     // Another program may hold the clipboard for a moment.
     let mut opened = false;
     for _ in 0..10 {
+        // SAFETY: opened for no window; closed below, once.
         if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
             opened = true;
             break;
@@ -674,20 +675,19 @@ fn host_clipboard_text() -> String {
         return String::new();
     }
     let mut text = String::new();
-    unsafe {
-        let handle = GetClipboardData(CF_UNICODETEXT);
-        if !handle.is_null() {
-            let p = GlobalLock(handle) as *const u16;
-            if !p.is_null() {
-                let max = GlobalSize(handle) / 2;
-                let units = std::slice::from_raw_parts(p, max);
-                let end = units.iter().position(|&u| u == 0).unwrap_or(max);
-                text = String::from_utf16_lossy(&units[..end]);
-                GlobalUnlock(handle);
-            }
-        }
-        CloseClipboard();
+    // SAFETY: the clipboard is open; what it answers stays the clipboard's.
+    let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
+    // SAFETY: memory of the clipboard, which can't change while it is open; it answers null for a null.
+    let p = unsafe { GlobalLock(handle) } as *const u16;
+    if !p.is_null() {
+        // SAFETY: the same memory; it says how many bytes it really has, whatever the program that copied it wrote.
+        let units = unsafe { std::slice::from_raw_parts(p, GlobalSize(handle) / 2) };
+        text = String::from_utf16_lossy(&units[..units.iter().position(|&u| u == 0).unwrap_or(units.len())]);
+        // SAFETY: locked above, once, and `text` is a copy.
+        unsafe { GlobalUnlock(handle) };
     }
+    // SAFETY: opened above, by this thread.
+    unsafe { CloseClipboard() };
     text
 }
 

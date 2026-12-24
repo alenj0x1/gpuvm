@@ -10,10 +10,11 @@ use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
 
 use crate::agent::{self, CmdError, Ctx, OfferJob};
 use crate::server::log;
-use crate::win::{check_access, code_of, create_file, delete_on_close, failed, file_info, known_folder, last_code, last_error, wide, AsClient, Handle, PathAccess};
+use crate::win::{check_access, code_of, create_file, delete_on_close, failed, file_info, known_folder, last_error, AsClient, Handle, PathAccess};
 
 fn downloads_of_client() -> Result<String, String> {
     let mut token = std::ptr::null_mut();
+    // SAFETY: this thread, whose handle isn't closed, and a pointer of ours for the token.
     if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE, 1, &mut token) } == 0 {
         return Err(last_error("OpenThreadToken"));
     }
@@ -26,11 +27,9 @@ fn downloads_of_client() -> Result<String, String> {
 }
 
 fn make_dir(path: &str) -> Result<(), String> {
-    if unsafe { CreateDirectoryW(wide(path).as_ptr(), std::ptr::null()) } == 0 {
-        match last_code() {
-            ERROR_ALREADY_EXISTS => {}
-            code => return Err(format!("{path} couldn't be created (error {code}).")),
-        }
+    match std::fs::create_dir(path).map_err(|e| code_of(&e)) {
+        Ok(()) | Err(ERROR_ALREADY_EXISTS) => {}
+        Err(code) => return Err(format!("{path} couldn't be created (error {code}).")),
     }
     // No links: the folder must be where it says (a junction planted there would send the file elsewhere).
     check_access(path, PathAccess::WriteFolder)
@@ -93,13 +92,13 @@ fn prepare_in(downloads: &str, job: &OfferJob) -> Result<(String, Handle), Strin
     drop(created);
     // A file that can't be marked as downloaded doesn't stay: unmarked, Windows would trust it.
     if let Err(e) = mark_downloaded(&path, &job.machine) {
-        unsafe { DeleteFileW(wide(&path).as_ptr()) };
+        let _ = std::fs::remove_file(&path);
         return Err(e);
     }
     let handle = match create_file(&path, GENERIC_WRITE | DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT) {
         Ok(h) => h,
         Err(e) => {
-            unsafe { DeleteFileW(wide(&path).as_ptr()) };
+            let _ = std::fs::remove_file(&path);
             return Err(failed("CreateFileW", &e));
         }
     };
@@ -112,15 +111,7 @@ fn prepare_in(downloads: &str, job: &OfferJob) -> Result<(String, Handle), Strin
 }
 
 fn fill(job: &OfferJob, handle: &Handle) -> Result<u64, String> {
-    let dup = unsafe {
-        let mut d = std::ptr::null_mut();
-        let me = windows_sys::Win32::System::Threading::GetCurrentProcess();
-        if DuplicateHandle(me, handle.raw(), me, &mut d, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
-            return Err(last_error("DuplicateHandle"));
-        }
-        Handle::own(d)
-    };
-    copy(&mut |offset, length| job.read(offset, length), &mut File::from(dup), job.size)
+    copy(&mut |offset, length| job.read(offset, length), &mut &*handle.as_file(), job.size)
 }
 
 const CHANGED: &str = "The file changed after it was approved, so it wasn't saved.";

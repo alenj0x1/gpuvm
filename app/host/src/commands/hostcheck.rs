@@ -8,6 +8,7 @@ pub fn virtualization() -> bool {
     use windows_sys::Win32::System::Threading::IsProcessorFeaturePresent;
     const PF_VIRT_FIRMWARE_ENABLED: u32 = 21;
     let hypervisor = std::arch::x86_64::__cpuid(1).ecx & (1 << 31) != 0;
+    // SAFETY: a plain value; Windows answers 0 for a feature it doesn't know.
     hypervisor || unsafe { IsProcessorFeaturePresent(PF_VIRT_FIRMWARE_ENABLED) } != 0
 }
 

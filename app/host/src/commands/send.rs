@@ -121,6 +121,7 @@ fn under(path: &str, root: &str) -> bool {
 
 pub fn full_path(path: &str) -> String {
     let mut buf = vec![0u16; 32768];
+    // SAFETY: a NUL-terminated path and a buffer valid for the length given; the file's part isn't asked for.
     let n = unsafe { GetFullPathNameW(wide(path).as_ptr(), buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut()) } as usize;
     if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { path.to_string() }
 }
@@ -848,6 +849,7 @@ mod tests {
 
     fn short_path(path: &str) -> String {
         let mut buf = vec![0u16; 32768];
+        // SAFETY: a NUL-terminated path and a buffer valid for the length given.
         let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetShortPathNameW(wide(path).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
         assert!(n > 0 && n < buf.len());
         String::from_utf16_lossy(&buf[..n])

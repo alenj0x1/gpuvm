@@ -34,12 +34,14 @@ fn escape(v: &str) -> String {
 
 fn user_locale() -> String {
     let mut buf = [0u16; 85];
+    // SAFETY: a buffer valid for the length given.
     let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) } as usize;
     String::from_utf16_lossy(&buf[..n.saturating_sub(1)])
 }
 
 fn time_zone() -> String {
     let mut tz: windows_sys::Win32::System::Time::DYNAMIC_TIME_ZONE_INFORMATION = zeroed();
+    // SAFETY: a structure of ours to fill.
     unsafe { windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation(&mut tz) };
     let k = &tz.TimeZoneKeyName;
     String::from_utf16_lossy(&k[..k.iter().position(|&c| c == 0).unwrap_or(k.len())])

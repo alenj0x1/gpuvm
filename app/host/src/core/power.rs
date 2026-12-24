@@ -41,21 +41,21 @@ fn write(line: &str) {
 
 // SYSTEM and Administrators only; None when it can't be had, and the transition then goes on unserialized.
 fn mutex(name: &str) -> Option<Handle> {
-    unsafe {
-        let name = wide(name);
-        let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
-        if !h.is_null() {
-            return Some(Handle::own(h));
-        }
-        if let Ok(sd) = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)") {
-            let h = CreateMutexW(sd.attributes().as_ptr(), 0, name.as_ptr());
-            if !h.is_null() {
-                return Some(Handle::own(h));
-            }
-        }
-        let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
-        (!h.is_null()).then(|| Handle::own(h))
-    }
+    // Opened again at the end: another worker can make it in between, for itself alone.
+    open_mutex(name).or_else(|| create_mutex(name)).or_else(|| open_mutex(name))
+}
+
+fn open_mutex(name: &str) -> Option<Handle> {
+    // SAFETY: a NUL-terminated name; Handle owns the handle, or the null of a failure.
+    let h = unsafe { Handle::own(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, wide(name).as_ptr())) };
+    (!h.raw().is_null()).then_some(h)
+}
+
+fn create_mutex(name: &str) -> Option<Handle> {
+    let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)").ok()?;
+    // SAFETY: attributes that live through the call and a NUL-terminated name; Handle owns the handle, or the null of a failure.
+    let h = unsafe { Handle::own(CreateMutexW(sd.attributes().as_ptr(), 0, wide(name).as_ptr())) };
+    (!h.raw().is_null()).then_some(h)
 }
 
 pub struct Turn {
@@ -68,6 +68,7 @@ pub struct Turn {
 impl Drop for Turn {
     fn drop(&mut self) {
         if let Some(h) = self.handle.as_ref().filter(|_| self.held) {
+            // SAFETY: an open mutex this thread holds: `Turn` can't leave the thread that took it.
             unsafe { ReleaseMutex(h.raw()) };
         }
     }
@@ -85,6 +86,7 @@ pub fn turn_within(name: &str, wait: Duration, warn: &mut dyn FnMut(&str)) -> Tu
 
 fn hold(mutex_name: &str, wait: Duration) -> Turn {
     let handle = mutex(mutex_name);
+    // SAFETY: an open mutex, alive through the wait.
     let r = handle.as_ref().map(|h| unsafe { WaitForSingleObject(h.raw(), wait.as_millis() as u32) });
     Turn { handle, held: matches!(r, Some(WAIT_OBJECT_0 | WAIT_ABANDONED)), _thread: PhantomData }
 }

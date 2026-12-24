@@ -51,6 +51,7 @@ fn set_state(state: SERVICE_STATUS_CURRENT_STATE, checkpoint: u32) {
         dwCheckPoint: checkpoint,
         dwWaitHint: if state == SERVICE_STOP_PENDING { 30_000 } else { 0 },
     };
+    // SAFETY: what Windows gave the service to say its state, valid while the process lives; a null is refused.
     unsafe { SetServiceStatus(STATUS.load(Ordering::SeqCst), &status) };
 }
 
@@ -71,10 +72,12 @@ fn within(limit: Duration, f: impl FnOnce() + Send + 'static) {
     let _ = rx.recv_timeout(limit);
 }
 
+// Windows calls it on the dispatcher's thread, with data that depends on the control and is valid during the call.
 unsafe extern "system" fn control(code: u32, event: u32, data: *mut c_void, _: *mut c_void) -> u32 {
     if code == SERVICE_CONTROL_SESSIONCHANGE {
         let note = data as *const windows_sys::Win32::System::RemoteDesktop::WTSSESSION_NOTIFICATION;
-        let session = (!note.is_null()).then(|| (*note).dwSessionId);
+        // SAFETY: with this control the data is that structure, valid during the call.
+        let session = unsafe { note.as_ref() }.map(|n| n.dwSessionId);
         lock::on_session_change(event, session);
     } else if code == SERVICE_CONTROL_POWEREVENT {
         within(Duration::from_secs(10), move || lock::on_power_event(event));
@@ -120,7 +123,8 @@ unsafe extern "system" fn control(code: u32, event: u32, data: *mut c_void, _: *
 
 unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     let name = wide(SERVICE);
-    let status = RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), std::ptr::null());
+    // SAFETY: a NUL-terminated name, and a function with the shape Windows calls, which uses no context.
+    let status = unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), std::ptr::null()) };
     if status.is_null() {
         // It could never say it runs nor hear a stop.
         server::log(&last_error("RegisterServiceCtrlHandlerExW"));
@@ -131,23 +135,31 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     std::thread::spawn(server::serve);
 }
 
+/// The service manager or a service, open: never null, and closed when dropped.
 struct ScHandle(SC_HANDLE);
 impl Drop for ScHandle {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CloseServiceHandle(self.0) };
-        }
+        // SAFETY: owned by this value and closed once.
+        unsafe { CloseServiceHandle(self.0) };
     }
 }
 
 fn manager() -> Result<ScHandle, String> {
+    // SAFETY: this PC's own manager, so no names.
     let h = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_ALL_ACCESS) };
     if h.is_null() { Err(last_error("OpenSCManagerW")) } else { Ok(ScHandle(h)) }
 }
 
 fn open_service(scm: &ScHandle) -> Option<ScHandle> {
+    // SAFETY: the open manager and a NUL-terminated name.
     let h = unsafe { OpenServiceW(scm.0, wide(SERVICE).as_ptr(), SERVICE_ALL_ACCESS) };
-    (!h.is_null()).then_some(ScHandle(h))
+    if h.is_null() { None } else { Some(ScHandle(h)) }
+}
+
+fn ask_to_stop(svc: &ScHandle) {
+    let mut status: SERVICE_STATUS = zeroed();
+    // SAFETY: an open service and a structure of ours to fill.
+    unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status) };
 }
 
 
@@ -155,14 +167,14 @@ fn stop_and_wait(svc: &ScHandle) {
     let process_info = || {
         let mut info: SERVICE_STATUS_PROCESS = zeroed();
         let mut needed = 0;
+        // SAFETY: an open service, and the structure this kind of information asks for, with its size.
         let ok = unsafe {
-            QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, &mut info as *mut _ as *mut u8, std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32, &mut needed)
+            QueryServiceStatusEx(svc.0, SC_STATUS_PROCESS_INFO, (&raw mut info).cast(), std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32, &mut needed)
         };
         (ok != 0).then_some(info)
     };
     let asked = process_info().map(|i| i.dwProcessId).unwrap_or(0);
-    let mut status: SERVICE_STATUS = zeroed();
-    unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status) };
+    ask_to_stop(svc);
     for _ in 0..300 {
         match process_info() {
             Some(i) if i.dwCurrentState == SERVICE_STOPPED || i.dwProcessId != asked => return,
@@ -192,7 +204,7 @@ fn stop_and_wait(svc: &ScHandle) {
                     }
                 };
                 if i.dwCurrentState == SERVICE_RUNNING {
-                    unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut status) };
+                    ask_to_stop(svc);
                 }
                 if since.elapsed() > Duration::from_secs(5) {
                     end_process(i.dwProcessId);
@@ -210,10 +222,10 @@ fn stop_and_wait(svc: &ScHandle) {
 fn end_process(pid: u32) {
     use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     let Ok(process) = open_process_for(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE) else { return };
-    unsafe {
-        TerminateProcess(process.raw(), 1);
-        WaitForSingleObject(process.raw(), 10_000);
-    }
+    // SAFETY: an open process, with the right to end it.
+    unsafe { TerminateProcess(process.raw(), 1) };
+    // SAFETY: the same, with the right to wait for it.
+    unsafe { WaitForSingleObject(process.raw(), 10_000) };
 }
 
 fn install() -> Result<(), String> {
@@ -223,6 +235,7 @@ fn install() -> Result<(), String> {
     let svc = match open_service(&scm) {
         Some(svc) => {
             stop_and_wait(&svc);
+            // SAFETY: an open service and NUL-terminated texts; a null leaves its part as it is.
             if unsafe { ChangeServiceConfigW(svc.0, SERVICE_WIN32_OWN_PROCESS, SERVICE_NO_CHANGE, SERVICE_ERROR_NORMAL, bin.as_ptr(),
                 std::ptr::null(), std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), wide("GpuVM").as_ptr()) } == 0
             {
@@ -232,6 +245,7 @@ fn install() -> Result<(), String> {
         }
         None => {
             // LocalSystem: it needs to start each user's bridge with their own elevated token.
+            // SAFETY: the open manager and NUL-terminated texts; the rest takes its default.
             let h = unsafe {
                 CreateServiceW(scm.0, wide(SERVICE).as_ptr(), wide("GpuVM").as_ptr(), SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
                     SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, bin.as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null(),
@@ -245,7 +259,8 @@ fn install() -> Result<(), String> {
     };
     let mut description = wide("Runs the virtual machines for the GpuVM app, which opens without administrator rights.");
     let info = SERVICE_DESCRIPTIONW { lpDescription: description.as_mut_ptr() };
-    if unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, &info as *const _ as *const c_void) } == 0 {
+    // SAFETY: an open service, and the structure of this kind of setting, whose text is alive.
+    if unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, (&raw const info).cast()) } == 0 {
         server::log(&last_error("the service's description: ChangeServiceConfig2W"));
     }
     let mut actions = [
@@ -260,12 +275,14 @@ fn install() -> Result<(), String> {
         cActions: actions.len() as u32,
         lpsaActions: actions.as_mut_ptr(),
     };
-    if unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, &failure as *const _ as *const c_void) } == 0 {
+    // SAFETY: the same, with as many actions as it says.
+    if unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, (&raw const failure).cast()) } == 0 {
         server::log(&last_error("the service's restart after a failure: ChangeServiceConfig2W"));
     }
     // Signed-in users may start and stop it (no UAC from the app), nothing more.
     let sd = SecurityDescriptor::from_sddl("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)")
         .map_err(|e| failed("SetServiceObjectSecurity", &e))?;
+    // SAFETY: an open service and a descriptor that is alive.
     if unsafe { SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, sd.as_ptr()) } == 0 {
         return Err(last_error("SetServiceObjectSecurity"));
     }
@@ -281,6 +298,7 @@ fn startup(mode: Option<&str>) -> Result<(), String> {
     };
     let svc = open_service(&manager()?).ok_or("The GpuVM service isn't installed.")?;
     let n = std::ptr::null();
+    // SAFETY: an open service; only its start changes.
     if unsafe { ChangeServiceConfigW(svc.0, SERVICE_NO_CHANGE, start, SERVICE_NO_CHANGE, n, n, std::ptr::null_mut(), n, n, n, n) } == 0 {
         return Err(last_error("ChangeServiceConfigW"));
     }
@@ -297,6 +315,7 @@ fn stop() -> Result<(), String> {
 fn uninstall() -> Result<(), String> {
     if let Some(svc) = open_service(&manager()?) {
         stop_and_wait(&svc);
+        // SAFETY: an open service.
         if unsafe { DeleteService(svc.0) } == 0 {
             return Err(last_error("DeleteService"));
         }
@@ -313,6 +332,7 @@ fn main() {
                 SERVICE_TABLE_ENTRYW { lpServiceName: name.as_mut_ptr(), lpServiceProc: Some(service_main) },
                 SERVICE_TABLE_ENTRYW { lpServiceName: std::ptr::null_mut(), lpServiceProc: None },
             ];
+            // SAFETY: a table that ends in nulls; it and its name stay alive until the call returns, when the service has stopped.
             if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 { Err(last_error("StartServiceCtrlDispatcherW")) } else { Ok(()) }
         }
         Some("install") => install(),

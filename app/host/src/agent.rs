@@ -22,7 +22,7 @@ use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::core::secure::{dpapi_protect, dpapi_unprotect};
 use crate::hv::{self, Sock};
 use crate::server::log;
-use crate::win::{failed, open_process_for, wide, AsClient, Handle, LocalText, SecurityDescriptor};
+use crate::win::{failed, open_process_for, wide, AsClient, Handle, SecurityDescriptor};
 use crate::wire::{self, Frame, Opener, Sealer};
 
 pub const SERVICE_ID: u128 = 0x94aca5ef_a5b6_45a9_8c15_c7724a63f3da;
@@ -138,6 +138,7 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     let sd = SecurityDescriptor::from_sddl("O:SYD:P(A;;FA;;;SY)").map_err(|e| failed("SDDL", &e))?;
     let temp = dir.join("secret.new");
     let _ = std::fs::remove_file(&temp);
+    // SAFETY: a NUL-terminated path, and attributes that live through the call.
     let h = unsafe {
         CreateFileW(crate::win::wide_path(&temp).as_ptr(), GENERIC_WRITE, 0, sd.attributes().as_ptr(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())
     };
@@ -203,10 +204,16 @@ fn load_secret(vm_id: &str) -> Result<[u8; 32], String> {
     plain.as_slice().try_into().map_err(|_| "secret: not 32 bytes".to_string())
 }
 
+fn delete_machine_key(key: &str) {
+    // SAFETY: a NUL-terminated name. A key that isn't there is only an error it answers.
+    unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wide(key).as_ptr()) };
+}
+
 pub fn register_service_id() -> Result<(), String> {
     // Older builds registered the name with braces.
-    unsafe { RegDeleteKeyW(HKEY_LOCAL_MACHINE, wide(LEGACY_SERVICE_KEY).as_ptr()) };
+    delete_machine_key(LEGACY_SERVICE_KEY);
     let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated name, and a pointer of ours for the key.
     let status = unsafe {
         RegCreateKeyExW(HKEY_LOCAL_MACHINE, wide(SERVICE_KEY).as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
             std::ptr::null(), &mut key, std::ptr::null_mut())
@@ -215,16 +222,16 @@ pub fn register_service_id() -> Result<(), String> {
         return Err(format!("RegCreateKeyExW failed ({status})"));
     }
     let value = wide("GpuVM agent");
+    // SAFETY: the open key, a NUL-terminated name, and a text with its NUL, whose size is in bytes.
     let status = unsafe { RegSetValueExW(key, wide("ElementName").as_ptr(), 0, REG_SZ, value.as_ptr().cast(), (value.len() * 2) as u32) };
+    // SAFETY: the key opened above, closed once.
     unsafe { RegCloseKey(key) };
     if status != 0 { Err(format!("RegSetValueExW failed ({status})")) } else { Ok(()) }
 }
 
 pub fn unregister_service_id() {
-    unsafe {
-        RegDeleteKeyW(HKEY_LOCAL_MACHINE, wide(SERVICE_KEY).as_ptr());
-        RegDeleteKeyW(HKEY_LOCAL_MACHINE, wide(LEGACY_SERVICE_KEY).as_ptr());
-    }
+    delete_machine_key(SERVICE_KEY);
+    delete_machine_key(LEGACY_SERVICE_KEY);
 }
 
 fn folder_parts(folder: &Path) -> Option<(&Path, &str)> {
@@ -984,28 +991,13 @@ fn read_loop(conn: &Arc<Conn>, opener: &mut Opener) -> String {
 }
 
 fn running_vms() -> Option<Vec<String>> {
-    use windows_sys::Win32::System::HostComputeSystem::*;
     static CACHE: Mutex<Option<(Instant, Option<Vec<String>>)>> = Mutex::new(None);
     if let Some((at, v)) = lock(&CACHE).as_ref() {
         if at.elapsed() < Duration::from_secs(1) {
             return v.clone();
         }
     }
-    let result = unsafe {
-        let op = HcsCreateOperation(std::ptr::null(), None);
-        if op.is_null() {
-            None
-        } else {
-            let mut doc = LocalText::default();
-            let hr = HcsEnumerateComputeSystems(std::ptr::null(), op);
-            let hr = if hr >= 0 { HcsWaitForOperationResult(op, 5000, doc.out()) } else { hr };
-            HcsCloseOperation(op);
-            (hr >= 0).then(|| {
-                serde_json::from_str::<Value>(&doc.text()).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
-                    .filter_map(|s| s["Id"].as_str().map(str::to_lowercase)).collect()
-            })
-        }
-    };
+    let result: Option<Vec<String>> = crate::hcs::ops::enumerate().ok().map(|all| all.iter().filter_map(|s| s["Id"].as_str().map(str::to_lowercase)).collect());
     *lock(&CACHE) = Some((Instant::now(), result.clone()));
     result
 }
@@ -1040,6 +1032,7 @@ fn is_agent_pid(pid: u32) -> bool {
     let Some(p) = map.get(&pid) else { return false };
     let Some(p) = p else { return true };
     // Only a process seen to have ended (WAIT_OBJECT_0) stops being an agent's; a failed wait keeps it one.
+    // SAFETY: a process that is open while the map is locked; it only asks.
     if unsafe { WaitForSingleObject(p.raw(), 0) } != 0 {
         return true;
     }
