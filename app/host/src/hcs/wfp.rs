@@ -589,13 +589,11 @@ pub fn sweep() -> Result<usize, String> {
     let (stale, live) = split_stale(&filters, &present);
     let e = Engine::open()?;
     let mut failed = Vec::new();
-    if let Err(err) = transaction(&e, |e| {
-        for k in &stale {
-            let _ = e.delete_filter(k);
+    // Each on its own: one that can't be removed doesn't keep the others.
+    for k in &stale {
+        if let Err(rc) = e.delete_filter(k) {
+            failed.push(format!("a stale filter stays (0x{rc:08x})"));
         }
-        Ok(())
-    }) {
-        failed.push(format!("stale filters: {err}"));
     }
     for (luid, index, alias, kind) in &live {
         if let Err(err) = transaction(&e, |e| {

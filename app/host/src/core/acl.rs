@@ -9,6 +9,10 @@ use windows_sys::Win32::Security::*;
 use crate::win::{failed, last_code, sid_text, wide_path, Local, SecurityDescriptor};
 
 const ACCESS_ALLOWED_ACE_TYPE: u32 = 0;
+const ACCESS_DENIED_ACE_TYPE: u32 = 1;
+const ACCESS_DENIED_OBJECT_ACE_TYPE: u32 = 6;
+const ACCESS_DENIED_CALLBACK_ACE_TYPE: u32 = 10;
+const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u32 = 12;
 
 pub fn copy_allow_entries(from: &Path, to: &Path) -> Result<(), String> {
     let source = SecurityDescriptor::of_file(from, DACL_SECURITY_INFORMATION).map_err(|r| format!("{}: security read failed ({r})", from.display()))?;
@@ -65,32 +69,41 @@ fn admins_own(sd: &SecurityDescriptor) -> bool {
 
 // Owned by Administrators or SYSTEM, protected, and nobody else may write.
 fn root_acl_ok(path: &Path) -> bool {
-    let Ok(sd) = SecurityDescriptor::of_file(path, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION) else { return false };
+    SecurityDescriptor::of_file(path, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION).is_ok_and(|sd| only_admins_write(&sd))
+}
+
+// An entry that can't be read, or that allows something in a form other than the plain one (with a condition, or for one
+// kind of object), counts as one that lets others in: GpuVM never writes those.
+fn only_admins_write(sd: &SecurityDescriptor) -> bool {
+    const DENIED: [u32; 4] = [ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE];
     let dacl = sd.dacl();
-    unsafe {
-        let mut control = 0u16;
-        let mut revision = 0u32;
-        GetSecurityDescriptorControl(sd.as_ptr(), &mut control, &mut revision);
-        let mut ok = admins_own(&sd) && control & SE_DACL_PROTECTED != 0 && !dacl.is_null();
-        if ok {
-            for i in 0..(*dacl).AceCount as u32 {
-                let mut ace = std::ptr::null_mut();
-                if GetAce(dacl, i, &mut ace) == 0 {
-                    continue;
-                }
-                let header = &*(ace as *const ACE_HEADER);
-                if header.AceType as u32 != ACCESS_ALLOWED_ACE_TYPE {
-                    continue;
-                }
-                let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
-                let sid = sid_text(std::ptr::addr_of!(allowed.SidStart) as PSID).unwrap_or_default();
-                if !ADMIN_SIDS.contains(&sid.as_str()) && allowed.Mask & WRITE_RIGHTS != 0 {
-                    ok = false;
-                }
-            }
-        }
-        ok
+    let (mut control, mut revision) = (0u16, 0u32);
+    // SAFETY: a descriptor that is alive and two numbers of ours; on failure `control` stays 0, which isn't protected.
+    unsafe { GetSecurityDescriptorControl(sd.as_ptr(), &mut control, &mut revision) };
+    if !admins_own(sd) || control & SE_DACL_PROTECTED == 0 || dacl.is_null() {
+        return false;
     }
+    // SAFETY: a list inside a descriptor that is alive.
+    let count = unsafe { (*dacl).AceCount } as u32;
+    (0..count).all(|i| {
+        let mut ace = std::ptr::null_mut();
+        // SAFETY: the same list; the entry it gives is inside it.
+        if unsafe { GetAce(dacl, i, &mut ace) } == 0 {
+            return false;
+        }
+        // SAFETY: every entry starts with this header.
+        let kind = unsafe { (*ace.cast::<ACE_HEADER>()).AceType } as u32;
+        if DENIED.contains(&kind) {
+            return true;
+        }
+        if kind != ACCESS_ALLOWED_ACE_TYPE {
+            return false;
+        }
+        let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: an entry of this kind has a mask and then a whole SID.
+        let (mask, sid) = unsafe { ((*allowed).Mask, sid_text((&raw const (*allowed).SidStart).cast_mut().cast())) };
+        mask & WRITE_RIGHTS == 0 || sid.is_ok_and(|sid| ADMIN_SIDS.contains(&sid.as_str()))
+    })
 }
 
 // Protect-GpuVMSharedFolder: only Administrators and SYSTEM, nothing inherited (one machine's worker can't read another's
@@ -269,6 +282,18 @@ mod tests {
 
     fn elevated() -> bool {
         std::process::Command::new("net").arg("session").output().is_ok_and(|o| o.status.success())
+    }
+
+    #[test]
+    fn only_plain_entries_of_administrators_may_write() {
+        let ok = |dacl: &str| only_admins_write(&SecurityDescriptor::from_sddl(&format!("O:BA{dacl}")).unwrap());
+        assert!(ok("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"));
+        assert!(ok("D:P(A;;FA;;;BA)(A;;FR;;;BU)(D;;FA;;;WD)"), "reading is fine, and so is refusing");
+        assert!(!ok("D:P(A;;FA;;;BA)(A;;FW;;;BU)"));
+        assert!(!ok("D:(A;;FA;;;BA)"), "it could inherit more");
+        assert!(!ok("D:P(A;;FA;;;BA)(XA;;FA;;;BU;(Member_of {SID(BU)}))"), "a condition can hold for anyone");
+        assert!(!ok("D:P(A;;FA;;;BA)(OA;;WP;bf967aba-0de6-11d0-a285-00aa003049e2;;BU)"));
+        assert!(!only_admins_write(&SecurityDescriptor::from_sddl("O:BUD:P(A;;FA;;;BA)").unwrap()), "its owner may change it");
     }
 
     #[test]

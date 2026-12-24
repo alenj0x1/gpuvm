@@ -327,8 +327,12 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
             return Err(last_error("CreatePipe"));
         }
         let (out_r, out_w) = (Handle(out_r), Handle(out_w));
-        SetHandleInformation(in_w.0, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(out_r.0, HANDLE_FLAG_INHERIT, 0);
+        // The service's own ends: a worker that got them would keep its pipes open after the service is gone.
+        for ours in [&in_w, &out_r] {
+            if SetHandleInformation(ours.0, HANDLE_FLAG_INHERIT, 0) == 0 {
+                return Err(last_error("SetHandleInformation"));
+            }
+        }
         let nul = Handle(CreateFileW(wide("NUL").as_ptr(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, std::ptr::null_mut()));
 
         // The user's interactive desktop: the worker reads the clipboard and starts Moonlight in their session.
