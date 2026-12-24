@@ -8,6 +8,8 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::Storage::Vhd::*;
 
+use crate::core::volume::{delete_mount_point, physical_path, set_mount_point};
+use crate::hcs::disk::disk_number;
 use crate::win::{create_file, failed, wide, wide_path, zeroed, Handle, SecurityDescriptor};
 
 /// SYSTEM, Administrators and `NT VIRTUAL MACHINE\Virtual Machines` (S-1-5-83-0): without the last one HCS can't use
@@ -36,19 +38,14 @@ fn open(path: &Path, access: VIRTUAL_DISK_ACCESS_MASK, info_only: bool) -> Resul
         (access, OPEN_VIRTUAL_DISK_FLAG_NONE)
     };
     let mut h: HANDLE = std::ptr::null_mut();
+    // SAFETY: a type, a NUL-terminated path and parameters of the version they say, all alive during the call.
     let code = unsafe { OpenVirtualDisk(&storage_type(), wide_path(path).as_ptr(), access, flags, &params, &mut h) };
     // SAFETY: just opened, and nobody else closes it.
     if code == ERROR_SUCCESS { Ok(unsafe { Handle::own(h) }) } else { Err(code) }
 }
 
 fn physical_number(h: &Handle) -> Option<u32> {
-    let mut buf = [0u16; 260];
-    let mut bytes = (buf.len() * 2) as u32;
-    if unsafe { GetVirtualDiskPhysicalPath(h.raw(), &mut bytes, buf.as_mut_ptr()) } != ERROR_SUCCESS {
-        return None;
-    }
-    let physical = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]).to_ascii_uppercase();
-    physical.strip_prefix(r"\\.\PHYSICALDRIVE")?.parse().ok()
+    disk_number(&physical_path(h).ok()?)
 }
 
 /// The disk number while the image is attached on this PC.
@@ -72,19 +69,22 @@ pub fn attach(path: &Path) -> Result<u32, String> {
         }
     };
     let sd = SecurityDescriptor::from_sddl(DEVICE_SDDL).map_err(|e| failed("the vault's device descriptor", &e))?;
-    unsafe {
-        let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = zeroed();
-        params.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
-        let code = AttachVirtualDisk(disk.raw(), sd.as_ptr(), ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, &params, std::ptr::null());
-        win32(code, "attach the vault")?;
-    }
-    match physical_number(&disk) {
-        Some(n) => Ok(n),
-        None => {
-            unsafe { DetachVirtualDisk(disk.raw(), DETACH_VIRTUAL_DISK_FLAG_NONE, 0) };
-            Err("The attached vault has no disk number.".into())
-        }
-    }
+    let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = zeroed();
+    params.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
+    // SAFETY: an open disk, a descriptor that is alive and version 1 of the parameters.
+    let code = unsafe {
+        AttachVirtualDisk(disk.raw(), sd.as_ptr(), ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, &params, std::ptr::null())
+    };
+    win32(code, "attach the vault")?;
+    physical_number(&disk).ok_or_else(|| {
+        detach_open(&disk);
+        "The attached vault has no disk number.".into()
+    })
+}
+
+fn detach_open(disk: &Handle) -> u32 {
+    // SAFETY: an open disk and plain values.
+    unsafe { DetachVirtualDisk(disk.raw(), DETACH_VIRTUAL_DISK_FLAG_NONE, 0) }
 }
 
 /// Takes the image off this PC; an image that isn't attached is left as it is.
@@ -93,17 +93,18 @@ pub fn detach(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     let h = open(path, VIRTUAL_DISK_ACCESS_DETACH, false).map_err(|c| format!("open the vault to detach it: Windows error {c}"))?;
-    win32(unsafe { DetachVirtualDisk(h.raw(), DETACH_VIRTUAL_DISK_FLAG_NONE, 0) }, "detach the vault")
+    win32(detach_open(&h), "detach the vault")
 }
 
-fn point(folder: &Path) -> Vec<u16> {
-    wide(&format!("{}\\", folder.display().to_string().trim_end_matches('\\')))
+fn point(folder: &Path) -> String {
+    format!("{}\\", folder.display().to_string().trim_end_matches('\\'))
 }
 
 /// The volume (`\\?\Volume{...}\`) mounted on `folder`, if one is.
 pub fn mounted_volume(folder: &Path) -> Option<String> {
     let mut buf = [0u16; 64];
-    if unsafe { GetVolumeNameForVolumeMountPointW(point(folder).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+    // SAFETY: a NUL-terminated path and a buffer valid for the length given.
+    if unsafe { GetVolumeNameForVolumeMountPointW(wide(&point(folder)).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } == 0 {
         return None;
     }
     Some(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]))
@@ -115,17 +116,11 @@ pub fn volume_exists(volume: &str) -> bool {
 }
 
 pub fn mount(folder: &Path, volume: &str) -> Result<(), String> {
-    if unsafe { SetVolumeMountPointW(point(folder).as_ptr(), wide(volume).as_ptr()) } == 0 {
-        return Err(format!("mount the vault on {}: {}", folder.display(), std::io::Error::last_os_error()));
-    }
-    Ok(())
+    set_mount_point(&point(folder), volume).map_err(|e| format!("mount the vault on {}: {e}", folder.display()))
 }
 
 pub fn unmount(folder: &Path) -> Result<(), String> {
-    if unsafe { DeleteVolumeMountPointW(point(folder).as_ptr()) } == 0 {
-        return Err(format!("unmount the vault from {}: {}", folder.display(), std::io::Error::last_os_error()));
-    }
-    Ok(())
+    delete_mount_point(&point(folder)).map_err(|e| format!("unmount the vault from {}: {e}", folder.display()))
 }
 
 pub fn is_reparse(path: &Path) -> bool {
@@ -136,6 +131,7 @@ pub fn is_reparse(path: &Path) -> bool {
 /// Windows' product type (GetProductInfo), e.g. 0x30 Pro, 0xA1 Pro for Workstations, 0x65 Home.
 pub fn product_type() -> u32 {
     let mut kind = 0u32;
+    // SAFETY: plain values and a u32 of ours; an unknown version of Windows leaves it 0, an undefined product.
     unsafe { windows_sys::Win32::System::SystemInformation::GetProductInfo(10, 0, 0, 0, &mut kind) };
     kind
 }
