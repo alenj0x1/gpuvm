@@ -94,7 +94,11 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
             return Err(e);
         }
         lower(process.raw());
-        ResumeThread(thread.raw());
+        if ResumeThread(thread.raw()) == u32::MAX {
+            let e = crate::win::last_error("ResumeThread");
+            TerminateProcess(process.raw(), 1);
+            return Err(e);
+        }
         while WaitForSingleObject(process.raw(), 0) != WAIT_OBJECT_0 {
             let (mut message, mut key, mut data) = (0u32, 0usize, std::ptr::null_mut());
             if GetQueuedCompletionStatus(port.raw(), &mut message, &mut key, &mut data, 250) == 0 || message != 6 {
@@ -105,7 +109,9 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
             }
         }
         let mut code = 0u32;
-        GetExitCodeProcess(process.raw(), &mut code);
+        if GetExitCodeProcess(process.raw(), &mut code) == 0 {
+            return Err(crate::win::last_error("GetExitCodeProcess"));
+        }
         Ok(code)
     }
 }
