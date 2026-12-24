@@ -57,9 +57,11 @@ fn pipe() -> Result<(Owned, Owned), (&'static str, String)> {
     inheritable_pipe(1 << 16).map_err(|e| ("internal", format!("pipe: {e}")))
 }
 
+/// What a pipe has now, up to 1 MiB: a program that never stops printing must not keep the caller from its timeout.
+/// False when nobody writes to it any more.
 fn drain(pipe: &Owned, out: &mut Vec<u8>, dropped: &mut usize) -> bool {
     let mut buf = [0u8; 65536];
-    loop {
+    for _ in 0..16 {
         let mut avail = 0u32;
         // SAFETY: a pipe's open reading end; it only writes `avail`, which outlives the call.
         if unsafe { PeekNamedPipe(pipe.raw(), None, 0, None, Some(&mut avail), None) }.is_err() {
@@ -78,6 +80,7 @@ fn drain(pipe: &Owned, out: &mut Vec<u8>, dropped: &mut usize) -> bool {
         out.extend_from_slice(&buf[..keep]);
         *dropped += n as usize - keep;
     }
+    true
 }
 
 pub fn exec_run(p: &Value, id: u64) -> CallResult {
@@ -247,7 +250,25 @@ pub fn exec_run(p: &Value, id: u64) -> CallResult {
 
 #[cfg(test)]
 mod tests {
-    use super::quote;
+    use super::*;
+
+    #[test]
+    fn a_program_that_never_stops_printing_is_read_in_parts() {
+        let (r, w) = pipe().unwrap();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut w = std::fs::File::from(w);
+            while w.write_all(&[b'x'; 65536]).is_ok() {}
+        });
+        let (mut out, mut dropped) = (Vec::new(), 0);
+        for _ in 0..50 {
+            assert!(drain(&r, &mut out, &mut dropped));
+        }
+        assert!(out.len() <= CAP && out.len() + dropped <= 50 * 16 * 65536);
+        drop(r);
+        writer.join().unwrap();
+    }
+
     #[test]
     fn quoting() {
         assert_eq!(quote("a"), "a");
