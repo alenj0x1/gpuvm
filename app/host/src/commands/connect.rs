@@ -497,18 +497,7 @@ fn viewer_paired(sandbox: &str, host_id: &str) -> bool {
 }
 
 fn profile_folder() -> Option<PathBuf> {
-    use windows_sys::Win32::UI::Shell::{FOLDERID_Profile, SHGetKnownFolderPath};
-    let mut raw: *mut u16 = std::ptr::null_mut();
-    // SAFETY: a known folder id; the returned string is freed with CoTaskMemFree.
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Profile, 0, std::ptr::null_mut(), &mut raw) };
-    let path = (hr == 0 && !raw.is_null()).then(|| {
-        // SAFETY: a NUL-terminated string from the shell.
-        let len = unsafe { (0..).take_while(|&i| *raw.add(i) != 0).count() };
-        PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) }))
-    });
-    // SAFETY: allocated by SHGetKnownFolderPath (null is allowed).
-    unsafe { windows_sys::Win32::System::Com::CoTaskMemFree(raw.cast()) };
-    path
+    crate::win::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile, None).ok().map(PathBuf::from)
 }
 
 // `path` below `base` as plain folder names, compared without case; None when it isn't under it.

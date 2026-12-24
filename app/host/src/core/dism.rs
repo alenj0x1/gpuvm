@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 
-use crate::win::wide;
+use crate::win::{text_of, wide};
 
 #[repr(C, packed)]
 struct DismImageInfo {
@@ -55,14 +55,6 @@ pub struct Image {
     pub default_language: u32,
 }
 
-unsafe fn text(p: *const u16) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-    String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
-}
-
 // A DateTime as PowerShell writes it inside a string: MM/dd/yyyy HH:mm:ss.
 fn when(t: &SYSTEMTIME) -> String {
     format!("{:02}/{:02}/{:04} {:02}:{:02}:{:02}", t.wMonth, t.wDay, t.wYear, t.wHour, t.wMinute, t.wSecond)
@@ -97,7 +89,7 @@ pub fn images(file: &str) -> Result<Vec<Image>, String> {
             let p = info.add(i);
             let langs = std::ptr::addr_of!((*p).language).read_unaligned();
             let n = std::ptr::addr_of!((*p).language_count).read_unaligned() as usize;
-            let languages = (0..n).map(|k| text(langs.add(k).read_unaligned())).collect();
+            let languages = (0..n).map(|k| text_of(langs.add(k).read_unaligned())).collect();
             let custom = std::ptr::addr_of!((*p).customized).read_unaligned();
             let (created, modified) = if custom.is_null() {
                 (String::new(), String::new())
@@ -106,7 +98,7 @@ pub fn images(file: &str) -> Result<Vec<Image>, String> {
             };
             out.push(Image {
                 index: std::ptr::addr_of!((*p).index).read_unaligned(),
-                name: text(std::ptr::addr_of!((*p).name).read_unaligned()),
+                name: text_of(std::ptr::addr_of!((*p).name).read_unaligned()),
                 size: std::ptr::addr_of!((*p).size).read_unaligned(),
                 architecture: std::ptr::addr_of!((*p).architecture).read_unaligned(),
                 version: format!("{}.{}.{}.{}", std::ptr::addr_of!((*p).major).read_unaligned(), std::ptr::addr_of!((*p).minor).read_unaligned(),

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 
 use crate::core::{json as js, paths, state};
-use crate::win::wide;
+use crate::win::{text_of, wide};
 
 pub struct FileSet {
     pub folders: Vec<String>,
@@ -58,11 +58,12 @@ fn save_cache(pnp: &str, version: &str, set: &FileSet) {
 
 unsafe extern "system" fn queued(context: *const core::ffi::c_void, notification: u32, param1: usize, _: usize) -> u32 {
     if notification == SPFILENOTIFY_QUEUESCAN_EX && param1 != 0 {
-        let paths = &*(param1 as *const FILEPATHS_W);
-        if !paths.Target.is_null() {
-            let len = (0..).take_while(|&i| *paths.Target.add(i) != 0).count();
-            let list = &mut *(context as *mut Vec<String>);
-            list.push(String::from_utf16_lossy(std::slice::from_raw_parts(paths.Target, len)));
+        // SAFETY: with this notification `param1` points at the paths of one file, valid during the call.
+        let target = unsafe { (*(param1 as *const FILEPATHS_W)).Target };
+        if !target.is_null() {
+            // SAFETY: `context` is the list `driver_targets` lends to the scan, which uses it nowhere else meanwhile; the
+            // path is NUL-terminated.
+            unsafe { (*(context as *mut Vec<String>)).push(text_of(target)) };
         }
     }
     0

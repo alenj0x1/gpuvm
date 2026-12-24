@@ -10,16 +10,7 @@ use crate::worker::{only, Args, Ctx};
 
 // One of the user's own folders (Downloads, Desktop), wherever they moved it.
 fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
-    let mut raw = std::ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
-    let out = (hr == 0 && !raw.is_null()).then(|| {
-        let len = (0..).take_while(|&i| unsafe { *raw.add(i) } != 0).count();
-        PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(raw, len) }))
-    });
-    unsafe { CoTaskMemFree(raw.cast()) };
-    out
+    crate::win::known_folder(id, None).ok().map(PathBuf::from)
 }
 
 pub fn platform(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
