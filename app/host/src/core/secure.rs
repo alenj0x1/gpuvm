@@ -1,22 +1,21 @@
 // Passwords kept in GpuVM's state files the way ConvertFrom-SecureString writes them: DPAPI for the current user over
 // the UTF-16 text, as lowercase hex. ConvertTo-SecureString reads them back.
 
-use windows_sys::Win32::Foundation::LocalFree;
+use std::io;
+
 use windows_sys::Win32::Security::Cryptography::*;
+use zeroize::Zeroizing;
+
+use crate::win::{wide, Local};
 
 pub fn protect(text: &str) -> Result<String, String> {
     let mut bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let input = CRYPT_INTEGER_BLOB { cbData: bytes.len() as u32, pbData: bytes.as_mut_ptr() };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    let description = crate::win::wide("");
-    let ok = unsafe { CryptProtectData(&input, description.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) };
+    let protected = dpapi_protect(&bytes, Some(""), &[], CRYPTPROTECT_UI_FORBIDDEN);
     bytes.iter_mut().for_each(|b| *b = 0);
-    if ok == 0 {
-        return Err(crate::win::last_error("CryptProtectData"));
+    match protected {
+        Ok(p) => Ok(crate::wire::hex(&p)),
+        Err(e) => Err(crate::win::failed("CryptProtectData", &e)),
     }
-    let hex = crate::wire::hex(unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) });
-    unsafe { LocalFree(output.pbData.cast()) };
-    Ok(hex)
 }
 
 pub fn unprotect(hex: &str) -> Result<String, String> {
@@ -24,18 +23,61 @@ pub fn unprotect(hex: &str) -> Result<String, String> {
         return Err("The saved password can't be read.".into());
     }
     let data: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    if unsafe { CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output) } == 0 {
+    let Ok(plain) = dpapi_unprotect(&data, &[]) else {
         return Err("The saved password can't be read.".into());
-    }
-    let plain = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) };
+    };
     let units: Vec<u16> = plain.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    unsafe {
-        std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
-        LocalFree(output.pbData.cast());
-    }
     Ok(String::from_utf16_lossy(&units))
+}
+
+/// `data` encrypted by Windows for the current user, or for this PC with `CRYPTPROTECT_LOCAL_MACHINE` in `flags`. The
+/// same `entropy` (none when empty) opens it again.
+pub fn dpapi_protect(data: &[u8], description: Option<&str>, entropy: &[u8], flags: u32) -> io::Result<Zeroizing<Vec<u8>>> {
+    let description = description.map(wide);
+    let description = description.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+    let (data, entropy) = (lent(data)?, lent(entropy)?);
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    // SAFETY: a NUL-terminated text or null, and blobs over slices alive during the call, which it only reads.
+    let ok = unsafe { CryptProtectData(&data, description, optional(&entropy), std::ptr::null(), std::ptr::null(), flags, &mut out) };
+    // SAFETY: `out` is as the call left it.
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { taken(out) }) }
+}
+
+/// What `dpapi_protect` encrypted.
+pub fn dpapi_unprotect(data: &[u8], entropy: &[u8]) -> io::Result<Zeroizing<Vec<u8>>> {
+    let (data, entropy) = (lent(data)?, lent(entropy)?);
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    // SAFETY: blobs over slices alive during the call, which it only reads; no description is asked for.
+    let ok = unsafe { CryptUnprotectData(&data, std::ptr::null_mut(), optional(&entropy), std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out) };
+    // SAFETY: `out` is as the call left it.
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { taken(out) }) }
+}
+
+/// A blob over `data`, for a call that only reads it.
+fn lent(data: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
+    let len = u32::try_from(data.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    Ok(CRYPT_INTEGER_BLOB { cbData: len, pbData: data.as_ptr().cast_mut() })
+}
+
+fn optional(blob: &CRYPT_INTEGER_BLOB) -> *const CRYPT_INTEGER_BLOB {
+    if blob.cbData == 0 { std::ptr::null() } else { blob }
+}
+
+/// A copy of what DPAPI gave; its own memory is wiped and freed.
+///
+/// # Safety
+/// `out` is what a successful DPAPI call wrote, not freed yet.
+unsafe fn taken(out: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
+    // SAFETY: the caller promises LocalFree's memory that nobody else frees.
+    let memory = unsafe { Local::new(out.pbData) };
+    if memory.as_ptr().is_null() {
+        return Zeroizing::default();
+    }
+    // SAFETY: `cbData` bytes that DPAPI wrote, only ours until `memory` is dropped.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(memory.as_ptr(), out.cbData as usize) };
+    let copy = Zeroizing::new(bytes.to_vec());
+    zeroize::Zeroize::zeroize(bytes);
+    copy
 }
 
 // New-RandomPassword: 24 characters from an alphabet without look-alikes.
@@ -99,6 +141,16 @@ mod tests {
         let p = random_password();
         assert_eq!(p.len(), 24);
         assert!(!p.contains(['l', 'I', 'O', '0', '1']));
+    }
+
+    #[test]
+    fn dpapi_opens_only_what_it_protected_with_the_same_entropy() {
+        for data in [&b"secret"[..], &[7; 32], &[]] {
+            let protected = dpapi_protect(data, None, b"gpuvm", CRYPTPROTECT_UI_FORBIDDEN).unwrap();
+            assert_eq!(*dpapi_unprotect(&protected, b"gpuvm").unwrap(), data);
+            assert!(dpapi_unprotect(&protected, b"other").is_err() && dpapi_unprotect(&protected, &[]).is_err());
+        }
+        assert!(dpapi_unprotect(b"not protected", &[]).is_err());
     }
 
     #[test]

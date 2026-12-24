@@ -14,11 +14,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Cryptography::*;
+use windows_sys::Win32::Security::Cryptography::{CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN};
 use windows_sys::Win32::System::Registry::*;
 
 use crate::creation::By;
 use crate::core::plain::{hidden as hidden_char, plain as clean};
+use crate::core::secure::{dpapi_protect, dpapi_unprotect};
 use crate::hv::{self, Sock};
 use crate::server::log;
 use crate::win::{failed, open_process_for, wide, AsClient, Handle, LocalText, SecurityDescriptor};
@@ -133,16 +134,7 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     }
     let dir = agents_dir().join(vm_id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let input = CRYPT_INTEGER_BLOB { cbData: 32, pbData: secret.as_ptr() as *mut u8 };
-    let entropy = CRYPT_INTEGER_BLOB { cbData: SECRET_ENTROPY.len() as u32, pbData: SECRET_ENTROPY.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    if unsafe {
-        CryptProtectData(&input, std::ptr::null(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN, &mut output)
-    } == 0 {
-        return Err(crate::win::last_error("CryptProtectData"));
-    }
-    let protected = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-    unsafe { LocalFree(output.pbData.cast()) };
+    let protected = dpapi_protect(secret, None, SECRET_ENTROPY, CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN).map_err(|e| failed("CryptProtectData", &e))?;
     let sd = SecurityDescriptor::from_sddl("O:SYD:P(A;;FA;;;SY)").map_err(|e| failed("SDDL", &e))?;
     let temp = dir.join("secret.new");
     let _ = std::fs::remove_file(&temp);
@@ -206,21 +198,8 @@ pub fn unregister(vm_id: &str) -> Result<bool, String> {
 
 fn load_secret(vm_id: &str) -> Result<[u8; 32], String> {
     let data = std::fs::read(agents_dir().join(vm_id).join("secret")).map_err(|e| format!("secret: {e}"))?;
-    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
-    let entropy = CRYPT_INTEGER_BLOB { cbData: SECRET_ENTROPY.len() as u32, pbData: SECRET_ENTROPY.as_ptr() as *mut u8 };
-    let mut output = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    let ok = unsafe {
-        CryptUnprotectData(&input, std::ptr::null_mut(), &entropy, std::ptr::null(), std::ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut output)
-    };
-    if ok == 0 {
-        return Err(crate::win::last_error("CryptUnprotectData"));
-    }
-    let plain = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
-    unsafe {
-        std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
-        LocalFree(output.pbData.cast());
-    }
-    plain.try_into().map_err(|_| "secret: not 32 bytes".to_string())
+    let plain = dpapi_unprotect(&data, SECRET_ENTROPY).map_err(|e| failed("CryptUnprotectData", &e))?;
+    plain.as_slice().try_into().map_err(|_| "secret: not 32 bytes".to_string())
 }
 
 pub fn register_service_id() -> Result<(), String> {
