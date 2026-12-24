@@ -130,15 +130,7 @@ unsafe fn read(hwnd: HWND) -> Option<Payload> {
             return None;
         }
         if IsClipboardFormatAvailable(CF_HDROP as u32) != 0 {
-            let drop = GetClipboardData(CF_HDROP as u32) as HDROP;
-            let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
-            let mut files = Vec::new();
-            for i in 0..count.min(1000) {
-                let len = DragQueryFileW(drop, i, std::ptr::null_mut(), 0) as usize;
-                let mut buf = vec![0u16; len + 1];
-                DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32);
-                files.push(String::from_utf16_lossy(&buf[..len]));
-            }
+            let files = files_of(GetClipboardData(CF_HDROP as u32) as HGLOBAL);
             return (!files.is_empty()).then_some(Payload::Files(files));
         }
         let png = RegisterClipboardFormatW(wide("PNG").as_ptr());
@@ -164,6 +156,48 @@ unsafe fn read(hwnd: HWND) -> Option<Payload> {
     })();
     CloseClipboard();
     payload
+}
+
+/// The files a CF_HDROP block lists, at most 1000.
+///
+/// # Safety
+/// `block` is null or a global block nobody frees or changes during the call.
+pub(crate) unsafe fn files_of(block: HGLOBAL) -> Vec<String> {
+    // SAFETY: the caller's block.
+    if !unsafe { global_bytes(block) }.is_some_and(|bytes| whole_file_list(&bytes)) {
+        return Vec::new();
+    }
+    let drop = block as HDROP;
+    // SAFETY: a block whose list ends inside it, just checked; no buffer, so it only counts.
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0) };
+    (0..count.min(1000))
+        .map(|i| {
+            // SAFETY: the same block; no buffer, so it only answers the length without the NUL.
+            let len = unsafe { DragQueryFileW(drop, i, std::ptr::null_mut(), 0) } as usize;
+            let mut buf = vec![0u16; len + 1];
+            // SAFETY: the same block, and a buffer of the length given, in characters.
+            unsafe { DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32) };
+            String::from_utf16_lossy(&buf[..len])
+        })
+        .collect()
+}
+
+// Another program wrote the block, and DragQueryFileW is given no size: it reads names until an empty one, which has
+// to come before the block ends.
+fn whole_file_list(block: &[u8]) -> bool {
+    let number = |at: usize| block.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    // DROPFILES: where the names start, a point and its flag, and whether the names are UTF-16.
+    let (Some(start), Some(wide)) = (number(0), number(16)) else { return false };
+    let Some(names) = block.get(start as usize..) else { return false };
+    let mut after_nul = true;
+    for unit in names.chunks_exact(if wide != 0 { 2 } else { 1 }) {
+        let nul = unit.iter().all(|&b| b == 0);
+        if nul && after_nul {
+            return true;
+        }
+        after_nul = nul;
+    }
+    false
 }
 
 fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
@@ -426,6 +460,60 @@ pub fn copy_secret(mut text: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file_list(start: u32, wide: bool, names: &[u8]) -> Vec<u8> {
+        let mut block = start.to_le_bytes().to_vec();
+        block.extend([0; 12]);
+        block.extend(u32::from(wide).to_le_bytes());
+        block.extend(names);
+        block
+    }
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn a_list_of_files_that_never_ends_is_refused() {
+        assert!(whole_file_list(&file_list(20, true, &utf16("C:/a.txt\0C:/b.txt\0\0"))));
+        assert!(whole_file_list(&file_list(20, false, b"C:/a.txt\0\0")));
+        assert!(whole_file_list(&file_list(20, true, &utf16("\0"))), "no files");
+        for (block, why) in [
+            (file_list(20, true, &utf16("C:/a.txt\0")), "no empty name at the end"),
+            (file_list(20, true, &utf16("C:/a.txt")), "no NUL"),
+            (file_list(20, false, b"C:/a.txt\0"), "no empty name at the end, in ANSI"),
+            (file_list(20, true, &[]), "no names"),
+            (file_list(4096, true, &utf16("C:/a.txt\0\0")), "starts past the end"),
+            (file_list(u32::MAX, true, &utf16("C:/a.txt\0\0")), "starts far past the end"),
+            (vec![20, 0, 0, 0], "cut short"),
+        ] {
+            assert!(!whole_file_list(&block), "{why}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_block_are_read() {
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
+        let read = |bytes: &[u8]| {
+            // SAFETY: a new block, filled up to its size while it is locked, used only here and freed once.
+            unsafe {
+                let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+                let to = GlobalLock(block) as *mut u8;
+                assert!(!to.is_null());
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+                GlobalUnlock(block);
+                let files = files_of(block);
+                GlobalFree(block);
+                files
+            }
+        };
+        assert_eq!(read(&file_list(20, true, &utf16("C:/año.txt\0C:/b\0\0"))), ["C:/año.txt", "C:/b"]);
+        assert_eq!(read(&file_list(20, false, b"C:/a.txt\0\0")), ["C:/a.txt"]);
+        assert!(read(&file_list(20, true, &[b'a'; 400])).is_empty());
+        // SAFETY: a null block is refused before it is used.
+        assert!(unsafe { files_of(std::ptr::null_mut()) }.is_empty());
+    }
 
     fn dib(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
         let mut dib = Vec::new();

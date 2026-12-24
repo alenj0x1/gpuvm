@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{HWND, POINTL};
-use windows_sys::Win32::System::Com::{FORMATETC, STGMEDIUM};
+use windows_sys::Win32::System::Com::{FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop, ReleaseStgMedium, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
-use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowLongPtrW, RegisterClassW, SetLayeredWindowAttributes,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOP, LWA_ALPHA, MSG, SWP_NOACTIVATE,
@@ -366,20 +366,13 @@ unsafe fn paths_of(data: *mut c_void) -> Vec<String> {
     type GetData = unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> i32;
     let vtbl = *(data as *const *const usize);
     let get_data: GetData = std::mem::transmute(*vtbl.add(3));
-    let format = FORMATETC { cfFormat: CF_HDROP, ptd: std::ptr::null_mut(), dwAspect: 1, lindex: -1, tymed: 1 };
+    let format = FORMATETC { cfFormat: CF_HDROP, ptd: std::ptr::null_mut(), dwAspect: 1, lindex: -1, tymed: TYMED_HGLOBAL as u32 };
     let mut medium: STGMEDIUM = std::mem::zeroed();
     if get_data(data, &format, &mut medium) != 0 {
         return Vec::new();
     }
-    let drop = medium.u.hGlobal as HDROP;
-    let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0).min(1000);
-    let mut paths = Vec::new();
-    for i in 0..count {
-        let len = DragQueryFileW(drop, i, std::ptr::null_mut(), 0) as usize;
-        let mut buf = vec![0u16; len + 1];
-        DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32);
-        paths.push(String::from_utf16_lossy(&buf[..len]));
-    }
+    // Whatever was asked for, the source chooses what it answers: only this kind holds a block.
+    let paths = if medium.tymed == TYMED_HGLOBAL as u32 { crate::clipboard::files_of(medium.u.hGlobal) } else { Vec::new() };
     ReleaseStgMedium(&mut medium);
     paths
 }
