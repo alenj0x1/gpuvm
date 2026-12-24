@@ -206,11 +206,7 @@ fn take(vm: &str, name: &str) -> Result<(PathBuf, &'static str), String> {
         return Err("zone".into());
     }
     // The viewer's copy is deleted through the handle that was read (the same file, whatever its name says now).
-    let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: valid handle opened with DELETE access; the struct outlives the call.
-    unsafe {
-        SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, &mut disposition as *mut _ as _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32);
-    }
+    delete_through(&file);
     let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
     recent.push(target.clone());
     let excess = recent.len().saturating_sub(RECENT_MAX);
@@ -293,12 +289,16 @@ fn into_vault(app: &AppHandle, vm: &str, name: &str, msg: &Value) {
     }
 }
 
-fn delete_through(file: &std::fs::File) {
-    let mut disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: valid handle opened with DELETE access; the struct outlives the call.
-    unsafe {
-        SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, &mut disposition as *mut _ as _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32);
+// Said when Windows refuses: the viewer's unprotected copy is still there.
+fn delete_through(file: &std::fs::File) -> bool {
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let size = std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32;
+    // SAFETY: an open file, and the structure this kind of information asks for, with its size.
+    let deleted = unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo, (&raw const disposition).cast(), size) } != 0;
+    if !deleted {
+        crate::diag::log_error("capture", &format!("the viewer's copy couldn't be deleted: {}", std::io::Error::last_os_error()));
     }
+    deleted
 }
 
 /// A locked machine: its last capture is forgotten, and when its viewer isn't open the unclaimed and partial capture
@@ -502,6 +502,22 @@ pub fn capture_open_folder(video: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_windows_wont_delete_is_told_apart() {
+        let path = std::env::temp_dir().join(format!("gpuvm-delete-{}.png", std::process::id()));
+        std::fs::write(&path, b"png").unwrap();
+        let read_only = |on: bool| {
+            let mut to = std::fs::metadata(&path).unwrap().permissions();
+            to.set_readonly(on);
+            std::fs::set_permissions(&path, to).unwrap();
+        };
+        read_only(true);
+        assert!(!delete_through(&open_no_follow(&path).unwrap()));
+        read_only(false);
+        assert!(delete_through(&open_no_follow(&path).unwrap()));
+        assert!(!path.exists());
+    }
 
     #[test]
     fn the_viewer_gets_a_language_it_speaks() {
