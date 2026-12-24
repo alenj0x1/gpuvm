@@ -1,0 +1,12 @@
+# cargo nextest run: as in app/host, every test in its own process, and a stuck one never blocks the run.
+# Outside guest\, as the build (.cargo/config.toml): the installer ships guest\ as is.
+[store]
+dir = "../../app/guest-agent-target/nextest"
+
+[profile.default]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.default.junit]
+path = "junit.xml"

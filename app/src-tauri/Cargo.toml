@@ -60,6 +60,10 @@ windows = { version = "0.62.2", features = ["UI_Notifications", "Data_Xml_Dom", 
 [dev-dependencies]
 insta = { version = "1", features = ["json"] }
 
+[lints.clippy]
+# Every unsafe block says why it is sound.
+undocumented_unsafe_blocks = "deny"
+
 [profile.release]
 codegen-units = 1
 lto = true

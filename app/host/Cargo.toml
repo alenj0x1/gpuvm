@@ -71,6 +71,10 @@ fake-platform = []
 proptest = "1"
 proptest-state-machine = "0.3"
 
+[lints.clippy]
+# Every unsafe block says why it is sound.
+undocumented_unsafe_blocks = "deny"
+
 [profile.release]
 codegen-units = 1
 lto = true

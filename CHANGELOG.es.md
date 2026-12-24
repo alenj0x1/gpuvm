@@ -19,6 +19,18 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - El filtro que impide a las máquinas con red compartida llegar a las otras direcciones de esta PC se revisa cada minuto, y no solo cuando cambia una dirección.
 - Cualquier programa de esta PC podía impedir que se encendieran las máquinas aisladas si tomaba el nombre del candado de red de GpuVM. Ahora el candado es un archivo que solo Windows y los administradores pueden tocar.
 - La carpeta de GpuVM también se recupera para los administradores cuando sus permisos tienen una entrada que GpuVM no puede leer o que se aplica con una condición.
+- Encender o apagar una máquina podía esperar hasta cinco minutos, o no esperar a otra, cuando otro programa de este equipo había tomado el nombre del candado de encendido de GpuVM. Ahora también es un archivo protegido.
+- La configuración de una máquina podía perderse si Windows fallaba a mitad de guardarla. Ahora se intenta de nuevo, y la copia nueva nunca se borra cuando es la única que queda.
+- Copiar el disco de una plantilla, o aplicar Windows en uno, podía darse por terminado cuando una escritura quedaba corta o no se podía leer su resultado. Ahora es un error.
+- **Plataforma de máquina virtual** podía quedarse en «Desconocido» hasta reiniciar el servicio después de leer las imágenes de un ISO, y los monitores podían salir vacíos mientras se conectaba uno.
+- El puntero retenido dentro de la imagen podía quedarse ahí después de un aviso de administrador, o con la imagen en parte fuera de la pantalla.
+- Un comando que un agente corre en una máquina siempre responde a tiempo, y al agotarse el tiempo termina todo lo que el comando inició. Un programa que no dejaba de escribir, o que dejaba otro abierto, podía hacerlo esperar para siempre.
+
+### Seguridad
+- Dentro de las máquinas, el agente de GpuVM nunca inicia su ayudante de sesión para un administrador cuando Windows no puede decir quién inició sesión, nunca sigue un enlace al leer o escribir un archivo para el servicio, y no deja copias de una contraseña en la memoria. Las máquinas reciben el agente nuevo (0.7.1) la próxima vez que GpuVM lo actualiza.
+- El bloqueo de máquinas no deja copias sueltas de una contraseña o clave de recuperación en la memoria, y una respuesta que BitLocker no da es un error: un bloqueo que no se podía leer contaba como abierto.
+- El inicio de sesión de Sunshine no se envía cuando Windows no puede comprobar su certificado.
+- Se rechazan los archivos que suelta un programa que oculta quién es, y una lista de archivos copiada o soltada se comprueba antes de que Windows la lea.
 
 ### Seguridad
 - Los programas del instalador ya no llevan dentro las carpetas de la PC que los compiló.

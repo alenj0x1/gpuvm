@@ -19,6 +19,18 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - The filter that keeps shared machines off this PC's other addresses is checked every minute, and not only when an address changes.
 - Any program of this PC could keep the isolated machines from starting by taking the name of GpuVM's network lock. The lock is now a file only Windows and administrators can touch.
 - GpuVM's folder is also taken back for administrators when its permissions have an entry GpuVM can't read or that applies with a condition.
+- Starting or turning off a machine could wait up to five minutes, or not wait for another one, when another program of this PC had taken the name of GpuVM's power lock. It is a protected file too now.
+- A machine's settings could be lost if Windows failed halfway while saving them. The save is tried again, and the new copy is never deleted when it is the only one left.
+- Copying a template's disk, or applying Windows to one, could pass for finished when a write fell short or its result couldn't be read. It is an error now.
+- **Virtual Machine Platform** could stay "Unknown" until the service restarted after an ISO's images were read, and the monitors could come out empty while one was being connected.
+- The pointer kept inside the picture could stay there after an administrator's question, or with the picture partly outside the screen.
+- A command an agent runs in a machine always answers in its time, and a timeout ends everything the command started. A program that never stopped printing, or that left another one running, could keep it waiting for ever.
+
+### Security
+- Inside the machines, GpuVM's agent never starts its session helper for an administrator when Windows can't say who is signed in, never follows a link when it reads or writes a file for the service, and leaves no copy of a password in memory. Machines get the new agent (0.7.1) the next time GpuVM updates it.
+- The machine lock leaves no loose copies of a password or recovery key in memory, and an answer BitLocker doesn't give is an error: a lock that couldn't be read counted as open.
+- Sunshine's login isn't sent when Windows can't check its certificate.
+- Files dropped by a program that hides who it is are refused, and a copied or dropped list of files is checked before Windows reads it.
 
 ### Security
 - The programs in the installer no longer carry the folders of the PC that built them.

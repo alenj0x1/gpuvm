@@ -1,6 +1,6 @@
 """Runs GpuVM's test layers and records which commit passed them.
 
-    python tests/layers.py                 # ui, host and app: a few minutes, nothing installed, the PC stays usable
+    python tests/layers.py                 # ui, host, app and agent: a few minutes, nothing installed, the PC stays usable
     python tests/layers.py --only ui       # one layer, recorded on its own for this commit
     python tests/layers.py --repeat 10     # each layer ten times in a row: the confidence check for a new layer
 
@@ -8,6 +8,7 @@ Layers:
     ui    the production UI in Edge against a fake service (Playwright, app/tests/ui)
     host  the service against an in-memory Hyper-V (cargo nextest --features fake-platform, app/host)
     app   the app crate: agents, MCP contract, viewer state (cargo nextest, app/src-tauri)
+    agent the program that runs inside the machines (cargo nextest, guest/agent)
     real  the short run on real machines (tests/real), recorded by its own runner
 
 A layer is recorded in tests/.layers-pass.json only when it passed with no failure and no flaky test, on a commit
@@ -29,8 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 STAMP = ROOT / "tests" / ".layers-pass.json"
-FAST = ("ui", "host", "app")
-REQUIRED = ("ui", "host", "app", "real")
+FAST = ("ui", "host", "app", "agent")
+REQUIRED = (*FAST, "real")
 # Every child runs below normal priority, so the person keeps a responsive PC while the layers build and run.
 LOW = subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
 
@@ -72,8 +73,12 @@ def ui(repeat: int, jobs: int, run_id: str) -> dict:
     return {**result, "ok": code == 0 and not s["unexpected"] and not s["flaky"] and s["expected"] > 0, "report": report.relative_to(ROOT).as_posix()}
 
 
-def nextest(crate: Path, repeat: int, jobs: int, features: list[str], env: dict | None = None) -> dict:
-    junit = crate / "target" / "nextest" / "default" / "junit.xml"
+def nextest(crate: Path, repeat: int, jobs: int, features: list[str], env: dict | None = None, target: Path | None = None) -> dict:
+    """The crate's tests, after its lints: clippy fails on what [lints] denies, an unsafe block without its reason above all."""
+    code, _ = run(["cargo", "clippy", "--all-targets", "-j", str(jobs), *features], crate, env)
+    if code != 0:
+        return {"ok": False, "error": "clippy"}
+    junit = (target or crate / "target") / "nextest" / "default" / "junit.xml"
     totals = {"passed": 0, "failed": 0, "flaky": 0, "skipped": 0}
     for _ in range(repeat):
         junit.unlink(missing_ok=True)
@@ -106,7 +111,12 @@ def app(repeat: int, jobs: int, _: str) -> dict:
     return nextest(APP / "src-tauri", repeat, jobs, [], {"TAURI_CONFIG": json.dumps(config)})
 
 
-LAYERS = {"ui": ui, "host": host, "app": app}
+def agent(repeat: int, jobs: int, _: str) -> dict:
+    # Its target folder is outside guest/, which the installer ships as is (guest/agent/.cargo/config.toml).
+    return nextest(ROOT / "guest" / "agent", repeat, jobs, [], target=APP / "guest-agent-target")
+
+
+LAYERS = {"ui": ui, "host": host, "app": app, "agent": agent}
 
 
 def load_stamp(head: str) -> dict:

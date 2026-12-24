@@ -60,6 +60,9 @@ jobs:
             crate: app/host
           - layer: app
             crate: app/src-tauri
+          - layer: agent
+            crate: guest/agent
+            target: app/guest-agent-target
     name: ${{ matrix.layer }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -74,7 +77,7 @@ jobs:
       - name: Install Rust and nextest
         shell: pwsh
         run: |
-          rustup toolchain install $env:RUST_VERSION --profile minimal --no-self-update
+          rustup toolchain install $env:RUST_VERSION --profile minimal --component clippy --no-self-update
           rustup default $env:RUST_VERSION
           $zip = "$env:RUNNER_TEMP\nextest.zip"
           $name = "cargo-nextest-$env:NEXTEST_VERSION"
@@ -87,7 +90,7 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ${{ matrix.crate }}/target
+            ${{ matrix.target || format('{0}/target', matrix.crate) }}
           key: rust-${{ matrix.layer }}-${{ env.RUST_VERSION }}-${{ hashFiles(format('{0}/Cargo.lock', matrix.crate)) }}
           restore-keys: rust-${{ matrix.layer }}-${{ env.RUST_VERSION }}-
       - run: python tests/layers.py --only ${{ matrix.layer }} --jobs 4
@@ -98,5 +101,5 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ${{ matrix.crate }}/target
+            ${{ matrix.target || format('{0}/target', matrix.crate) }}
           key: ${{ steps.cache.outputs.cache-primary-key }}

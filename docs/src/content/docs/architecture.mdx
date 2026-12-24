@@ -21,7 +21,7 @@ import { adminPrompt, architecture, hcs, viewer } from '../../diagrams';
 | `streaming/components.json` | Versions, URLs and SHA-256 of the streaming components and ViGEmBus. |
 | `viewer/` | Build of GpuVM's viewer, from the separate [`gpuvm-viewer`](https://github.com/alenj0x1/gpuvm-viewer) repository (not tracked here); the installer bundles it. |
 | `labs/` | [Labs](/docs/labs/). |
-| `tests/` | The test layers: `layers.py` runs the interface on sample data (`app/tests/ui`), the service on a fake Hyper-V and the app's MCP contract; `real/` runs the installed app on real machines. |
+| `tests/` | The test layers: `layers.py` runs the interface on sample data (`app/tests/ui`), the service on a fake Hyper-V, the app's MCP contract and the agent that runs inside the machines; `real/` runs the installed app on real machines. |
 
 ## The service's commands
 
@@ -191,7 +191,7 @@ A machine with a [password lock](/docs/lock/) keeps its folder (disk, restore po
 ## Tests
 
 ```powershell
-python tests/layers.py                 # the three fast layers: ui, host and app
+python tests/layers.py                 # the four fast layers: ui, host, app and agent
 python tests/layers.py --repeat 10     # each one ten times in a row
 pwsh -File tests/real/run.ps1          # the installed app on real machines (elevated)
 ```
@@ -201,7 +201,10 @@ pwsh -File tests/real/run.ps1          # the installed app on real machines (ele
 | `ui` | The production interface in Edge with Playwright (`app/tests/ui`) | The service, with a fake that keeps a whole PC's machines in memory |
 | `host` | The service's tests with `--features fake-platform` (`app/host`) | Hyper-V's Host Compute Service, networks and disks, in memory |
 | `app` | The app crate's tests (`app/src-tauri`): agents, the MCP contract, the viewer's state | The service, with a fake broker |
+| `agent` | The tests of the program that runs inside the machines (`guest/agent`) | Nothing: they run on this PC, without a machine |
 | `real` | `tests/real/run.ps1`: GPU partitioning, the viewer, real mouse and keys, Windows' notifications and administrator prompt, restore points, the network | Nothing: one GPU machine and one small kept machine, deleted at the end |
+
+The Rust layers start with `cargo clippy`, which refuses, among others, an `unsafe` block that doesn't say why it is sound.
 
 A layer counts only when it passed with no failure and no flaky test, on a commit with no uncommitted changes (`tests/.layers-pass.json`). `scripts/release.py` refuses a commit that lacks any layer or that still has a test marked as a known app bug.
 
