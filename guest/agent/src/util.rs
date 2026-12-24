@@ -1,6 +1,8 @@
 use std::io::Write;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+use windows::core::PCWSTR;
+use windows::Win32::System::Registry::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -95,19 +97,25 @@ macro_rules! logf {
     ($($a:tt)*) => { $crate::util::log(&format!($($a)*)) };
 }
 
-pub fn reg_hklm(key: &str, value: &str) -> Option<String> {
-    use windows::core::PCWSTR;
-    use windows::Win32::System::Registry::*;
-    let k = wide(key);
-    let v = wide(value);
-    let mut buf = vec![0u16; 512];
-    let mut len = (buf.len() * 2) as u32;
+/// A value under HKLM of one of the types allowed, when it fits in `max` UTF-16 units, its NUL included.
+pub fn reg_read(key: &str, value: &str, types: REG_ROUTINE_FLAGS, max: usize) -> Option<(REG_VALUE_TYPE, Vec<u16>)> {
+    let (k, v) = (wide(key), wide(value));
+    let mut buf = vec![0u16; max];
+    let mut len = (max * 2) as u32;
     let mut ty = REG_VALUE_TYPE::default();
-    unsafe {
-        RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_REG_SZ | RRF_RT_REG_DWORD, Some(&mut ty), Some(buf.as_mut_ptr() as *mut _), Some(&mut len))
-            .ok()
-            .ok()?;
-    }
+    // SAFETY: NUL-terminated names, and a buffer valid for the size given, in bytes.
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), types, Some(&mut ty), Some(buf.as_mut_ptr().cast()), Some(&mut len)) }.ok().ok()?;
+    Some((ty, buf))
+}
+
+pub fn reg_delete(key: &str, value: &str) -> windows::core::Result<()> {
+    let (k, v) = (wide(key), wide(value));
+    // SAFETY: NUL-terminated names that outlive the call.
+    unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr())) }.ok()
+}
+
+pub fn reg_hklm(key: &str, value: &str) -> Option<String> {
+    let (ty, buf) = reg_read(key, value, RRF_RT_REG_SZ | RRF_RT_REG_DWORD, 512)?;
     if ty == REG_DWORD {
         return Some(u32::from_le_bytes([buf[0] as u8, (buf[0] >> 8) as u8, buf[1] as u8, (buf[1] >> 8) as u8]).to_string());
     }
@@ -127,22 +135,22 @@ pub fn os_info() -> (String, String) {
         build,
         reg_hklm(CV, "UBR").unwrap_or_default()
     );
-    let lang = unsafe {
-        use windows::Win32::Globalization::*;
-        let lcid = GetUserDefaultUILanguage() as u32;
-        let mut b = [0u16; 85];
-        let n = LCIDToLocaleName(lcid, Some(&mut b), 0);
-        if n > 0 { wstr(&b) } else { String::new() }
-    };
-    (os, lang)
+    (os, ui_language())
+}
+
+fn ui_language() -> String {
+    use windows::Win32::Globalization::*;
+    let mut b = [0u16; 85];
+    // SAFETY: a buffer passed with its length; the language is a plain value.
+    let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, Some(&mut b), 0) };
+    if n > 0 { wstr(&b) } else { String::new() }
 }
 
 pub fn random<const N: usize>() -> [u8; N] {
     use windows::Win32::Security::Cryptography::*;
     let mut b = [0u8; N];
-    unsafe {
-        BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG).ok().expect("BCryptGenRandom");
-    }
+    // SAFETY: a buffer passed with its length; the flag asks for the system's generator, so no provider is needed.
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().expect("BCryptGenRandom");
     b
 }
 
@@ -152,5 +160,14 @@ mod tests {
     fn log_lines_cant_be_forged() {
         assert_eq!(super::escape_controls("a\nb\r\u{1b}[31m"), "a\\u000ab\\u000d\\u001b[31m");
         assert_eq!(super::escape_controls("ñ ok"), "ñ ok");
+    }
+
+    #[test]
+    fn texts_and_numbers_are_read_from_the_registry() {
+        let cv = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        assert!(super::reg_hklm(cv, "CurrentBuild").unwrap().parse::<u32>().unwrap() >= 10240);
+        assert_eq!(super::reg_hklm(cv, "CurrentMajorVersionNumber").as_deref(), Some("10"));
+        assert_eq!(super::reg_hklm(cv, "gpuvm-no-such-value"), None);
+        assert!(super::reg_read(cv, "CurrentBuild", super::RRF_RT_REG_SZ, 2).is_none(), "it doesn't fit");
     }
 }

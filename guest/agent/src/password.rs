@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{HANDLE, NTSTATUS};
 use windows::Win32::NetworkManagement::NetManagement::{NetApiBufferFree, NetUserChangePassword, NetUserGetInfo};
 use windows::Win32::Security::Authentication::Identity::{
     LsaClose, LsaFreeMemory, LsaNtStatusToWinError, LsaOpenPolicy, LsaRetrievePrivateData, LsaStorePrivateData, LSA_HANDLE,
@@ -15,6 +15,7 @@ use windows::Win32::Security::{LogonUserW, LOGON32_LOGON_NETWORK, LOGON32_PROVID
 
 use crate::sys::Reply;
 use crate::util::wide;
+use crate::win::Owned;
 
 const WINLOGON: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 // Where GpuVM's agent installer keeps the sign-in it replaced (guest/agent/install.ps1), to give it back later.
@@ -52,9 +53,7 @@ pub fn wipe_value(v: &mut Value) {
     match v {
         Value::String(s) => {
             // SAFETY: zeros keep the string valid UTF-8.
-            for b in unsafe { s.as_bytes_mut() } {
-                unsafe { std::ptr::write_volatile(b, 0) };
-            }
+            wipe(unsafe { s.as_bytes_mut() })
         }
         Value::Array(a) => a.iter_mut().for_each(wipe_value),
         Value::Object(o) => o.values_mut().for_each(wipe_value),
@@ -62,9 +61,10 @@ pub fn wipe_value(v: &mut Value) {
     }
 }
 
-fn wipe(w: &mut [u16]) {
+fn wipe<T: Copy + From<u8>>(w: &mut [T]) {
     for c in w.iter_mut() {
-        unsafe { std::ptr::write_volatile(c, 0) };
+        // SAFETY: an exclusive reference to one item; volatile, so the write stays even if nobody reads it later.
+        unsafe { std::ptr::write_volatile(c, 0.into()) };
     }
 }
 
@@ -74,19 +74,21 @@ fn computer() -> Vec<u16> {
 
 fn signs_in(user: &[u16], password: &[u16]) -> bool {
     let mut token = HANDLE::default();
+    // SAFETY: NUL-terminated texts (`wide`'s) that outlive the call.
     let ok = unsafe { LogonUserW(PCWSTR(user.as_ptr()), PCWSTR(wide(".").as_ptr()), PCWSTR(password.as_ptr()), LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &mut token) }.is_ok();
-    if ok {
-        let _ = unsafe { CloseHandle(token) };
-    }
+    // SAFETY: null, or the token it just opened for this caller to close.
+    drop(unsafe { Owned::own(token) });
     ok
 }
 
 // Windows answers a wrong password for an account that doesn't exist too.
 fn exists(host: &[u16], user: &[u16]) -> bool {
     let mut info: *mut u8 = std::ptr::null_mut();
+    // SAFETY: NUL-terminated texts (`wide`'s) that outlive the call.
     let code = unsafe { NetUserGetInfo(PCWSTR(host.as_ptr()), PCWSTR(user.as_ptr()), 0, &mut info) };
     if !info.is_null() {
-        let _ = unsafe { NetApiBufferFree(Some(info as *const _)) };
+        // SAFETY: the buffer the call left for this caller to free, once.
+        unsafe { NetApiBufferFree(Some(info.cast())) };
     }
     code == 0
 }
@@ -97,13 +99,19 @@ impl Lsa {
     fn open() -> Result<Lsa, String> {
         let attrs = LSA_OBJECT_ATTRIBUTES { Length: std::mem::size_of::<LSA_OBJECT_ATTRIBUTES>() as u32, ..Default::default() };
         let mut h = LSA_HANDLE::default();
+        // SAFETY: this PC's policy; a structure that says its size, and the handle's place, both outliving the call.
         let s = unsafe { LsaOpenPolicy(None, &attrs, (POLICY_CREATE_SECRET | POLICY_GET_PRIVATE_INFORMATION) as u32, &mut h) };
-        if s.0 != 0 {
-            return Err(format!("LsaOpenPolicy: error {}", unsafe { LsaNtStatusToWinError(s) }));
-        }
+        Lsa::check(s).map_err(|e| format!("LsaOpenPolicy: error {e}"))?;
         Ok(Lsa(h))
     }
 
+    /// Windows' error code of a failed call.
+    fn check(s: NTSTATUS) -> Result<(), u32> {
+        // SAFETY: a plain value.
+        if s.0 == 0 { Ok(()) } else { Err(unsafe { LsaNtStatusToWinError(s) }) }
+    }
+
+    /// The text as LSA takes it, without the NUL `wide` ends it with. Valid only while `w` lives.
     fn name(w: &mut [u16]) -> LSA_UNICODE_STRING {
         let chars = w.len().saturating_sub(1);
         LSA_UNICODE_STRING { Length: (chars * 2) as u16, MaximumLength: (chars * 2) as u16, Buffer: PWSTR(w.as_mut_ptr()) }
@@ -113,16 +121,18 @@ impl Lsa {
         let mut k = wide(key);
         let name = Lsa::name(&mut k);
         let mut data: *mut LSA_UNICODE_STRING = std::ptr::null_mut();
+        // SAFETY: an open policy, and a name whose text `k` keeps.
         let s = unsafe { LsaRetrievePrivateData(self.0, &name, &mut data) };
         if s.0 != 0 || data.is_null() {
             return false;
         }
+        // SAFETY: a successful call leaves a text of `Length` bytes, this caller's: zeroed, and freed once.
         unsafe {
-            let d = &*data;
-            if !d.Buffer.is_null() {
-                std::ptr::write_bytes(d.Buffer.0 as *mut u8, 0, d.Length as usize);
+            let LSA_UNICODE_STRING { Length, Buffer, .. } = *data;
+            if !Buffer.is_null() {
+                std::ptr::write_bytes(Buffer.0.cast::<u8>(), 0, Length as usize);
             }
-            let _ = LsaFreeMemory(Some(data as *const _));
+            let _ = LsaFreeMemory(Some(data.cast()));
         }
         true
     }
@@ -131,16 +141,15 @@ impl Lsa {
         let mut k = wide(key);
         let name = Lsa::name(&mut k);
         let data = Lsa::name(value);
+        // SAFETY: an open policy, and a name and a value whose texts `k` and `value` keep.
         let s = unsafe { LsaStorePrivateData(self.0, &name, Some(&data)) };
-        if s.0 != 0 {
-            return Err(format!("{key}: error {}", unsafe { LsaNtStatusToWinError(s) }));
-        }
-        Ok(())
+        Lsa::check(s).map_err(|e| format!("{key}: error {e}"))
     }
 }
 
 impl Drop for Lsa {
     fn drop(&mut self) {
+        // SAFETY: the policy `open` opened, closed once.
         let _ = unsafe { LsaClose(self.0) };
     }
 }
@@ -148,13 +157,8 @@ impl Drop for Lsa {
 fn value_exists(key: &str, value: &str) -> bool {
     use windows::Win32::System::Registry::*;
     let (k, v) = (wide(key), wide(value));
+    // SAFETY: NUL-terminated names that outlive the call; without a buffer it only says whether the value is there.
     unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr()), RRF_RT_ANY, None, None, None) }.is_ok()
-}
-
-fn delete_value(key: &str, value: &str) -> Result<(), String> {
-    use windows::Win32::System::Registry::*;
-    let (k, v) = (wide(key), wide(value));
-    unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(k.as_ptr()), PCWSTR(v.as_ptr())) }.ok().map_err(|e| format!("{value}: {e}"))
 }
 
 // The automatic sign-in as `user` (and the one GpuVM's agent keeps to give back) gets the new password, in LSA's
@@ -168,7 +172,7 @@ fn keep_sign_in(user: &str, password: &mut [u16]) -> Result<bool, String> {
         if on || plain || lsa.exists("DefaultPassword") {
             lsa.store("DefaultPassword", password)?;
             if plain {
-                delete_value(WINLOGON, "DefaultPassword")?;
+                crate::util::reg_delete(WINLOGON, "DefaultPassword").map_err(|e| format!("DefaultPassword: {e}"))?;
             }
             kept = true;
         }
@@ -202,6 +206,7 @@ pub fn change(params: &Value) -> Reply {
     let mut w_old = wide(old);
     let mut w_new = wide(new);
     let host = computer();
+    // SAFETY: NUL-terminated texts (`wide`'s) that outlive the call.
     let code = unsafe { NetUserChangePassword(PCWSTR(host.as_ptr()), PCWSTR(w_user.as_ptr()), PCWSTR(w_old.as_ptr()), PCWSTR(w_new.as_ptr())) };
     wipe(&mut w_old);
     let changed = match code {

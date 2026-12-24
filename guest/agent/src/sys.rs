@@ -115,27 +115,21 @@ fn kvp(params: &Value) -> Reply {
     use windows::Win32::System::Registry::*;
     let key = params["key"].as_str().filter(|k| !k.is_empty() && k.len() <= 64 && k.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
         .ok_or_else(|| bad("key is 1-64 letters, digits, dot, dash or underscore"))?;
-    let name = crate::util::wide(key);
     match params["op"].as_str() {
         Some("get") => {
-            let sub = crate::util::wide(KVP_GUEST);
-            let mut buf = vec![0u16; KVP_MAX + 1];
-            let mut len = (buf.len() * 2) as u32;
-            let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)) };
-            let value = if r.is_ok() { Some(crate::util::wstr(&buf)) } else { None };
+            let value = crate::util::reg_read(KVP_GUEST, key, RRF_RT_REG_SZ, KVP_MAX + 1).map(|(_, text)| crate::util::wstr(&text));
             Ok((json!({ "value": value }), None))
         }
         Some("set") => {
             let value = params["value"].as_str().filter(|v| v.len() <= KVP_MAX).ok_or_else(|| bad("value is text of at most 2048 characters"))?;
-            let sub = crate::util::wide(KVP_HOST);
-            let data = crate::util::wide(value);
-            let r = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr() as *const _), (data.len() * 2) as u32) };
+            let (sub, name, data) = (crate::util::wide(KVP_HOST), crate::util::wide(key), crate::util::wide(value));
+            // SAFETY: NUL-terminated names, and the text with its size in bytes, its NUL included.
+            let r = unsafe { RegSetKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr()), REG_SZ.0, Some(data.as_ptr().cast()), (data.len() * 2) as u32) };
             r.ok().map_err(|e| failed(format!("set {key}: {e}")))?;
             Ok((json!({ "set": key }), None))
         }
         Some("remove") => {
-            let sub = crate::util::wide(KVP_HOST);
-            let _ = unsafe { RegDeleteKeyValueW(HKEY_LOCAL_MACHINE, PCWSTR(sub.as_ptr()), PCWSTR(name.as_ptr())) };
+            let _ = crate::util::reg_delete(KVP_HOST, key);
             Ok((json!({ "removed": key }), None))
         }
         _ => Err(bad("op is get, set or remove")),
@@ -224,7 +218,8 @@ fn ipv4() -> Vec<String> {
     let mut size = 16 * 1024u32;
     for _ in 0..3 {
         let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-        let first = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+        let first: *mut IP_ADAPTER_ADDRESSES_LH = buf.as_mut_ptr().cast();
+        // SAFETY: the buffer holds at least `size` bytes, aligned for the structures Windows writes in it.
         let code = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, None, Some(first), &mut size) };
         if code == 111 {
             continue;
@@ -232,26 +227,28 @@ fn ipv4() -> Vec<String> {
         if code != 0 {
             return out;
         }
-        unsafe {
-            let mut a = first;
-            while !a.is_null() {
-                // The relay's adapter (net.rs) only exists inside the guest: the host can't reach its address.
-                if (*a).FriendlyName.to_string().is_ok_and(|n| n == crate::net::TUN_NAME) {
-                    a = (*a).Next;
-                    continue;
-                }
-                let mut u = (*a).FirstUnicastAddress;
-                while !u.is_null() {
-                    let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
-                    if !sa.is_null() && (*sa).sin_family == AF_INET {
-                        let ip = Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
-                        if !ip.is_loopback() && !ip.is_link_local() {
-                            out.push(ip.to_string());
-                        }
+        // SAFETY: a successful call leaves a list in the buffer (its first item at the start, and the rest, their
+        // addresses and names reached by pointers into it that are null at the end), alive while `buf` is.
+        let mut adapter = unsafe { first.as_ref() };
+        while let Some(a) = adapter {
+            // SAFETY: the same list; the name is NUL-terminated.
+            let (next, name, mut address) = unsafe { (a.Next.as_ref(), crate::win::text_of(a.FriendlyName), a.FirstUnicastAddress.as_ref()) };
+            adapter = next;
+            // The relay's adapter (net.rs) only exists inside the guest: the host can't reach its address.
+            if name.is_some_and(|n| n == crate::net::TUN_NAME) {
+                continue;
+            }
+            while let Some(u) = address {
+                // SAFETY: the same list; asked for AF_INET only, every address in it is a SOCKADDR_IN.
+                let (next, sa) = unsafe { (u.Next.as_ref(), u.Address.lpSockaddr.cast::<SOCKADDR_IN>().as_ref()) };
+                address = next;
+                if let Some(sa) = sa.filter(|sa| sa.sin_family == AF_INET) {
+                    // SAFETY: every member of the union is the same four bytes.
+                    let ip = Ipv4Addr::from(u32::from_be(unsafe { sa.sin_addr.S_un.S_addr }));
+                    if !ip.is_loopback() && !ip.is_link_local() {
+                        out.push(ip.to_string());
                     }
-                    u = (*u).Next;
                 }
-                a = (*a).Next;
             }
         }
         return out;
@@ -261,22 +258,16 @@ fn ipv4() -> Vec<String> {
 
 /// The user signed in on a session (None when nobody is).
 fn session_user(session: u32) -> Option<String> {
-    use windows::Win32::System::RemoteDesktop::*;
-    let mut buf = windows::core::PWSTR::null();
-    let mut bytes = 0u32;
-    unsafe {
-        WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), session, WTSUserName, &mut buf, &mut bytes).ok()?;
-        let name = buf.to_string().ok();
-        WTSFreeMemory(buf.0 as *mut _);
-        name.filter(|n| !n.is_empty())
-    }
+    use windows::Win32::System::RemoteDesktop::WTSUserName;
+    let (name, _) = crate::win::session_information(session, WTSUserName)?;
+    // SAFETY: WTSUserName answers a NUL-terminated text, alive while `name` is.
+    unsafe { crate::win::text_of(windows::core::PWSTR(name.as_ptr().cast_mut().cast())) }.filter(|n| !n.is_empty())
 }
 
 fn info() -> Value {
-    let uptime_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
     json!({
         "version": crate::util::VERSION,
-        "uptimeSec": uptime_ms / 1000,
+        "uptimeSec": crate::win::uptime_ms() / 1000,
         "session": crate::session::active_session(),
         "user": crate::session::active_session().and_then(session_user),
         "ipv4": ipv4(),
