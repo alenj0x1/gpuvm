@@ -131,23 +131,20 @@ fn filetime_ms(ft: FILETIME) -> u64 {
     (t / 10_000).saturating_sub(11_644_473_600_000)
 }
 
-pub fn list(p: &Value) -> CallResult {
-    let path = resolve(p["path"].as_str().unwrap_or(""))?;
-    open_checked(&path, FILE_LIST_DIRECTORY.0, OPEN_EXISTING, true)?;
+/// What a folder holds, and whether something was left out.
+fn entries_of(path: &Path) -> Result<(Vec<Value>, bool), Fail> {
     let pat = wide(&format!("{}\\*", path.display()));
     let mut entries = Vec::new();
     let mut bytes = 0usize;
-    let mut truncated = false;
     let mut d = WIN32_FIND_DATAW::default();
     // SAFETY: a NUL-terminated pattern and the structure this level writes; both outlive the call.
     let h = unsafe { FindFirstFileExW(PCWSTR(pat.as_ptr()), FindExInfoBasic, (&raw mut d).cast(), FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) }
         .map_err(|e| ("not_found", format!("{}: {e}", path.display())))?;
-    loop {
+    let truncated = loop {
         let name = wstr(&d.cFileName);
         if name != "." && name != ".." {
             if entries.len() >= 2000 || bytes > 56 * 1024 {
-                truncated = true;
-                break;
+                break true;
             }
             let e = json!({
                 "name": name,
@@ -161,12 +158,20 @@ pub fn list(p: &Value) -> CallResult {
             entries.push(e);
         }
         // SAFETY: an open search and a structure that outlives the call.
-        if unsafe { FindNextFileW(h, &mut d) }.is_err() {
-            break;
+        if let Err(e) = unsafe { FindNextFileW(h, &mut d) } {
+            // any other error leaves names out
+            break e.code() != ERROR_NO_MORE_FILES.to_hresult();
         }
-    }
+    };
     // SAFETY: the search opened above, closed once: the loop never returns.
     let _ = unsafe { FindClose(h) };
+    Ok((entries, truncated))
+}
+
+pub fn list(p: &Value) -> CallResult {
+    let path = resolve(p["path"].as_str().unwrap_or(""))?;
+    open_checked(&path, FILE_LIST_DIRECTORY.0, OPEN_EXISTING, true)?;
+    let (entries, truncated) = entries_of(&path)?;
     // the folder may have been swapped for a link while listing by name: check again
     open_checked(&path, FILE_LIST_DIRECTORY.0, OPEN_EXISTING, true)?;
     Ok((json!({"path": path.to_string_lossy(), "entries": entries, "truncated": truncated}), None))
@@ -228,4 +233,26 @@ pub fn write(p: &Value, blob: Option<Vec<u8>>) -> CallResult {
     let mut f = std::fs::File::from(h);
     f.set_len(0).and_then(|_| f.write_all(&data)).and_then(|_| f.flush()).map_err(|e| ("internal", e.to_string()))?;
     Ok((json!({"path": path.to_string_lossy(), "size": data.len(), "sha256": hex(&sha256(&data))}), None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_listed_whole_or_says_it_is_not() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-files-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.txt"), "abc").unwrap();
+        let (mut entries, truncated) = entries_of(&dir).unwrap();
+        entries.sort_by_key(|e| e["name"].to_string());
+        assert_eq!((entries.len(), truncated), (2, false));
+        assert_eq!((&entries[0]["name"], &entries[0]["size"], &entries[1]["dir"]), (&json!("a.txt"), &json!(3), &json!(true)));
+        for i in 0..2001 {
+            std::fs::write(dir.join(format!("sub\\{i}")), "").unwrap();
+        }
+        assert!(entries_of(&dir.join("sub")).unwrap().1, "more than an answer holds");
+        assert_eq!(entries_of(&dir.join("none")).unwrap_err().0, "not_found");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
