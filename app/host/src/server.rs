@@ -354,9 +354,13 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         if AssignProcessToJobObject(job(), pi.hProcess) == 0 {
             log(&last_error("AssignProcessToJobObject"));
         }
-        ResumeThread(pi.hThread);
-        drop(Handle::own(pi.hThread));
-        Ok(Worker { process: Handle::own(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) })
+        let thread = Handle::own(pi.hThread);
+        // Ended by its drop if it can't run: a worker left suspended would never answer.
+        let worker = Worker { process: Handle::own(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) };
+        if ResumeThread(thread.raw()) == u32::MAX {
+            return Err(last_error("ResumeThread"));
+        }
+        Ok(worker)
     }
 }
 
