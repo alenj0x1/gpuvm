@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{HWND, POINTL, RPC_E_CALL_COMPLETE};
+use windows_sys::Win32::Foundation::{E_NOINTERFACE, E_POINTER, HWND, POINTL, RPC_E_CALL_COMPLETE};
 use windows_sys::Win32::System::Com::{FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop, ReleaseStgMedium, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
 
@@ -58,11 +58,10 @@ fn drop_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         .build()
         .ok()?;
     if let Ok(h) = w.hwnd() {
-        // SAFETY: style bits on our own window: never activated by a click or by being shown.
-        unsafe {
-            let ex = GetWindowLongPtrW(h.0 as HWND, GWL_EXSTYLE);
-            SetWindowLongPtrW(h.0 as HWND, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize);
-        }
+        // SAFETY: reads the style bits of our own window.
+        let ex = unsafe { GetWindowLongPtrW(h.0 as HWND, GWL_EXSTYLE) };
+        // SAFETY: style bits of the same window, not a pointer: never activated by a click or by being shown.
+        unsafe { SetWindowLongPtrW(h.0 as HWND, GWL_EXSTYLE, ex | (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize) };
     }
     Some(w)
 }
@@ -95,14 +94,15 @@ fn show_zone(app: &AppHandle, vm: &str, confirm: bool) {
     HOVER.store(false, Ordering::Relaxed);
     tell(app, "drag", None);
     if let Ok(own) = window.hwnd() {
-        // SAFETY: our own windows, owned by the viewer and by the drop area, shown without activation.
-        unsafe {
-            SetWindowLongPtrW(own.0 as HWND, GWLP_HWNDPARENT, viewer);
-            SetWindowPos(own.0 as HWND, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            if catcher != 0 {
-                SetWindowLongPtrW(catcher as HWND, GWLP_HWNDPARENT, own.0 as isize);
-                SetWindowPos(catcher as HWND, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-            }
+        let show_over = |window: isize, owner: isize| {
+            // SAFETY: one of our own windows, given its owner; a viewer's window that is already gone is refused.
+            unsafe { SetWindowLongPtrW(window as HWND, GWLP_HWNDPARENT, owner) };
+            // SAFETY: the same window, placed and shown without activating it.
+            unsafe { SetWindowPos(window as HWND, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE) };
+        };
+        show_over(own.0 as isize, viewer);
+        if catcher != 0 {
+            show_over(catcher, own.0 as isize);
         }
     }
     if !confirm {
@@ -125,17 +125,15 @@ static WATCHING: AtomicBool = AtomicBool::new(false);
 /// any program); 0 otherwise. A window moved by its title bar or a selection drawn with the mouse never matches.
 fn ole_drag_capture() -> isize {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetGUIThreadInfo, GUITHREADINFO};
-    // SAFETY: plain queries; the struct is sized as the call requires.
-    unsafe {
-        let mut info: GUITHREADINFO = std::mem::zeroed();
-        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-        if GetGUIThreadInfo(0, &mut info) == 0 || info.hwndCapture.is_null() {
-            return 0;
-        }
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(info.hwndCapture, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-        if String::from_utf16_lossy(&class[..n]) == "CLIPBRDWNDCLASS" { info.hwndCapture as isize } else { 0 }
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: a structure of ours to fill, with its size set as the call asks.
+    if unsafe { GetGUIThreadInfo(0, &mut info) } == 0 || info.hwndCapture.is_null() {
+        return 0;
     }
+    let mut class = [0u16; 32];
+    // SAFETY: a buffer of the length given, in characters; a window that is gone by now has no name.
+    let n = unsafe { GetClassNameW(info.hwndCapture, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    if String::from_utf16_lossy(&class[..n]) == "CLIPBRDWNDCLASS" { info.hwndCapture as isize } else { 0 }
 }
 
 /// The viewer runs in an AppContainer, whose windows drags from this PC's programs never reach: while a picture is
@@ -177,7 +175,7 @@ fn cursor_over(hwnd: isize) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindowVisible};
     let mut p = POINT { x: 0, y: 0 };
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: plain queries on our own window and the pointer.
+    // SAFETY: questions about our own window and the pointer, answered in structures of ours.
     unsafe {
         hwnd != 0 && IsWindowVisible(hwnd as HWND) != 0 && GetCursorPos(&mut p) != 0 && GetWindowRect(hwnd as HWND, &mut r) != 0
             && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
@@ -193,7 +191,7 @@ fn show_card(app: &AppHandle, vm: &str, id: &str) {
     hide_catcher();
     let (Some(window), Some(viewer)) = (app.get_webview_window(LABEL), crate::viewer::viewer_hwnd(vm)) else { return hide(app) };
     let Some((x, y, w, h)) = crate::overlay::picture_rect(viewer, vm) else { return hide(app) };
-    // SAFETY: plain query on the viewer's window.
+    // SAFETY: a question about a window; one that is gone answers 0.
     let scale = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(viewer as HWND).max(96) } as f64 / 96.0;
     let (cw, ch, m) = ((CARD.0 * scale) as i32, (CARD.1 * scale) as i32, (CARD_MARGIN * scale) as i32);
     tell(app, "card", Some(id));
@@ -206,7 +204,7 @@ fn show_card(app: &AppHandle, vm: &str, id: &str) {
 fn hide_catcher() {
     let catcher = CATCHER.load(Ordering::Relaxed);
     if catcher != 0 {
-        // SAFETY: our own window.
+        // SAFETY: our own window, alive for the app's whole life.
         unsafe { ShowWindow(catcher as HWND, SW_HIDE) };
     }
 }
@@ -218,7 +216,7 @@ pub fn hide(app: &AppHandle) {
     hide_catcher();
     if let Some(w) = app.get_webview_window(LABEL) {
         if let Ok(own) = w.hwnd() {
-            // SAFETY: our own window.
+            // SAFETY: our own window, just looked up.
             unsafe { ShowWindow(own.0 as HWND, SW_HIDE) };
         }
     }
@@ -257,12 +255,12 @@ struct DropTargetVtbl {
 struct DropTarget {
     vtbl: *const DropTargetVtbl,
 }
-// SAFETY: the object holds only a pointer to a static vtable.
+// SAFETY: it holds only a pointer to a static table of functions, and nothing ever writes to either.
 unsafe impl Sync for DropTarget {}
 
 const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
 const IID_IDROPTARGET: GUID = GUID::from_u128(0x00000122_0000_0000_c000_000000000046);
-const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
+
 
 static VTBL: DropTargetVtbl = DropTargetVtbl { query_interface, add_ref, release, drag_enter, drag_over, drag_leave, drop };
 static TARGET: DropTarget = DropTarget { vtbl: &VTBL };
@@ -271,14 +269,18 @@ fn same_guid(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
 
+// The interface's functions, called by OLE on the thread that registered TARGET, with the pointers IDropTarget promises.
 unsafe extern "system" fn query_interface(this: *mut c_void, riid: *const GUID, out: *mut *mut c_void) -> i32 {
-    if !riid.is_null() && (same_guid(&*riid, &IID_IUNKNOWN) || same_guid(&*riid, &IID_IDROPTARGET)) {
-        *out = this;
-        return 0;
+    if out.is_null() {
+        return E_POINTER;
     }
-    *out = std::ptr::null_mut();
-    E_NOINTERFACE
+    // SAFETY: null, or the interface asked for.
+    let known = unsafe { riid.as_ref() }.is_some_and(|id| same_guid(id, &IID_IUNKNOWN) || same_guid(id, &IID_IDROPTARGET));
+    // SAFETY: where the caller wants the answer (not null). TARGET is static, so there is nothing to count.
+    unsafe { *out = if known { this } else { std::ptr::null_mut() } };
+    if known { 0 } else { E_NOINTERFACE }
 }
+// TARGET is never freed: the counts are only an answer.
 unsafe extern "system" fn add_ref(_: *mut c_void) -> u32 {
     2
 }
@@ -288,11 +290,10 @@ unsafe extern "system" fn release(_: *mut c_void) -> u32 {
 // Only Medium integrity or above: a Low viewer taken over by the stream could drag this PC's files onto the drop area.
 static SOURCE_OK: AtomicBool = AtomicBool::new(false);
 
-unsafe fn source_trusted() -> bool {
-    use windows_sys::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
+fn source_trusted() -> bool {
     use windows_sys::Win32::System::Com::{CoImpersonateClient, CoRevertToSelf};
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-    match CoImpersonateClient() {
+    // SAFETY: asks about the call this thread is answering, if any; undone below.
+    match unsafe { CoImpersonateClient() } {
         0 => {}
         // No call to answer: the drag comes from this app itself.
         RPC_E_CALL_COMPLETE => return true,
@@ -302,30 +303,45 @@ unsafe fn source_trusted() -> bool {
             return false;
         }
     }
-    let mut level = 0u32;
-    let mut token = std::ptr::null_mut();
-    if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) != 0 {
-        let mut buf = [0u64; 16];
-        let mut len = 0u32;
-        if GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut len) != 0 {
-            let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
-            let count = *GetSidSubAuthorityCount(label.Label.Sid);
-            if count > 0 {
-                level = *GetSidSubAuthority(label.Label.Sid, count as u32 - 1);
-            }
-        }
-        windows_sys::Win32::Foundation::CloseHandle(token);
-    }
-    CoRevertToSelf();
+    let level = thread_integrity();
+    // SAFETY: ends the impersonation this thread began above.
+    unsafe { CoRevertToSelf() };
     // SECURITY_MANDATORY_MEDIUM_RID
-    level >= 0x2000
+    level.is_some_and(|level| level >= 0x2000)
+}
+
+// The integrity level of whoever this thread is impersonating.
+fn thread_integrity() -> Option<u32> {
+    use windows_sys::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+    let mut token = std::ptr::null_mut();
+    // SAFETY: this thread, whose handle isn't closed, and a pointer of ours for the token.
+    if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) } == 0 {
+        return None;
+    }
+    let mut buf = [0u64; 16];
+    let mut len = 0u32;
+    // SAFETY: the token just opened, and a buffer of the size given.
+    let read = unsafe { GetTokenInformation(token, TokenIntegrityLevel, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut len) } != 0;
+    // SAFETY: opened above, closed once.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(token) };
+    if !read {
+        return None;
+    }
+    // SAFETY: that information is a TOKEN_MANDATORY_LABEL, for which the buffer is aligned.
+    let sid = unsafe { (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid };
+    // SAFETY: the label's SID, whole, in the same buffer.
+    let count = unsafe { *GetSidSubAuthorityCount(sid) };
+    // SAFETY: the same SID; the last of its parts, of which there is at least one.
+    (count > 0).then(|| unsafe { *GetSidSubAuthority(sid, count as u32 - 1) })
 }
 
 unsafe extern "system" fn drag_enter(_: *mut c_void, _: *mut c_void, _: u32, _: POINTL, effect: *mut u32) -> i32 {
     let trusted = source_trusted();
     SOURCE_OK.store(trusted, Ordering::Relaxed);
+    // SAFETY: OLE's own variable, valid during the call.
+    unsafe { *effect = if trusted { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
     if !trusted {
-        *effect = DROPEFFECT_NONE;
         return 0;
     }
     HOVER.store(true, Ordering::Relaxed);
@@ -333,11 +349,11 @@ unsafe extern "system" fn drag_enter(_: *mut c_void, _: *mut c_void, _: u32, _: 
     if let Some(app) = APP.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         tell(&app, "over", None);
     }
-    *effect = DROPEFFECT_COPY;
     0
 }
 unsafe extern "system" fn drag_over(_: *mut c_void, _: u32, _: POINTL, effect: *mut u32) -> i32 {
-    *effect = if SOURCE_OK.load(Ordering::Relaxed) { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+    // SAFETY: OLE's own variable, valid during the call.
+    unsafe { *effect = if SOURCE_OK.load(Ordering::Relaxed) { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
     0
 }
 unsafe extern "system" fn drag_leave(_: *mut c_void) -> i32 {
@@ -350,14 +366,17 @@ unsafe extern "system" fn drop(_: *mut c_void, data: *mut c_void, _: u32, _: POI
     // Checked again at the drop itself (not only at the enter): a source below Medium never names files here.
     if !SOURCE_OK.swap(false, Ordering::Relaxed) || !source_trusted() {
         crate::diag::log_error("drop", "refused: the program the files came from isn't trusted");
-        *effect = DROPEFFECT_NONE;
+        // SAFETY: OLE's own variable, valid during the call.
+        unsafe { *effect = DROPEFFECT_NONE };
         if let Some(app) = APP.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             hide(&app);
         }
         return 0;
     }
-    let paths = paths_of(data);
-    *effect = if paths.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY };
+    // SAFETY: the drop's IDataObject, which OLE holds during the call.
+    let paths = unsafe { paths_of(data) };
+    // SAFETY: OLE's own variable, valid during the call.
+    unsafe { *effect = if paths.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY } };
     if let Some(app) = APP.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         hide_catcher();
         dropped(&app, paths);
@@ -365,21 +384,31 @@ unsafe extern "system" fn drop(_: *mut c_void, data: *mut c_void, _: u32, _: POI
     0
 }
 
+/// # Safety
+/// `data` is null or an IDataObject the caller holds during the call.
 unsafe fn paths_of(data: *mut c_void) -> Vec<String> {
     if data.is_null() {
         return Vec::new();
     }
     type GetData = unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> i32;
-    let vtbl = *(data as *const *const usize);
-    let get_data: GetData = std::mem::transmute(*vtbl.add(3));
+    // SAFETY: a COM object starts with the pointer to its functions; GetData comes right after IUnknown's three, and has
+    // this signature.
+    let get_data = unsafe { *(*data.cast::<*const GetData>()).add(3) };
     let format = FORMATETC { cfFormat: CF_HDROP, ptd: std::ptr::null_mut(), dwAspect: 1, lindex: -1, tymed: TYMED_HGLOBAL as u32 };
-    let mut medium: STGMEDIUM = std::mem::zeroed();
-    if get_data(data, &format, &mut medium) != 0 {
+    let mut medium = STGMEDIUM::default();
+    // SAFETY: the object it came from, and structures of ours to read and fill.
+    if unsafe { get_data(data, &format, &mut medium) } != 0 {
         return Vec::new();
     }
     // Whatever was asked for, the source chooses what it answers: only this kind holds a block.
-    let paths = if medium.tymed == TYMED_HGLOBAL as u32 { crate::clipboard::files_of(medium.u.hGlobal) } else { Vec::new() };
-    ReleaseStgMedium(&mut medium);
+    let paths = if medium.tymed == TYMED_HGLOBAL as u32 {
+        // SAFETY: what GetData filled holds a block, as its kind says, and it is ours until the release below.
+        unsafe { crate::clipboard::files_of(medium.u.hGlobal) }
+    } else {
+        Vec::new()
+    };
+    // SAFETY: filled by GetData, released once.
+    unsafe { ReleaseStgMedium(&mut medium) };
     paths
 }
 
@@ -396,34 +425,47 @@ fn ensure_catcher(app: &AppHandle) -> isize {
     *APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app.clone());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        // SAFETY: a window of this thread with OLE set up on it; the loop runs for the life of the process.
-        unsafe {
-            OleInitialize(std::ptr::null_mut());
-            unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
-                DefWindowProcW(hwnd, msg, w, l)
-            }
-            let class = wide("GpuVMDropCatcher");
-            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
-            RegisterClassW(&wc);
-            let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP,
-                0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
-            // Alpha 1: invisible, but it still takes the pointer (a fully transparent one would let it through).
-            if hwnd.is_null() || SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA) == 0
-                || RegisterDragDrop(hwnd, &TARGET as *const DropTarget as *mut c_void) != 0
-            {
-                let _ = tx.send(0);
-                return;
-            }
-            let _ = tx.send(hwnd as isize);
-            let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                DispatchMessageW(&msg);
-            }
+        let Some(hwnd) = make_catcher() else {
+            let _ = tx.send(0);
+            return;
+        };
+        let _ = tx.send(hwnd as isize);
+        let mut msg = MSG::default();
+        // SAFETY: a message of ours to fill, for any window of this thread; OLE's calls come through here too.
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            // SAFETY: the message just received.
+            unsafe { DispatchMessageW(&msg) };
         }
     });
     let hwnd = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
     CATCHER.store(hwnd, Ordering::Relaxed);
     hwnd
+}
+
+// The window belongs to the thread that calls this, which has to go on receiving its messages.
+fn make_catcher() -> Option<HWND> {
+    unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
+        // SAFETY: the message as Windows gave it to this procedure.
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+    // SAFETY: this thread's own OLE, kept for its whole life; without it the registration below fails.
+    unsafe { OleInitialize(std::ptr::null_mut()) };
+    let class = wide("GpuVMDropCatcher");
+    let wc = WNDCLASSW { lpfnWndProc: Some(proc_), lpszClassName: class.as_ptr(), ..Default::default() };
+    // SAFETY: a class with a name that ends in a NUL, copied by Windows, and a procedure that is always there.
+    unsafe { RegisterClassW(&wc) };
+    // SAFETY: the class just registered.
+    let hwnd = unsafe {
+        CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP,
+            0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+    };
+    // Alpha 1: invisible, but it still takes the pointer (a fully transparent one would let it through).
+    // SAFETY: this thread's own window (a null one is refused).
+    if unsafe { SetLayeredWindowAttributes(hwnd, 0, 1, LWA_ALPHA) } == 0 {
+        return None;
+    }
+    // SAFETY: the same window, and a static object with IDropTarget's functions, which never writes to itself.
+    (unsafe { RegisterDragDrop(hwnd, (&raw const TARGET).cast_mut().cast()) } == 0).then_some(hwnd)
 }
 
 #[tauri::command]
@@ -537,9 +579,9 @@ mod tests {
 
     #[test]
     fn a_drag_from_the_app_itself_is_trusted() {
-        // SAFETY: it only asks who made the call this thread is answering: none.
-        assert!(std::thread::spawn(|| unsafe {
-            OleInitialize(std::ptr::null_mut());
+        assert!(std::thread::spawn(|| {
+            // SAFETY: this thread's own OLE; the thread ends right after.
+            unsafe { OleInitialize(std::ptr::null_mut()) };
             source_trusted()
         }).join().unwrap());
     }
