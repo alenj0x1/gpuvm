@@ -1,6 +1,8 @@
 // Heavy disk work that must not get in the person's way: a program run at idle CPU, I/O and memory priority (with
 // everything it starts, in a job), and a copy paced by how long each write takes.
 
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -121,6 +123,7 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
 }
 
 const CHUNK: usize = 4 << 20;
+const PAGE: usize = 4096;
 
 // Copy-PacedFile: unbuffered 4 MB writes, one in flight, slowed down when a write takes long. (seconds, MB/s, pauses)
 pub fn paced_copy(source: &Path, dest: &Path) -> Result<(f64, f64, u32), String> {
@@ -139,47 +142,34 @@ fn copy_unbuffered(source: &Path, dest: &Path) -> Result<(f64, f64, u32), String
     let (mut rate, max_rate, min_rate, slow_ms, step_rate) = (200.0f64, 400.0f64, 25.0f64, 40.0f64, 10.0f64);
     let mut backoffs = 0u32;
     let total = Instant::now();
-    let src = create_file(source, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN).map_err(|e| e.to_string())?;
-    let dst = create_file(dest, GENERIC_WRITE, 0, CREATE_NEW, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH).map_err(|e| e.to_string())?;
-    unsafe {
-        let buffer = windows_sys::Win32::System::Memory::VirtualAlloc(std::ptr::null(), CHUNK, 0x3000, 0x04) as *mut u8;
-        if buffer.is_null() {
-            return Err("out of memory".into());
+    let mut src = File::from(create_file(source, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN).map_err(|e| e.to_string())?);
+    let mut dst = File::from(create_file(dest, GENERIC_WRITE, 0, CREATE_NEW, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH).map_err(|e| e.to_string())?);
+    // Unbuffered reads and writes take whole pages, from memory that starts at one.
+    let mut memory = vec![0u8; CHUNK + PAGE];
+    let start = memory.as_ptr().align_offset(PAGE);
+    let buffer = &mut memory[start..start + CHUNK];
+    let mut done = 0u64;
+    while done < length {
+        let step = Instant::now();
+        let want = (CHUNK as u64).min(length - done) as usize;
+        let pages = &mut buffer[..want.next_multiple_of(PAGE)];
+        if src.read(pages).map_err(|e| e.to_string())? < want {
+            return Err("The base disk ended sooner than expected.".to_string());
         }
-        let result = (|| {
-            let mut done = 0u64;
-            while done < length {
-                let step = Instant::now();
-                let want = (CHUNK as u64).min(length - done) as u32;
-                let aligned = (want + 4095) & !4095u32;
-                let (mut read, mut written) = (0u32, 0u32);
-                if ReadFile(src.raw(), buffer, aligned, &mut read, std::ptr::null_mut()) == 0 {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
-                if read < want {
-                    return Err("The base disk ended sooner than expected.".to_string());
-                }
-                let write = Instant::now();
-                if WriteFile(dst.raw(), buffer, aligned, &mut written, std::ptr::null_mut()) == 0 {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
-                let ms = write.elapsed().as_secs_f64() * 1000.0;
-                done += want as u64;
-                if ms > slow_ms {
-                    rate = min_rate.max(rate * 0.6);
-                    backoffs += 1;
-                } else {
-                    rate = max_rate.min(rate + step_rate);
-                }
-                let wait = want as f64 / 1_048_576.0 / rate * 1000.0 - step.elapsed().as_secs_f64() * 1000.0;
-                if wait >= 1.0 {
-                    std::thread::sleep(Duration::from_millis(wait as u64));
-                }
-            }
-            Ok(())
-        })();
-        windows_sys::Win32::System::Memory::VirtualFree(buffer.cast(), 0, 0x8000);
-        result?;
+        let write = Instant::now();
+        dst.write_all(pages).map_err(|e| e.to_string())?;
+        let ms = write.elapsed().as_secs_f64() * 1000.0;
+        done += want as u64;
+        if ms > slow_ms {
+            rate = min_rate.max(rate * 0.6);
+            backoffs += 1;
+        } else {
+            rate = max_rate.min(rate + step_rate);
+        }
+        let wait = want as f64 / 1_048_576.0 / rate * 1000.0 - step.elapsed().as_secs_f64() * 1000.0;
+        if wait >= 1.0 {
+            std::thread::sleep(Duration::from_millis(wait as u64));
+        }
     }
     // Closed before the file is opened again to give it its exact length.
     drop((src, dst));
