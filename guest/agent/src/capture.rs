@@ -1,4 +1,5 @@
 //! WGC, not DXGI duplication: duplication loses access on GpuVM's virtual display.
+use crate::display::{current, display_devices, position};
 use crate::util::wstr;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -26,6 +27,7 @@ pub struct Output {
     pub monitor: HMONITOR,
 }
 
+// SAFETY: the monitor's handle, the only member that isn't Send by itself, is a number any thread can use.
 unsafe impl Send for Output {}
 
 #[derive(Clone, Debug)]
@@ -40,32 +42,23 @@ pub struct Display {
 pub fn displays() -> Vec<Display> {
     use windows::Win32::Graphics::Gdi::*;
     let mut v = Vec::new();
-    unsafe {
-        let mut i = 0;
-        loop {
-            let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-            if !EnumDisplayDevicesW(windows::core::PCWSTR::null(), i, &mut dd, 0).as_bool() {
-                break;
-            }
-            i += 1;
-            if (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 == 0 {
-                continue;
-            }
-            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-            if !EnumDisplaySettingsW(windows::core::PCWSTR(dd.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
-                continue;
-            }
-            let pos = dm.Anonymous1.Anonymous2.dmPosition;
-            let rect = RECT { left: pos.x, top: pos.y, right: pos.x + dm.dmPelsWidth as i32, bottom: pos.y + dm.dmPelsHeight as i32 };
-            let center = POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
-            v.push(Display {
-                device: wstr(&dd.DeviceName),
-                adapter: wstr(&dd.DeviceString),
-                rect,
-                primary: (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE).0 != 0,
-                monitor: MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST),
-            });
+    for dd in display_devices() {
+        if (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 == 0 {
+            continue;
         }
+        let device = wstr(&dd.DeviceName);
+        let Some(dm) = current(&device) else { continue };
+        let pos = position(&dm);
+        let rect = RECT { left: pos.x, top: pos.y, right: pos.x + dm.dmPelsWidth as i32, bottom: pos.y + dm.dmPelsHeight as i32 };
+        let center = POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+        v.push(Display {
+            device,
+            adapter: wstr(&dd.DeviceString),
+            rect,
+            primary: (dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE).0 != 0,
+            // SAFETY: plain values.
+            monitor: unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST) },
+        });
     }
     v
 }
@@ -92,31 +85,63 @@ pub fn displays_json() -> Value {
 pub fn primary_output() -> Option<Output> {
     let target = target_display();
     let mut best: Option<(u8, Output)> = None;
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut i = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(i) {
-            i += 1;
-            let Ok(d) = adapter.GetDesc1() else { continue };
-            let software = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
-            let mut j = 0;
-            while let Ok(output) = adapter.EnumOutputs(j) {
-                j += 1;
-                let Ok(od) = output.GetDesc() else { continue };
-                if !od.AttachedToDesktop.as_bool() {
-                    continue;
-                }
-                let r = od.DesktopCoordinates;
-                let primary = r.left <= 0 && r.top <= 0 && r.right > 0 && r.bottom > 0;
-                let is_target = target.as_ref().is_some_and(|t| t.device.eq_ignore_ascii_case(&wstr(&od.DeviceName)) || t.monitor == od.Monitor);
-                let score = (is_target as u8) * 4 + (primary as u8) * 2 + (!software as u8);
-                if best.as_ref().map_or(true, |(s, _)| score > *s) {
-                    best = Some((score, Output { adapter: adapter.clone(), adapter_name: wstr(&d.Description), device: wstr(&od.DeviceName), rect: r, monitor: od.Monitor }));
-                }
+    // SAFETY: no arguments; the reference it answers is `factory`'s.
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
+    // SAFETY: a plain value, to an object `factory` holds.
+    for adapter in (0..).map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok()) {
+        // SAFETY: no arguments, to an object `adapter` holds.
+        let Ok(d) = (unsafe { adapter.GetDesc1() }) else { continue };
+        let software = (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+        // SAFETY: a plain value, to an object `adapter` holds.
+        for output in (0..).map_while(|j| unsafe { adapter.EnumOutputs(j) }.ok()) {
+            // SAFETY: no arguments, to an object `output` holds.
+            let Ok(od) = (unsafe { output.GetDesc() }) else { continue };
+            if !od.AttachedToDesktop.as_bool() {
+                continue;
+            }
+            let r = od.DesktopCoordinates;
+            let primary = r.left <= 0 && r.top <= 0 && r.right > 0 && r.bottom > 0;
+            let is_target = target.as_ref().is_some_and(|t| t.device.eq_ignore_ascii_case(&wstr(&od.DeviceName)) || t.monitor == od.Monitor);
+            let score = (is_target as u8) * 4 + (primary as u8) * 2 + (!software as u8);
+            if best.as_ref().map_or(true, |(s, _)| score > *s) {
+                best = Some((score, Output { adapter: adapter.clone(), adapter_name: wstr(&d.Description), device: wstr(&od.DeviceName), rect: r, monitor: od.Monitor }));
             }
         }
     }
     best.map(|(_, o)| o)
+}
+
+fn describe(tex: &ID3D11Texture2D) -> D3D11_TEXTURE2D_DESC {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: writes one structure, which outlives the call.
+    unsafe { tex.GetDesc(&mut desc) };
+    desc
+}
+
+fn new_texture(dev: &ID3D11Device, desc: &D3D11_TEXTURE2D_DESC) -> windows::core::Result<ID3D11Texture2D> {
+    let mut tex = None;
+    // SAFETY: a description Direct3D checks, no initial data, and the place of the answer, whose reference is `tex`'s.
+    unsafe { dev.CreateTexture2D(desc, None, Some(&mut tex)) }?;
+    Ok(tex.expect("a texture that was created"))
+}
+
+/// Each row of a texture made to be read (staging, 4 bytes per pixel), from the top.
+fn read_rows(ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D, mut row: impl FnMut(usize, &[u8])) -> windows::core::Result<()> {
+    let desc = describe(tex);
+    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+        return Err(DXGI_ERROR_UNSUPPORTED.into());
+    }
+    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: a texture of this device's, unmapped below; Direct3D refuses one that wasn't made to be read.
+    unsafe { ctx.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut m)) }?;
+    for y in 0..desc.Height as usize {
+        // SAFETY: while it is mapped it has `Height` rows, `RowPitch` bytes apart, each with `Width` pixels of 4 bytes
+        // (the format checked above).
+        row(y, unsafe { std::slice::from_raw_parts(m.pData.cast::<u8>().add(y * m.RowPitch as usize), desc.Width as usize * 4) });
+    }
+    // SAFETY: mapped above, and no row is kept.
+    unsafe { ctx.Unmap(tex, 0) };
+    Ok(())
 }
 
 /// Frames can't tell a change from a still screen: Windows delivers ~180 a second either way.
@@ -184,34 +209,30 @@ impl FrameCheck {
             MiscFlags: 0,
             ..d
         };
-        let (mut tex, mut srv, mut stage) = (None, None, None);
-        unsafe {
-            dev.CreateTexture2D(&d, None, Some(&mut tex))?;
-            let tex = tex.as_ref().unwrap();
-            dev.CreateShaderResourceView(tex, None, Some(&mut srv))?;
-            dev.CreateTexture2D(&s, None, Some(&mut stage))?;
-        }
-        Ok(FrameCheck { tex: tex.unwrap(), srv: srv.unwrap(), stage: stage.unwrap(), size: (w, h), alpha: Vec::new(), reference: Vec::new() })
+        let tex = new_texture(dev, &d)?;
+        let mut srv = None;
+        // SAFETY: a texture of this device's, and the place of the answer, whose reference is `srv`'s.
+        unsafe { dev.CreateShaderResourceView(&tex, None, Some(&mut srv)) }?;
+        Ok(FrameCheck { tex, srv: srv.unwrap(), stage: new_texture(dev, &s)?, size: (w, h), alpha: Vec::new(), reference: Vec::new() })
     }
 
     fn copy(&mut self, ctx: &ID3D11DeviceContext, dst: &ID3D11Texture2D, src: &ID3D11Texture2D) -> windows::core::Result<usize> {
         let (mw, mh) = (((self.size.0 >> CHECK_MIP).max(1)) as usize, ((self.size.1 >> CHECK_MIP).max(1)) as usize);
+        // SAFETY: live objects of one device, whose size and format match (`Pool::drain` makes `dst` and this check from
+        // the frame's own description); Direct3D drops a copy that doesn't fit.
         unsafe {
             ctx.CopyResource(dst, src);
             ctx.CopySubresourceRegion(&self.tex, 0, 0, 0, 0, src, 0, None);
             ctx.GenerateMips(&self.srv);
             ctx.CopySubresourceRegion(&self.stage, 0, 0, 0, 0, &self.tex, CHECK_MIP, None);
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&self.stage, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            self.alpha.resize(mw * mh, 0);
-            for y in 0..mh {
-                let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), mw * 4);
-                for x in 0..mw {
-                    self.alpha[y * mw + x] = row[x * 4 + 3];
-                }
-            }
-            ctx.Unmap(&self.stage, 0);
         }
+        self.alpha.resize(mw * mh, 0);
+        let alpha = &mut self.alpha;
+        read_rows(ctx, &self.stage, |y, row| {
+            for x in 0..mw {
+                alpha[y * mw + x] = row[x * 4 + 3];
+            }
+        })?;
         Ok(unfinished_blocks(&self.alpha, &self.reference))
     }
 
@@ -228,18 +249,21 @@ struct CheckStats {
     max_wait_us: u64,
 }
 
-unsafe fn wait_gpu(dev: &ID3D11Device, ctx: &ID3D11DeviceContext) {
+fn wait_gpu(dev: &ID3D11Device, ctx: &ID3D11DeviceContext) {
     let mut q = None;
-    if dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut q)).is_err() {
+    // SAFETY: a description that outlives the call, and the place of the answer, whose reference is `q`'s.
+    if unsafe { dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut q)) }.is_err() {
         return;
     }
     let q = q.unwrap();
-    ctx.End(&q);
+    // SAFETY: a query of this device's; an event query only takes an end.
+    unsafe { ctx.End(&q) };
     let start = Instant::now();
     let mut done: i32 = 0;
     // S_FALSE (not done yet) is a success code: the query writes TRUE only once the work is done
     while done == 0 && start.elapsed() < Duration::from_millis(50) {
-        let _ = ctx.GetData(&q, Some(&mut done as *mut i32 as *mut _), 4, 0);
+        // SAFETY: an event query answers a BOOL, 4 bytes, written before the call returns.
+        let _ = unsafe { ctx.GetData(&q, Some((&raw mut done).cast()), 4, 0) };
         std::hint::spin_loop();
     }
 }
@@ -258,6 +282,8 @@ struct Pool {
     stats: CheckStats,
 }
 
+// SAFETY: the WinRT device, the only member that isn't Send by itself, wraps the Direct3D device, which any thread can
+// use; the pool that calls the handler is made to work from any thread (CreateFreeThreaded).
 unsafe impl Send for Pool {}
 
 impl Pool {
@@ -282,15 +308,10 @@ impl Pool {
         }
         let Some(frame) = newest else { return Ok(None) };
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-        let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe { tex.GetDesc(&mut desc) };
-        let own = unsafe {
-            let od = D3D11_TEXTURE2D_DESC { BindFlags: 0, CPUAccessFlags: 0, MiscFlags: 0, Usage: D3D11_USAGE_DEFAULT, MipLevels: 1, ..desc };
-            let mut own = None;
-            self.dev.CreateTexture2D(&od, None, Some(&mut own))?;
-            own.unwrap()
-        };
+        // SAFETY: a live surface, asked for its texture by that interface's own id; the reference it answers is `tex`'s.
+        let tex: ID3D11Texture2D = unsafe { access.GetInterface() }?;
+        let desc = describe(&tex);
+        let own = new_texture(&self.dev, &D3D11_TEXTURE2D_DESC { BindFlags: 0, CPUAccessFlags: 0, MiscFlags: 0, Usage: D3D11_USAGE_DEFAULT, MipLevels: 1, ..desc })?;
         // The copy is waited for, so the frame goes back to the pool only once it's read.
         if self.check.as_ref().map(|c| c.size) != Some((desc.Width, desc.Height)) {
             self.check = FrameCheck::new(&self.dev, desc.Width, desc.Height).ok();
@@ -320,10 +341,11 @@ impl Pool {
                 }
                 check.accept();
             }
-            None => unsafe {
-                self.ctx.CopyResource(&own, &tex);
+            None => {
+                // SAFETY: two textures of this device, the first made above from the other's description.
+                unsafe { self.ctx.CopyResource(&own, &tex) };
                 wait_gpu(&self.dev, &self.ctx);
-            },
+            }
         }
         let _ = frame.Close();
         Ok(Some(own))
@@ -340,7 +362,6 @@ struct Latest {
     check: CheckStats,
 }
 
-unsafe impl Send for Latest {}
 
 type Shared = std::sync::Arc<(Mutex<Latest>, std::sync::Condvar)>;
 
@@ -358,7 +379,6 @@ pub struct Wgc {
     check_stats: CheckStats,
 }
 
-unsafe impl Send for Wgc {}
 
 impl Drop for Wgc {
     fn drop(&mut self) {
@@ -371,15 +391,13 @@ impl Drop for Wgc {
 fn device_for(adapter: &IDXGIAdapter1) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
     let mut dev = None;
     let mut ctx = None;
-    unsafe {
-        D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx))?;
-    }
+    // SAFETY: an adapter with the driver type it goes with, and the places of both answers, whose references are theirs.
+    unsafe { D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)) }?;
     let (dev, ctx) = (dev.unwrap(), ctx.unwrap());
     // the handler's thread and the screenshot's both use the immediate context
     let mt: ID3D11Multithread = ctx.cast()?;
-    unsafe {
-        let _ = mt.SetMultithreadProtected(true);
-    }
+    // SAFETY: a plain value, to an object `mt` holds; it answers what it was before.
+    let _ = unsafe { mt.SetMultithreadProtected(true) };
     Ok((dev, ctx))
 }
 
@@ -388,9 +406,11 @@ impl Wgc {
         let t = Instant::now();
         let (dev, ctx) = device_for(&o.adapter)?;
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(o.monitor)? };
+        // SAFETY: a monitor's handle; one that is gone is refused.
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(o.monitor) }?;
         let dxgi: IDXGIDevice = dev.cast()?;
-        let d3d: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)?.cast()? };
+        // SAFETY: a live device; the reference it answers is the caller's.
+        let d3d: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }?.cast()?;
         let size = item.Size()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
         let latest: Shared = std::sync::Arc::new((Mutex::new(Latest::default()), std::sync::Condvar::new()));
@@ -462,36 +482,26 @@ impl Wgc {
                 self.output.rect = o.rect;
             }
         }
-        unsafe {
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut desc);
-            let sd = D3D11_TEXTURE2D_DESC {
-                Width: desc.Width,
-                Height: desc.Height,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: desc.Format,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
-            };
-            let mut staging = None;
-            self.dev.CreateTexture2D(&sd, None, Some(&mut staging)).map_err(|e| e.to_string())?;
-            let staging = staging.unwrap();
-            self.ctx.CopyResource(&staging, &tex);
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).map_err(|e| e.to_string())?;
-            let (w, h) = (desc.Width as usize, desc.Height as usize);
-            let mut out = vec![0u8; w * h * 4];
-            for y in 0..h {
-                let src = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w * 4);
-                out[y * w * 4..(y + 1) * w * 4].copy_from_slice(src);
-            }
-            self.ctx.Unmap(&staging, 0);
-            Ok((desc.Width, desc.Height, out))
-        }
+        let desc = describe(&tex);
+        let sd = D3D11_TEXTURE2D_DESC {
+            Width: desc.Width,
+            Height: desc.Height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: desc.Format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let staging = new_texture(&self.dev, &sd).map_err(|e| e.to_string())?;
+        // SAFETY: two textures of this device with the same size and format.
+        unsafe { self.ctx.CopyResource(&staging, &tex) };
+        let row_len = desc.Width as usize * 4;
+        let mut out = vec![0u8; row_len * desc.Height as usize];
+        read_rows(&self.ctx, &staging, |y, row| out[y * row_len..(y + 1) * row_len].copy_from_slice(row)).map_err(|e| e.to_string())?;
+        Ok((desc.Width, desc.Height, out))
     }
 }
 

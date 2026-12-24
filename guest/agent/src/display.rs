@@ -2,7 +2,8 @@
 use crate::util::{wide, wstr};
 use serde_json::{json, Value};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Devices::Display::*;
+use windows::Win32::Foundation::{HANDLE, HWND, POINTL, WIN32_ERROR};
 use windows::Win32::Graphics::Gdi::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,41 +21,56 @@ struct Dev {
     attached: bool,
 }
 
-fn devices() -> Vec<Dev> {
-    let mut v = Vec::new();
-    unsafe {
-        for i in 0..32 {
-            let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-            if !EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0).as_bool() {
-                break;
-            }
-            v.push(Dev { name: wstr(&dd.DeviceName), adapter: wstr(&dd.DeviceString), attached: (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 != 0 });
-        }
-    }
-    v
+/// The display devices Windows lists, attached to the desktop or not.
+pub fn display_devices() -> impl Iterator<Item = DISPLAY_DEVICEW> {
+    (0..).map_while(|i| {
+        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+        // SAFETY: a structure that says its size and outlives the call; no name asks for the adapters.
+        unsafe { EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0) }.as_bool().then_some(dd)
+    })
 }
 
-fn current(dev: &str) -> Option<DEVMODEW> {
+fn devices() -> Vec<Dev> {
+    display_devices()
+        .take(32)
+        .map(|dd| Dev { name: wstr(&dd.DeviceName), adapter: wstr(&dd.DeviceString), attached: (dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP).0 != 0 })
+        .collect()
+}
+
+fn mode(dev: &str, which: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
     let w = wide(dev);
     let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    unsafe { EnumDisplaySettingsW(PCWSTR(w.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool().then_some(dm) }
+    // SAFETY: a NUL-terminated name and a structure that says its size, with no room for a driver's own data after it.
+    unsafe { EnumDisplaySettingsW(PCWSTR(w.as_ptr()), which, &mut dm) }.as_bool().then_some(dm)
+}
+
+pub fn current(dev: &str) -> Option<DEVMODEW> {
+    mode(dev, ENUM_CURRENT_SETTINGS)
+}
+
+/// Every mode a display offers.
+fn modes(dev: &str) -> impl Iterator<Item = DEVMODEW> + '_ {
+    (0..4096).map_while(|m| mode(dev, ENUM_DISPLAY_SETTINGS_MODE(m)))
+}
+
+/// Where on the desktop a display's current mode puts it.
+pub fn position(dm: &DEVMODEW) -> POINTL {
+    // SAFETY: a display's mode has the display's members of the union, and any value is a valid position.
+    unsafe { dm.Anonymous1.Anonymous2 }.dmPosition
+}
+
+fn at_origin(dev: &str) -> bool {
+    current(dev).is_some_and(|c| position(&c) == POINTL { x: 0, y: 0 })
 }
 
 fn find_mode(dev: &str, w: u32, h: u32) -> Option<DEVMODEW> {
-    let wd = wide(dev);
     let mut best: Option<DEVMODEW> = None;
-    unsafe {
-        for m in 0..4096u32 {
-            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-            if !EnumDisplaySettingsW(PCWSTR(wd.as_ptr()), ENUM_DISPLAY_SETTINGS_MODE(m), &mut dm).as_bool() {
-                break;
-            }
-            if dm.dmPelsWidth != w || dm.dmPelsHeight != h || dm.dmDisplayFrequency > 60 {
-                continue;
-            }
-            if best.as_ref().map_or(true, |b| dm.dmDisplayFrequency > b.dmDisplayFrequency) {
-                best = Some(dm);
-            }
+    for dm in modes(dev) {
+        if dm.dmPelsWidth != w || dm.dmPelsHeight != h || dm.dmDisplayFrequency > 60 {
+            continue;
+        }
+        if best.as_ref().map_or(true, |b| dm.dmDisplayFrequency > b.dmDisplayFrequency) {
+            best = Some(dm);
         }
     }
     best
@@ -96,158 +112,128 @@ pub fn stream_info() -> Value {
 }
 
 fn find_mode_hz(dev: &str, w: u32, h: u32, hz: u32) -> Option<DEVMODEW> {
-    let wd = wide(dev);
     let mut best: Option<DEVMODEW> = None;
-    unsafe {
-        for m in 0..4096u32 {
-            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-            if !EnumDisplaySettingsW(PCWSTR(wd.as_ptr()), ENUM_DISPLAY_SETTINGS_MODE(m), &mut dm).as_bool() {
-                break;
-            }
-            if dm.dmPelsWidth != w || dm.dmPelsHeight != h {
-                continue;
-            }
-            let d = |x: &DEVMODEW| x.dmDisplayFrequency.abs_diff(hz);
-            if best.as_ref().map_or(true, |b| d(&dm) < d(b)) {
-                best = Some(dm);
-            }
+    for dm in modes(dev) {
+        if dm.dmPelsWidth != w || dm.dmPelsHeight != h {
+            continue;
+        }
+        let d = |x: &DEVMODEW| x.dmDisplayFrequency.abs_diff(hz);
+        if best.as_ref().map_or(true, |b| d(&dm) < d(b)) {
+            best = Some(dm);
         }
     }
     best
 }
 
 fn offered(dev: &str) -> Vec<String> {
-    let wd = wide(dev);
     let mut v: Vec<String> = Vec::new();
-    unsafe {
-        for m in 0..4096u32 {
-            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-            if !EnumDisplaySettingsW(PCWSTR(wd.as_ptr()), ENUM_DISPLAY_SETTINGS_MODE(m), &mut dm).as_bool() {
-                break;
-            }
-            let s = format!("{}x{}", dm.dmPelsWidth, dm.dmPelsHeight);
-            if !v.contains(&s) {
-                v.push(s);
-            }
+    for dm in modes(dev) {
+        let s = format!("{}x{}", dm.dmPelsWidth, dm.dmPelsHeight);
+        if !v.contains(&s) {
+            v.push(s);
         }
     }
     v
 }
 
-fn only_this_source(gdi_name: &str) -> Result<Vec<String>, String> {
-    use windows::Win32::Devices::Display::*;
-    unsafe {
-        let (mut np, mut nm) = (0u32, 0u32);
-        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).ok().map_err(|e| format!("display config sizes: {e}"))?;
-        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-        QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None)
-            .ok()
-            .map_err(|e| format!("display config: {e}"))?;
-        paths.truncate(np as usize);
-        modes.truncate(nm as usize);
-        let name_of = |p: &DISPLAYCONFIG_PATH_INFO| -> String {
-            let mut req = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            req.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-            req.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
-            req.header.adapterId = p.sourceInfo.adapterId;
-            req.header.id = p.sourceInfo.id;
-            if DisplayConfigGetDeviceInfo(&mut req.header) == 0 { wstr(&req.viewGdiDeviceName) } else { String::new() }
-        };
-        let names: Vec<String> = paths.iter().map(name_of).collect();
-        let Some(i) = names.iter().position(|n| n.eq_ignore_ascii_case(gdi_name)) else { return Err(format!("{gdi_name} has no active path")) };
-        let mut keep = paths[i];
-        let mut kept_modes = Vec::new();
-        let src_idx = keep.sourceInfo.Anonymous.modeInfoIdx;
-        if (src_idx as usize) < modes.len() {
-            let mut m = modes[src_idx as usize];
-            if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-                m.Anonymous.sourceMode.position = windows::Win32::Foundation::POINTL { x: 0, y: 0 };
-            }
-            keep.sourceInfo.Anonymous.modeInfoIdx = kept_modes.len() as u32;
-            kept_modes.push(m);
-        }
-        let tgt_idx = keep.targetInfo.Anonymous.modeInfoIdx;
-        if (tgt_idx as usize) < modes.len() {
-            keep.targetInfo.Anonymous.modeInfoIdx = kept_modes.len() as u32;
-            kept_modes.push(modes[tgt_idx as usize]);
-        }
-        let r = SetDisplayConfig(Some(&[keep]), Some(&kept_modes), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-        if r != 0 {
-            return Err(format!("Windows refused the display layout ({r})"));
-        }
-        Ok(names.into_iter().enumerate().filter(|(j, _)| *j != i).map(|(_, n)| n).collect())
-    }
+/// The active display paths and the modes they name by index, with Windows' answer to the question.
+struct ActivePaths {
+    answer: WIN32_ERROR,
+    paths: Vec<DISPLAYCONFIG_PATH_INFO>,
+    modes: Vec<DISPLAYCONFIG_MODE_INFO>,
 }
 
-fn change(dev: Option<&str>, dm: Option<&DEVMODEW>, flags: CDS_TYPE) -> i32 {
-    let w = dev.map(wide);
-    unsafe {
-        ChangeDisplaySettingsExW(
-            w.as_ref().map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr())),
-            dm.map(|d| d as *const DEVMODEW),
-            Some(HWND::default()),
-            flags,
-            None,
-        )
-        .0
+/// Fails when Windows can't even say how many there are.
+fn active_paths() -> Result<ActivePaths, WIN32_ERROR> {
+    let (mut np, mut nm) = (0u32, 0u32);
+    // SAFETY: writes two numbers, which outlive the call.
+    let sizes = unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm) };
+    if sizes.is_err() {
+        return Err(sizes);
     }
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+    // SAFETY: two buffers with room for the counts given; Windows leaves in them how many it wrote.
+    let answer = unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None) };
+    paths.truncate(np as usize);
+    modes.truncate(nm as usize);
+    Ok(ActivePaths { answer, paths, modes })
+}
+
+/// The name (\\.\DISPLAY1) of the desktop a path shows, or Windows' error.
+fn source_name(p: &DISPLAYCONFIG_PATH_INFO) -> Result<String, i32> {
+    let mut req = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+    req.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    req.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
+    req.header.adapterId = p.sourceInfo.adapterId;
+    req.header.id = p.sourceInfo.id;
+    // SAFETY: the structure this question fills, whole, which says its size in its header.
+    let r = unsafe { DisplayConfigGetDeviceInfo((&raw mut req).cast()) };
+    if r == 0 { Ok(wstr(&req.viewGdiDeviceName)) } else { Err(r) }
+}
+
+fn only_this_source(gdi_name: &str) -> Result<Vec<String>, String> {
+    let ActivePaths { answer, paths, modes } = active_paths().map_err(|e| format!("display config sizes: {}", windows::core::Error::from(e)))?;
+    answer.ok().map_err(|e| format!("display config: {e}"))?;
+    let names: Vec<String> = paths.iter().map(|p| source_name(p).unwrap_or_default()).collect();
+    let Some(i) = names.iter().position(|n| n.eq_ignore_ascii_case(gdi_name)) else { return Err(format!("{gdi_name} has no active path")) };
+    let mut keep = paths[i];
+    let mut kept_modes = Vec::new();
+    // SAFETY: every member of these unions is a number; without virtual modes, which weren't asked for, it is the index.
+    let (src_idx, tgt_idx) = unsafe { (keep.sourceInfo.Anonymous.modeInfoIdx, keep.targetInfo.Anonymous.modeInfoIdx) };
+    if (src_idx as usize) < modes.len() {
+        let mut m = modes[src_idx as usize];
+        if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+            m.Anonymous.sourceMode.position = POINTL { x: 0, y: 0 };
+        }
+        keep.sourceInfo.Anonymous.modeInfoIdx = kept_modes.len() as u32;
+        kept_modes.push(m);
+    }
+    if (tgt_idx as usize) < modes.len() {
+        keep.targetInfo.Anonymous.modeInfoIdx = kept_modes.len() as u32;
+        kept_modes.push(modes[tgt_idx as usize]);
+    }
+    // SAFETY: two slices passed with their lengths; the path's indexes are of the modes kept with it.
+    let r = unsafe { SetDisplayConfig(Some(&[keep]), Some(&kept_modes), SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) };
+    if r != 0 {
+        return Err(format!("Windows refused the display layout ({r})"));
+    }
+    Ok(names.into_iter().enumerate().filter(|(j, _)| *j != i).map(|(_, n)| n).collect())
+}
+
+fn change(dev: &str, dm: &DEVMODEW) -> i32 {
+    let w = wide(dev);
+    // SAFETY: a NUL-terminated name and one of the modes Windows listed (`mode`), both outliving the call.
+    unsafe { ChangeDisplaySettingsExW(PCWSTR(w.as_ptr()), Some(dm), Some(HWND::default()), CDS_TYPE(0), None) }.0
 }
 
 pub static LAST_ENSURE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 pub fn diag() -> Value {
-    use windows::Win32::Devices::Display::*;
     use windows::Win32::System::StationsAndDesktops::*;
-    let mut devs = Vec::new();
-    unsafe {
-        for i in 0..16 {
-            let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-            if !EnumDisplayDevicesW(PCWSTR::null(), i, &mut dd, 0).as_bool() {
-                break;
-            }
-            devs.push(json!({"name": wstr(&dd.DeviceName), "adapter": wstr(&dd.DeviceString), "flags": format!("{:#x}", dd.StateFlags.0)}));
-        }
-    }
-    let qdc = unsafe {
-        let (mut np, mut nm) = (0u32, 0u32);
-        let r = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm);
-        if r.is_err() {
-            json!({"sizes": r.0})
-        } else {
-            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
-            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
-            let q = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None);
-            let mut names = Vec::new();
-            for p in paths.iter().take(np as usize) {
-                let mut req = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-                req.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-                req.header.size = std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32;
-                req.header.adapterId = p.sourceInfo.adapterId;
-                req.header.id = p.sourceInfo.id;
-                let r = DisplayConfigGetDeviceInfo(&mut req.header);
-                names.push(if r == 0 { wstr(&req.viewGdiDeviceName) } else { format!("err {r}") });
-            }
-            json!({"query": q.0, "paths": np, "modes": nm, "sources": names})
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    let devs: Vec<Value> = display_devices()
+        .take(16)
+        .map(|dd| json!({"name": wstr(&dd.DeviceName), "adapter": wstr(&dd.DeviceString), "flags": format!("{:#x}", dd.StateFlags.0)}))
+        .collect();
+    let qdc = match active_paths() {
+        Err(r) => json!({"sizes": r.0}),
+        Ok(a) => {
+            let names: Vec<String> = a.paths.iter().map(|p| source_name(p).unwrap_or_else(|r| format!("err {r}"))).collect();
+            json!({"query": a.answer.0, "paths": a.paths.len(), "modes": a.modes.len(), "sources": names})
         }
     };
-    let station = unsafe {
-        let name = |h: HANDLE| {
-            let mut b = [0u16; 64];
-            let mut need = 0u32;
-            if GetUserObjectInformationW(h, UOI_NAME, Some(b.as_mut_ptr() as *mut _), (b.len() * 2) as u32, Some(&mut need)).is_ok() { wstr(&b) } else { "?".into() }
-        };
-        let ws = GetProcessWindowStation().map(|w| name(HANDLE(w.0))).unwrap_or("?".into());
-        let dk = GetThreadDesktop(windows::Win32::System::Threading::GetCurrentThreadId()).map(|d| name(HANDLE(d.0))).unwrap_or("?".into());
-        format!("{ws}\\{dk}")
-    };
+    // SAFETY: plain values; both answers belong to the process and the thread, and are never closed.
+    let (ws, dk) = unsafe { (GetProcessWindowStation(), GetThreadDesktop(GetCurrentThreadId())) };
+    let name = |h: Option<HANDLE>| h.and_then(crate::win::object_name).unwrap_or("?".into());
+    let station = format!("{}\\{}", name(ws.ok().map(|w| HANDLE(w.0))), name(dk.ok().map(|d| HANDLE(d.0))));
     json!({"devices": devs, "ccd": qdc, "desktop": station, "lastEnsure": LAST_ENSURE.lock().unwrap().clone()})
 }
 
 /// Nothing inside the guest brings a missing display path back; turning the VM off and on does.
 pub fn no_display() -> Option<&'static str> {
-    use windows::Win32::Devices::Display::*;
     let (mut np, mut nm) = (0u32, 0u32);
+    // SAFETY: writes two numbers, which outlive the call.
     let r = unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut np, &mut nm) };
     (r.is_ok() && np == 0).then_some("Windows gives this machine no display path at all; turning the VM off and on again (not a restart) brings it back")
 }
@@ -256,7 +242,7 @@ pub fn settled() -> bool {
     let devs = devices();
     let Some(vdd) = devs.iter().find(|d| is_vdd(&d.adapter)) else { return true };
     let alone = devs.iter().all(|d| d.name == vdd.name || !d.attached);
-    alone && current(&vdd.name).is_some_and(|c| unsafe { c.Anonymous1.Anonymous2.dmPosition.x == 0 && c.Anonymous1.Anonymous2.dmPosition.y == 0 })
+    alone && at_origin(&vdd.name)
 }
 
 pub fn ensure() -> Result<Option<Value>, String> {
@@ -287,7 +273,7 @@ fn ensure_inner() -> Result<Option<Value>, String> {
                     Some(mut m) => {
                         m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
                         // dynamic, like the size below: never saved in the registry
-                        let r = change(Some(&vdd.name), Some(&m), CDS_TYPE(0));
+                        let r = change(&vdd.name, &m);
                         did.insert("streamMode".into(), json!({"from": now.text(), "to": format!("{}x{}@{}", m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency), "wanted": sm.text(), "code": r}));
                     }
                     None => {
@@ -303,7 +289,7 @@ fn ensure_inner() -> Result<Option<Value>, String> {
             if let Some(sm) = stream_mode() {
                 if let Some(mut m) = find_mode_hz(&vdd.name, sm.w, sm.h, sm.hz) {
                     m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-                    let r = change(Some(&vdd.name), Some(&m), CDS_TYPE(0));
+                    let r = change(&vdd.name, &m);
                     did.insert("mode".into(), json!({"from": [cur.dmPelsWidth, cur.dmPelsHeight], "to": [m.dmPelsWidth, m.dmPelsHeight], "hz": m.dmDisplayFrequency, "code": r}));
                     return finish(&devs, vdd, did);
                 }
@@ -314,7 +300,7 @@ fn ensure_inner() -> Result<Option<Value>, String> {
                 Some((w, h, mut m)) => {
                     m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
                     // dynamic: not saved in the registry, so nothing outlives the agent's session
-                    let r = change(Some(&vdd.name), Some(&m), CDS_TYPE(0));
+                    let r = change(&vdd.name, &m);
                     did.insert("mode".into(), json!({"from": [cur.dmPelsWidth, cur.dmPelsHeight], "to": [w, h], "code": r}));
                 }
                 None => {
@@ -328,8 +314,7 @@ fn ensure_inner() -> Result<Option<Value>, String> {
 
 fn finish(devs: &[Dev], vdd: &Dev, mut did: serde_json::Map<String, Value>) -> Result<Option<Value>, String> {
     let others: Vec<&Dev> = devs.iter().filter(|d| d.name != vdd.name && d.attached).collect();
-    let at_origin = current(&vdd.name).is_some_and(|c| unsafe { c.Anonymous1.Anonymous2.dmPosition.x == 0 && c.Anonymous1.Anonymous2.dmPosition.y == 0 });
-    if vdd.attached && at_origin && others.is_empty() {
+    if vdd.attached && at_origin(&vdd.name) && others.is_empty() {
         return Ok((!did.is_empty()).then(|| Value::Object(did)));
     }
     // SetDisplayConfig WITHOUT SDC_SAVE_TO_DATABASE: never written to the machine's display database.
