@@ -6,7 +6,7 @@ Aquí se documentan los cambios importantes de GpuVM. El formato sigue [Keep a C
 
 Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (esa sección solo existe mientras haya alguno y el sitio de documentación no la muestra); `scripts/release.py` la convierte en la versión nueva.
 
-## [Sin publicar]
+## [1.7.0] - 2026-12-23
 
 ### Agregado
 - **Chino simplificado.** GpuVM habla chino además de español e inglés: la app, la bandeja y las notificaciones siguen el idioma de Windows o el elegido en **Ajustes → Apariencia → Idioma**, y la confirmación de administrador y el instalador siguen el de Windows. El README y las páginas de introducción, requisitos e instalación de la documentación también están en chino. Gracias a [SkyearGuan](https://github.com/SkyearGuan) ([#50](https://github.com/alenj0x1/gpuvm/pull/50)).
@@ -565,6 +565,7 @@ Primera versión.
 - Los instaladores de terceros están fijados por SHA-256 y se vuelven a verificar justo antes de copiarlos a la VM.
 - Las credenciales de streaming y del invitado se cifran con DPAPI.
 
+[1.7.0]: https://github.com/alenj0x1/gpuvm/compare/v1.6.2...v1.7.0
 [1.6.2]: https://github.com/alenj0x1/gpuvm/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/alenj0x1/gpuvm/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/alenj0x1/gpuvm/compare/v1.5.1...v1.6.0
