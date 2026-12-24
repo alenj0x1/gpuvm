@@ -10,10 +10,8 @@
 use std::marker::PhantomData;
 
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::NetworkManagement::IpHelper::*;
+use windows_sys::Win32::NetworkManagement::IpHelper::{ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
-use windows_sys::Win32::Networking::WinSock::AF_INET;
 
 use super::engine::{guid_u128, Engine};
 use super::tables;
@@ -57,6 +55,7 @@ impl HostLock {
             return Err(last_error("couldn't create the isolated networks' lock"));
         }
         // WAIT_OBJECT_0 or WAIT_ABANDONED (a holder that died): either way this process holds it now.
+        // SAFETY: an open mutex, with the right to wait on it.
         match unsafe { WaitForSingleObject(h.raw(), 120_000) } {
             0 | 0x80 => Ok(HostLock(h, PhantomData)),
             _ => Err("another start kept the isolated networks busy for two minutes".into()),
@@ -66,6 +65,7 @@ impl HostLock {
 
 impl Drop for HostLock {
     fn drop(&mut self) {
+        // SAFETY: an open mutex that `take` left held by this same thread, which this value can't leave.
         unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(self.0.raw()) };
     }
 }
@@ -75,13 +75,16 @@ pub fn interface_by_alias(alias: &str) -> Result<(u64, u32), String> {
     use windows_sys::Win32::NetworkManagement::Ndis::NET_LUID_LH;
     let a = wide(alias);
     let mut luid = NET_LUID_LH { Value: 0 };
+    // SAFETY: a NUL-terminated name and a LUID of ours to fill.
     if unsafe { ConvertInterfaceAliasToLuid(a.as_ptr(), &mut luid) } != 0 {
         return Err(format!("no host adapter {alias}"));
     }
     let mut index = 0u32;
+    // SAFETY: a LUID and a number, both of ours.
     if unsafe { ConvertInterfaceLuidToIndex(&luid, &mut index) } != 0 {
         return Err(format!("no index for host adapter {alias}"));
     }
+    // SAFETY: both members of the union are the same 64 bits.
     Ok((unsafe { luid.Value }, index))
 }
 
@@ -517,29 +520,16 @@ pub fn follow_host_addresses() {
     use std::sync::mpsc;
     use std::sync::OnceLock;
     static CHANGED: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
-    unsafe extern "system" fn changed(_: *const core::ffi::c_void, _: *const MIB_UNICASTIPADDRESS_ROW, _: MIB_NOTIFICATION_TYPE) {
-        if let Some(tx) = CHANGED.get() {
-            let _ = tx.try_send(());
-        }
-    }
-    unsafe extern "system" fn route(_: *const core::ffi::c_void, _: *const MIB_IPFORWARD_ROW2, _: MIB_NOTIFICATION_TYPE) {
-        if let Some(tx) = CHANGED.get() {
-            let _ = tx.try_send(());
-        }
-    }
     let (tx, rx) = mpsc::sync_channel::<()>(1);
     if CHANGED.set(tx).is_err() {
         return;
     }
-    let mut handle: HANDLE = std::ptr::null_mut();
-    let rc = unsafe { NotifyUnicastIpAddressChange(AF_INET, Some(changed), std::ptr::null(), 0, &mut handle) };
-    if rc != 0 {
+    let Some(wake) = CHANGED.get() else { return };
+    if let Err(rc) = tables::follow_addresses(wake) {
         crate::server::log(&format!("network: couldn't follow the host's addresses ({rc})"));
         return;
     }
-    let mut routes: HANDLE = std::ptr::null_mut();
-    let rc = unsafe { NotifyRouteChange2(AF_INET, Some(route), std::ptr::null(), 0, &mut routes) };
-    if rc != 0 {
+    if let Err(rc) = tables::follow_routes(wake) {
         crate::server::log(&format!("network: couldn't follow the host's routes ({rc}); slots are checked every minute"));
     }
     std::thread::spawn(move || {
@@ -832,15 +822,20 @@ mod tests {
         use windows_sys::Win32::System::Threading::{CreateMutexExW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
         let name = wide(&format!(r"Global\GpuVMLab088Lock{}", std::process::id()));
         let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GRGX;;;BA)").unwrap();
+        // SAFETY: a NUL-terminated name and attributes alive during the call; the mutex (or null) is this value's alone.
         let first = unsafe { Handle::own(CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS)) };
         assert!(!first.raw().is_null(), "{}", crate::win::last_error("create"));
-        let old = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        println!("old way: {}", if old.is_null() { crate::win::last_error("open") } else { "opened".into() });
+        // SAFETY: the same name and no attributes; the mutex (or null) is this value's alone.
+        let old = unsafe { Handle::own(CreateMutexW(std::ptr::null(), 0, name.as_ptr())) };
+        println!("old way: {}", if old.raw().is_null() { crate::win::last_error("open") } else { "opened".into() });
+        // SAFETY: the same.
         let new = unsafe { Handle::own(CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, LOCK_ACCESS)) };
         assert!(!new.raw().is_null(), "{}", crate::win::last_error("open with the lock's rights"));
+        // SAFETY: an open mutex, with the right to wait on it.
         assert_eq!(unsafe { WaitForSingleObject(new.raw(), 1000) }, 0);
+        // SAFETY: the mutex this thread just took.
         assert_ne!(unsafe { ReleaseMutex(new.raw()) }, 0);
-        assert!(old.is_null(), "the earlier way is refused");
+        assert!(old.raw().is_null(), "the earlier way is refused");
     }
 
     fn gpuvm(luid: u64, index: u32) -> (u64, u32, String, Kind) {

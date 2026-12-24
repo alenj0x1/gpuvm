@@ -231,6 +231,7 @@ fn replace_all(e: &Engine, sid: &str, target: Ipv4Addr, networks: &[(u32, u32)],
 // and a permit holds whatever profile Windows gave GpuVM's adapters.
 fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
     let mut sid = Local::default();
+    // SAFETY: a NUL-terminated text; the SID is allocated for `sid` to free.
     if unsafe { ConvertStringSidToSidW(wide(&rule.package).as_ptr(), sid.out()) } == 0 {
         return Err("Couldn't read the viewer's sandbox.".into());
     }
@@ -293,14 +294,19 @@ struct Found {
     permit_to: Option<Ipv4Addr>,
 }
 
-fn found(f: &FWPM_FILTER0) -> Found {
+/// # Safety
+/// The pointers in `f` are valid for what its types and counts say, as in a filter `each_filter` is showing.
+unsafe fn found(f: &FWPM_FILTER0) -> Found {
+    // SAFETY: a filter has as many conditions as it counts, one after another (the caller's part).
     let conds = if f.filterCondition.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(f.filterCondition, f.numFilterConditions as usize) } };
     let mut package = None;
     let mut remote = None;
     for c in conds {
         if guid_u128(&c.fieldKey) == guid_u128(&FWPM_CONDITION_ALE_PACKAGE_ID) && c.conditionValue.r#type == FWP_SID {
+            // SAFETY: the type says the union holds a SID, which is as alive as the filter.
             package = unsafe { sid_text(c.conditionValue.Anonymous.sid.cast()) }.ok();
         } else if guid_u128(&c.fieldKey) == guid_u128(&FWPM_CONDITION_IP_REMOTE_ADDRESS) && c.conditionValue.r#type == FWP_UINT32 {
+            // SAFETY: the type says the union holds a number.
             remote = Some(Ipv4Addr::from(unsafe { c.conditionValue.Anonymous.uint32 }));
         }
     }
@@ -314,7 +320,8 @@ fn own_filters(e: &Engine, sublayer: &GUID) -> Result<Vec<Found>, String> {
     for layer in LAYERS {
         let listed = e.each_filter(Some(layer), |f| {
             if guid_u128(&f.subLayerKey) == guid_u128(sublayer) {
-                out.push(found(f));
+                // SAFETY: the filter being shown.
+                out.push(unsafe { found(f) });
             }
         });
         if listed.is_err() {

@@ -12,7 +12,6 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
-use windows_sys::Win32::Networking::WinSock::AF_INET;
 
 use super::{relay, tables};
 
@@ -791,27 +790,12 @@ fn fingerprint() -> Vec<(Ipv4Addr, u8)> {
 /// every few minutes. The depths are published first, so flows waiting on a new network go on within a second or so.
 pub fn start() {
     use std::sync::mpsc;
-    use windows_sys::Win32::Foundation::HANDLE;
     static CHANGED: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
-    unsafe extern "system" fn route(_: *const core::ffi::c_void, _: *const MIB_IPFORWARD_ROW2, _: MIB_NOTIFICATION_TYPE) {
-        if let Some(tx) = CHANGED.get() {
-            let _ = tx.try_send(());
-        }
-    }
-    unsafe extern "system" fn address(_: *const core::ffi::c_void, _: *const MIB_UNICASTIPADDRESS_ROW, _: MIB_NOTIFICATION_TYPE) {
-        if let Some(tx) = CHANGED.get() {
-            let _ = tx.try_send(());
-        }
-    }
     let (tx, rx) = mpsc::sync_channel::<()>(1);
     if CHANGED.set(tx).is_err() {
         return;
     }
-    let (mut h1, mut h2): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
-    let follows = unsafe {
-        NotifyRouteChange2(AF_INET, Some(route), std::ptr::null(), 0, &mut h1) == 0
-            && NotifyUnicastIpAddressChange(AF_INET, Some(address), std::ptr::null(), 0, &mut h2) == 0
-    };
+    let follows = CHANGED.get().is_some_and(|wake| tables::follow_routes(wake).is_ok() && tables::follow_addresses(wake).is_ok());
     if !follows {
         crate::server::log("relay: couldn't follow network changes; the public address is asked every few minutes");
     }
@@ -966,17 +950,29 @@ impl Drop for PingSlot {
     }
 }
 
-/// One ping to `dst` from `src` with `ttl`.
-pub fn ping(dst: Ipv4Addr, src: Ipv4Addr, ttl: u8, wait_ms: u32) -> Hop {
+/// What Windows says of one ping.
+struct Echo {
+    replies: u32,
+    /// Who the first reply came from and its status; unspecified and 0 when Windows wrote none.
+    from: Ipv4Addr,
+    status: u32,
+    /// The error when there were no replies.
+    error: u32,
+}
+
+fn echo(dst: Ipv4Addr, src: Ipv4Addr, ttl: u8, wait_ms: u32) -> Option<Echo> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    // SAFETY: no arguments; the handle is closed below.
     let h = unsafe { IcmpCreateFile() };
     if h == INVALID_HANDLE_VALUE {
-        return Hop::Silent;
+        return None;
     }
     let opts = IP_OPTION_INFORMATION { Ttl: ttl, Tos: 0, Flags: 0, OptionsSize: 0, OptionsData: std::ptr::null_mut() };
     let data = *b"gpuvm-hop";
-    let mut reply = vec![0u64; 64];
-    unsafe {
+    let mut reply = [0u64; 64];
+    // SAFETY: an open handle, data, options and a buffer of ours with their sizes; without an event or a function to
+    // call, it returns once it is done with them.
+    let replies = unsafe {
         IcmpSendEcho2Ex(
             h,
             std::ptr::null_mut(),
@@ -988,17 +984,23 @@ pub fn ping(dst: Ipv4Addr, src: Ipv4Addr, ttl: u8, wait_ms: u32) -> Hop {
             data.len() as u16,
             &opts,
             reply.as_mut_ptr().cast(),
-            (reply.len() * 8) as u32,
+            std::mem::size_of_val(&reply) as u32,
             wait_ms,
-        );
-        IcmpCloseHandle(h);
-    }
-    let r = unsafe { &*(reply.as_ptr() as *const ICMP_ECHO_REPLY) };
-    let from = Ipv4Addr::from(u32::from_be(r.Address));
-    if from.is_unspecified() {
-        return Hop::Silent;
-    }
-    match r.Status {
+        )
+    };
+    let error = if replies == 0 { crate::win::last_code() } else { 0 };
+    // SAFETY: opened above, closed once.
+    unsafe { IcmpCloseHandle(h) };
+    // SAFETY: the buffer is larger than a reply and aligned for it, and starts with one or with zeros; the pointers a
+    // reply holds aren't used.
+    let r = unsafe { &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>() };
+    Some(Echo { replies, from: Ipv4Addr::from(u32::from_be(r.Address)), status: r.Status, error })
+}
+
+/// One ping to `dst` from `src` with `ttl`.
+pub fn ping(dst: Ipv4Addr, src: Ipv4Addr, ttl: u8, wait_ms: u32) -> Hop {
+    let Some(Echo { from, status, .. }) = echo(dst, src, ttl, wait_ms).filter(|e| !e.from.is_unspecified()) else { return Hop::Silent };
+    match status {
         IP_SUCCESS => Hop::Reached,
         IP_TTL_EXPIRED_TRANSIT => Hop::Expired(from),
         // Unreachable sent by the destination itself is an answer from it; from anyone else the packet just stopped.
@@ -1525,16 +1527,8 @@ mod tests {
             let all: Vec<_> = (0..n)
                 .map(|i| std::thread::spawn(move || {
                     let ttl = if i % 2 == 0 { 64 } else { 1 };
-                    let h = unsafe { IcmpCreateFile() };
-                    let opts = IP_OPTION_INFORMATION { Ttl: ttl, Tos: 0, Flags: 0, OptionsSize: 0, OptionsData: std::ptr::null_mut() };
-                    let data = *b"gpuvm-hop";
-                    let mut reply = vec![0u64; 64];
-                    let n = unsafe { IcmpSendEcho2Ex(h, std::ptr::null_mut(), None, std::ptr::null(), u32::from(src).to_be(),
-                        u32::from(dst).to_be(), data.as_ptr().cast(), 9, &opts, reply.as_mut_ptr().cast(), 512, 700) };
-                    let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-                    unsafe { IcmpCloseHandle(h) };
-                    let r = unsafe { &*(reply.as_ptr() as *const ICMP_ECHO_REPLY) };
-                    (ttl, n, r.Status, err)
+                    let e = echo(dst, src, ttl, 700).expect("a handle to ping with");
+                    (ttl, e.replies, e.status, e.error)
                 }))
                 .collect();
             let mut counts: HashMap<(u8, u32, u32), usize> = HashMap::new();

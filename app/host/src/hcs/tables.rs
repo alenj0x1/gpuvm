@@ -1,7 +1,9 @@
 //! The host's own IPv4 addresses, routes and interfaces, copied out of Windows' tables. Always this PC's, also with the
 //! tests' platform: the machines' networks are read in net.rs, through platform.rs.
 
+use std::ffi::c_void;
 use std::net::Ipv4Addr;
+use std::sync::mpsc::SyncSender;
 
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
@@ -119,9 +121,57 @@ pub fn best_route(to: Ipv4Addr, index: u32) -> Option<BestRoute> {
     (rc == ERROR_SUCCESS).then(|| BestRoute { prefix: row.DestinationPrefix.PrefixLength, index: row.InterfaceIndex, from: ipv4(&src) })
 }
 
+/// # Safety
+/// `wake` is the sender `follow_addresses` or `follow_routes` was given.
+unsafe fn nudge(wake: *const c_void) {
+    // SAFETY: that sender is never dropped, and any thread can use it.
+    let _ = unsafe { &*wake.cast::<SyncSender<()>>() }.try_send(());
+}
+
+unsafe extern "system" fn address_changed(wake: *const c_void, _: *const MIB_UNICASTIPADDRESS_ROW, _: MIB_NOTIFICATION_TYPE) {
+    // SAFETY: what `follow_addresses` asked Windows to pass.
+    unsafe { nudge(wake) }
+}
+
+unsafe extern "system" fn route_changed(wake: *const c_void, _: *const MIB_IPFORWARD_ROW2, _: MIB_NOTIFICATION_TYPE) {
+    // SAFETY: what `follow_routes` asked Windows to pass.
+    unsafe { nudge(wake) }
+}
+
+/// Sends to `wake`, unless something already waits there, whenever an IPv4 address of the host comes, goes or changes,
+/// for as long as this process runs; or Windows' error.
+pub fn follow_addresses(wake: &'static SyncSender<()>) -> Result<(), u32> {
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: a function that takes this context, which is never dropped, and a pointer of ours for the handle.
+    let rc = unsafe { NotifyUnicastIpAddressChange(AF_INET, Some(address_changed), (&raw const *wake).cast(), 0, &mut handle) };
+    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc) }
+}
+
+/// The same for its IPv4 routes.
+pub fn follow_routes(wake: &'static SyncSender<()>) -> Result<(), u32> {
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: a function that takes this context, which is never dropped, and a pointer of ours for the handle.
+    let rc = unsafe { NotifyRouteChange2(AF_INET, Some(route_changed), (&raw const *wake).cast(), 0, &mut handle) };
+    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_wakes_whoever_follows_it_once() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let wake: &'static SyncSender<()> = Box::leak(Box::new(tx));
+        assert_eq!((follow_addresses(wake), follow_routes(wake)), (Ok(()), Ok(())));
+        let context = (&raw const *wake).cast();
+        // SAFETY: the sender they are registered with; they don't look at the row.
+        unsafe {
+            address_changed(context, std::ptr::null(), MibAddInstance);
+            route_changed(context, std::ptr::null(), MibDeleteInstance);
+        }
+        assert!(rx.try_recv().is_ok());
+    }
 
     #[test]
     fn the_host_s_loopback_is_in_every_table() {
