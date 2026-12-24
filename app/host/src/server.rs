@@ -528,14 +528,14 @@ fn handle(pipe: HANDLE) {
     answer(pipe, client, None);
 }
 
-fn answer(pipe: HANDLE, client: Client, mut worker: Option<Worker>) {
+fn answer(pipe: HANDLE, client: Client, worker: Option<Worker>) {
     let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(pipe) });
-    let mut out: &File = &file;
-    let mut reader = BufReader::new(&*file);
-    let mut agent_ctx = crate::agent::Ctx::new(pipe, client.pid, false);
+    let mut agent = crate::agent::Ctx::new(pipe, client.pid, false);
     if client.role != Role::App {
-        agent_ctx.set_console();
+        agent.set_console();
     }
+    let mut session = Session { pipe, out: &file, client, agent, worker };
+    let mut reader = BufReader::new(&*file);
     let mut line = String::new();
     // One request at a time, as the app sends them: the synchronous pipe is never read and written at once.
     loop {
@@ -546,203 +546,252 @@ fn answer(pipe: HANDLE, client: Client, mut worker: Option<Worker>) {
         }
         if !line.ends_with('\n') && n as u64 >= MAX_REQUEST_LINE {
             log("rejected: a request line over the limit");
-            send(&mut out, &json!({ "type": "result", "ok": false, "error": "The request is too large." }));
+            session.send(&json!({ "type": "result", "ok": false, "error": "The request is too large." }));
             return;
         }
-        let Ok(mut request) = serde_json::from_str::<Value>(&line) else {
-            send(&mut out, &json!({ "type": "result", "ok": false, "error": "Invalid request." }));
-            continue;
+        if session.request(&mut line) == Next::Close {
+            return;
+        }
+    }
+}
+
+/// Whether the connection goes on after a request.
+#[derive(PartialEq)]
+enum Next {
+    Read,
+    Close,
+}
+
+impl Next {
+    fn if_sent(sent: bool) -> Next {
+        if sent { Next::Read } else { Next::Close }
+    }
+}
+
+/// One connection: who is at its other end, and the worker started for them.
+struct Session<'a> {
+    pipe: HANDLE,
+    out: &'a File,
+    client: Client,
+    agent: crate::agent::Ctx,
+    worker: Option<Worker>,
+}
+
+impl Session<'_> {
+    fn send(&self, event: &Value) -> bool {
+        send(&mut &*self.out, event)
+    }
+
+    // The person can go away meanwhile: the next read ends the connection.
+    fn refuse(&self, id: &Value, code: &str, error: &str) -> Next {
+        self.send(&json!({ "id": id, "type": "result", "ok": false, "code": code, "error": error }));
+        Next::Read
+    }
+
+    fn fail(&self, id: &Value, error: &str) {
+        self.send(&json!({ "id": id, "type": "result", "ok": false, "error": error }));
+    }
+
+    fn request(&mut self, line: &mut String) -> Next {
+        let Ok(mut request) = serde_json::from_str::<Value>(line) else {
+            self.send(&json!({ "type": "result", "ok": false, "error": "Invalid request." }));
+            return Next::Read;
         };
         if let (Some(cmd), Some(args)) = (request["cmd"].as_str().map(str::to_string), request.get_mut("args")) {
             crate::worker::typed_args(&cmd, args);
         }
         let id = request["id"].clone();
-        let fail = |out: &mut &File, error: String| send(out, &json!({ "id": id, "type": "result", "ok": false, "error": error }));
-
-        if let Some(nonce) = request["consentInfo"].as_str().filter(|_| request["cmd"].is_null()) {
-            let info = (client.elevated && client.role == Role::Consent).then(|| consent_description(nonce, &client.sid)).flatten();
-            send(&mut out, &match info {
-                Some(d) => json!({ "type": "consentInfo", "ok": true, "action": d["action"], "name": d["name"], "detail": d["detail"], "secondsLeft": d["secondsLeft"] }),
-                None => json!({ "type": "consentInfo", "ok": false, "expired": client.role == Role::Consent && !consent_pending(nonce) }),
-            });
-            continue;
+        if request["cmd"].is_null() && self.consent(&request) {
+            return Next::Read;
         }
-        if let Some(nonce) = request["consent"].as_str().filter(|_| request["cmd"].is_null()) {
-            let ok = client.elevated && client.role == Role::Consent && approve_consent(nonce, &client.sid);
-            log(&format!("confirmation {}", if ok { "accepted" } else { "rejected" }));
-            send(&mut out, &json!({ "type": "consent", "ok": ok }));
-            continue;
-        }
-        if !client.admin {
+        if !self.client.admin {
             log("refused: the caller isn't an administrator of this PC");
-            send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "code": "not_admin", "error": NOT_ADMIN }));
-            continue;
+            return self.refuse(&id, "not_admin", NOT_ADMIN);
         }
-        if request["control"] == "stop-when-idle" {
-            STOP_WHEN_IDLE.store(true, Ordering::SeqCst);
-            send(&mut out, &json!({ "type": "control", "ok": true }));
-            continue;
-        }
-        if request["control"] == "status" {
-            send(&mut out, &json!({ "type": "control", "ok": true, "stopping": STOPPING.load(Ordering::SeqCst), "waiting": job_names() }));
-            continue;
+        match request["control"].as_str() {
+            Some("stop-when-idle") => {
+                STOP_WHEN_IDLE.store(true, Ordering::SeqCst);
+                self.send(&json!({ "type": "control", "ok": true }));
+                return Next::Read;
+            }
+            Some("status") => {
+                self.send(&json!({ "type": "control", "ok": true, "stopping": STOPPING.load(Ordering::SeqCst), "waiting": job_names() }));
+                return Next::Read;
+            }
+            _ => {}
         }
         if STOPPING.load(Ordering::SeqCst) {
-            fail(&mut out, "The GpuVM service is stopping.".into());
-            return;
+            self.fail(&id, "The GpuVM service is stopping.");
+            return Next::Close;
         }
         let Some(cmd) = request["cmd"].as_str().map(str::to_string) else {
-            fail(&mut out, "Invalid request.".into());
-            continue;
+            self.fail(&id, "Invalid request.");
+            return Next::Read;
         };
-        if !allowed(client.role, &cmd, &request["args"], crate::agent::acts_for_agent(&agent_ctx)) {
+        if !allowed(self.client.role, &cmd, &request["args"], crate::agent::acts_for_agent(&self.agent)) {
             log(&format!("refused from the console: {cmd}"));
-            send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "code": "person_only",
-                "error": format!("{cmd} is only for the person, in the GpuVM app; the console can't run it.") }));
-            continue;
+            return self.refuse(&id, "person_only", &format!("{cmd} is only for the person, in the GpuVM app; the console can't run it."));
         }
         if crate::lock::is_command(&cmd) {
-            let secret = matches!(cmd.as_str(), "Unlock-GpuVM" | "Enable-GpuVMLock" | "Disable-GpuVMLock" | "Set-GpuVMLockPassword");
-            let reply = if crate::agent::acts_for_agent(&agent_ctx) {
-                log(&format!("refused for an agent: {cmd}"));
-                json!({ "id": id, "type": "result", "ok": false, "code": "denied", "error": "Only the person can use a machine's lock, in GpuVM." })
-            } else if let Err(r) = crate::lockgate::check(&cmd, &request["args"]) {
-                json!({ "id": id, "type": "result", "ok": false, "code": r.code, "error": r.message })
-            } else {
-                let _busy = Busy::for_command(&cmd);
-                let mut args = request["args"].take();
-                let caller = crate::lock::Caller { session: client.session, sid: client.sid.clone() };
-                let mut progress = |m: &str| {
-                    send(&mut out, &json!({ "id": id, "type": "progress", "message": m }));
-                };
-                crate::lock::result_line(&id, crate::lock::command(&cmd, &mut args, pipe, &caller, &mut progress))
-            };
-            let mut reply = reply;
-            let sent = send(&mut out, &reply);
-            crate::lock::wipe_line(&mut reply);
-            if secret {
-                zeroize::Zeroize::zeroize(&mut line);
-            }
-            if !sent {
-                return;
-            }
-            continue;
-        }
-        if crate::agent::is_command(&cmd) {
+            self.lock_command(&id, &cmd, request, line)
+        } else if crate::agent::is_command(&cmd) {
             let _busy = Busy::quick();
-            let reply = crate::agent::result_line(&id, crate::agent::command(&cmd, &request["args"], &mut agent_ctx));
-            if !send(&mut out, &reply) {
-                return;
-            }
-            continue;
+            let reply = crate::agent::result_line(&id, crate::agent::command(&cmd, &request["args"], &mut self.agent));
+            Next::if_sent(self.send(&reply))
+        } else {
+            self.worker_command(&id, &cmd, request, line)
         }
-        let mut request = request;
-        let by = crate::agent::asked_by(&agent_ctx, request["args"]["Connection"].as_str());
+    }
+
+    // The administrator's confirmation window: what it is asked to confirm, and its answer. False for any other request.
+    fn consent(&self, request: &Value) -> bool {
+        let of_consent = self.client.role == Role::Consent;
+        if let Some(nonce) = request["consentInfo"].as_str() {
+            let info = (self.client.elevated && of_consent).then(|| consent_description(nonce, &self.client.sid)).flatten();
+            self.send(&match info {
+                Some(d) => json!({ "type": "consentInfo", "ok": true, "action": d["action"], "name": d["name"], "detail": d["detail"], "secondsLeft": d["secondsLeft"] }),
+                None => json!({ "type": "consentInfo", "ok": false, "expired": of_consent && !consent_pending(nonce) }),
+            });
+            return true;
+        }
+        let Some(nonce) = request["consent"].as_str() else { return false };
+        let ok = self.client.elevated && of_consent && approve_consent(nonce, &self.client.sid);
+        log(&format!("confirmation {}", if ok { "accepted" } else { "rejected" }));
+        self.send(&json!({ "type": "consent", "ok": ok }));
+        true
+    }
+
+    fn lock_command(&self, id: &Value, cmd: &str, mut request: Value, line: &mut String) -> Next {
+        let secret = matches!(cmd, "Unlock-GpuVM" | "Enable-GpuVMLock" | "Disable-GpuVMLock" | "Set-GpuVMLockPassword");
+        let mut reply = if crate::agent::acts_for_agent(&self.agent) {
+            log(&format!("refused for an agent: {cmd}"));
+            json!({ "id": id, "type": "result", "ok": false, "code": "denied", "error": "Only the person can use a machine's lock, in GpuVM." })
+        } else if let Err(r) = crate::lockgate::check(cmd, &request["args"]) {
+            json!({ "id": id, "type": "result", "ok": false, "code": r.code, "error": r.message })
+        } else {
+            let _busy = Busy::for_command(cmd);
+            let mut args = request["args"].take();
+            let caller = crate::lock::Caller { session: self.client.session, sid: self.client.sid.clone() };
+            let mut progress = |m: &str| {
+                self.send(&json!({ "id": id, "type": "progress", "message": m }));
+            };
+            crate::lock::result_line(id, crate::lock::command(cmd, &mut args, self.pipe, &caller, &mut progress))
+        };
+        let sent = self.send(&reply);
+        crate::lock::wipe_line(&mut reply);
+        if secret {
+            zeroize::Zeroize::zeroize(line);
+        }
+        Next::if_sent(sent)
+    }
+
+    // A command of the worker, once everything that can refuse it has let it through: the agents' rules, the machine's
+    // lock, the administrator's confirmation and the caller's own access to the files it names.
+    fn worker_command(&mut self, id: &Value, cmd: &str, mut request: Value, line: &mut String) -> Next {
+        let by = crate::agent::asked_by(&self.agent, request["args"]["Connection"].as_str());
         let mut creation = crate::creation::Creation::of(&request, by);
-        let mut gated = match crate::agent::gate(&mut request, client.pid, agent_ctx.is_agent_pipe()) {
-            Ok(g) => Some(g),
+        let gated = match crate::agent::gate(&mut request, self.client.pid, self.agent.is_agent_pipe()) {
+            Ok(g) => g,
             Err(e) => {
                 creation.failed(&e.code, &e.message);
-                send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "error": e.message, "code": e.code }));
-                continue;
+                return self.refuse(id, &e.code, &e.message);
             }
         };
-        let gate = if crate::agent::acts_for_agent(&agent_ctx) { crate::lockgate::check_for_agent } else { crate::lockgate::check };
-        let lock_gate = match gate(&cmd, &request["args"]) {
+        let gate = if crate::agent::acts_for_agent(&self.agent) { crate::lockgate::check_for_agent } else { crate::lockgate::check };
+        let lock_gate = match gate(cmd, &request["args"]) {
             Ok(g) => g,
             Err(r) => {
                 creation.failed(r.code, &r.message);
-                send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "error": r.message, "code": r.code }));
-                continue;
+                return self.refuse(id, r.code, &r.message);
             }
         };
         if needs_consent(&request) {
-            let confirmed = request["consent"].as_str().is_some_and(|n| take_consent(n, client.pid, &request));
+            let confirmed = request["consent"].as_str().is_some_and(|n| take_consent(n, self.client.pid, &request));
             if !confirmed {
-                let nonce = new_consent(client.pid, &client.sid, &request);
-                send(&mut out, &json!({ "id": id, "type": "result", "ok": false, "error": "This needs your confirmation as administrator.", "consent": nonce }));
-                continue;
+                let nonce = new_consent(self.client.pid, &self.client.sid, &request);
+                self.send(&json!({ "id": id, "type": "result", "ok": false, "error": "This needs your confirmation as administrator.", "consent": nonce }));
+                return Next::Read;
             }
             log(&format!("{cmd} confirmed"));
         }
         if let crate::lockgate::Gate::DeleteLocked(name) = &lock_gate {
-            let _busy = Busy::for_command(&cmd);
-            let reply = match crate::lock::delete_locked(name) {
+            let _busy = Busy::for_command(cmd);
+            return Next::if_sent(self.send(&match crate::lock::delete_locked(name) {
                 Ok(data) => json!({ "id": id, "type": "result", "ok": true, "data": data }),
                 Err(e) => json!({ "id": id, "type": "result", "ok": false, "error": e }),
-            };
-            if !send(&mut out, &reply) {
-                return;
-            }
-            continue;
+            }));
         }
-        let _hold = crate::lock::hold(crate::lockgate::machines(&cmd, &request["args"]));
-        if let Err(e) = check_paths_as_client(pipe, &request) {
+        let _hold = crate::lock::hold(crate::lockgate::machines(cmd, &request["args"]));
+        if let Err(e) = check_paths_as_client(self.pipe, &request) {
             creation.failed("", &e);
-            fail(&mut out, e);
-            continue;
+            self.fail(id, &e);
+            return Next::Read;
         }
-        if worker.is_none() {
-            match elevated_user_token(client.session, &client.sid).and_then(|t| spawn_worker(&t)) {
-                Ok(b) => worker = Some(b),
+        if self.worker.is_none() {
+            match elevated_user_token(self.client.session, &self.client.sid).and_then(|t| spawn_worker(&t)) {
+                Ok(w) => self.worker = Some(w),
                 Err(e) => {
                     creation.failed("", &e);
                     log(&format!("worker: {e}"));
-                    fail(&mut out, e);
-                    return;
+                    self.fail(id, &e);
+                    return Next::Close;
                 }
             }
         }
-        let b = worker.as_mut().unwrap();
-        let _busy = Busy::for_command(&cmd);
-        let secret = crate::worker::SECRET_COMMANDS.contains(&cmd.as_str());
+        let _busy = Busy::for_command(cmd);
+        let secret = crate::worker::SECRET_COMMANDS.contains(&cmd);
         let mut forward = zeroize::Zeroizing::new(json!({ "id": id, "cmd": cmd, "args": request["args"] }).to_string());
         if secret {
             crate::core::secure::wipe_value(&mut request);
-            zeroize::Zeroize::zeroize(&mut line);
+            zeroize::Zeroize::zeroize(line);
         }
         forward.push('\n');
-        if b.stdin.write_all(forward.as_bytes()).and_then(|_| b.stdin.flush()).is_err() {
-            fail(&mut out, "GpuVM stopped responding.".into());
-            return;
+        let worker = self.worker.as_mut().unwrap();
+        if worker.stdin.write_all(forward.as_bytes()).and_then(|_| worker.stdin.flush()).is_err() {
+            self.fail(id, "GpuVM stopped responding.");
+            return Next::Close;
         }
         drop(forward);
-        // The request still finishes if the app goes away meanwhile: never stop halfway.
+        self.relay(id, secret, creation, gated)
+    }
+
+    // The worker's lines passed on until its result. The request still finishes if the app goes away meanwhile: never
+    // stop halfway.
+    fn relay(&mut self, id: &Value, secret: bool, mut creation: crate::creation::Creation, gated: crate::agent::Gated) -> Next {
+        let mut gated = Some(gated);
         let mut client_gone = false;
         let mut event = String::new();
         loop {
             event.clear();
-            if b.stdout.read_line(&mut event).unwrap_or(0) == 0 {
+            if self.worker.as_mut().is_none_or(|w| w.stdout.read_line(&mut event).unwrap_or(0) == 0) {
                 if !client_gone {
-                    fail(&mut out, "GpuVM stopped responding.".into());
+                    self.fail(id, "GpuVM stopped responding.");
                 }
-                return;
+                return Next::Close;
             }
             if !client_gone {
+                let mut out = self.out;
                 client_gone = out.write_all(event.as_bytes()).and_then(|_| out.flush()).is_err();
             }
             let mut parsed = serde_json::from_str::<Value>(&event).unwrap_or(Value::Null);
             if secret {
                 zeroize::Zeroize::zeroize(&mut event);
             }
-            let done = parsed["type"] == "result" && parsed["id"] == id;
+            let done = parsed["type"] == "result" && parsed["id"] == *id;
             if done {
                 creation.answered(&parsed);
-            }
-            if done && parsed["ok"] == json!(true) {
-                if let Some(g) = gated.take() {
-                    g.succeeded(&parsed["data"]);
+                if parsed["ok"] == json!(true) {
+                    if let Some(g) = gated.take() {
+                        g.succeeded(&parsed["data"]);
+                    }
                 }
             }
             if secret {
                 crate::core::secure::wipe_value(&mut parsed);
             }
             if done {
-                break;
+                return Next::if_sent(!client_gone);
             }
-        }
-        if client_gone {
-            return;
         }
     }
 }
