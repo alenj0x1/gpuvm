@@ -75,8 +75,9 @@ fn token() -> Result<&'static Handle, String> {
     if unsafe { CreateRestrictedToken(own.raw(), DISABLE_MAX_PRIVILEGE, deny.len() as u32, deny.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted) } == 0 {
         return Err(failed(std::io::Error::last_os_error()));
     }
-    // SAFETY: just made, and nobody else closes it.
-    Ok(TOKEN.get_or_init(|| unsafe { Handle::own(restricted) }))
+    // SAFETY: just made, and nobody else closes it. Owned before it is offered: another thread's can be there already.
+    let restricted = unsafe { Handle::own(restricted) };
+    Ok(TOKEN.get_or_init(|| restricted))
 }
 
 fn as_person<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
