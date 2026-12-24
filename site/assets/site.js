@@ -253,8 +253,6 @@
       release = data.releases[0];
       if (!release) return;
       $$("[data-version]").forEach((el) => { el.textContent = release.version; });
-      // The download goes straight to this version's installer.
-      $$("a[data-download]").forEach((a) => { a.href = `https://github.com/alenj0x1/gpuvm/releases/download/v${release.version}/GpuVM_${release.version}_x64-setup.exe`; });
       $("[data-news-section]").hidden = false;
       renderNews();
       observeReveals();
