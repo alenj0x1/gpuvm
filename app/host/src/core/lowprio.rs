@@ -104,8 +104,12 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
             if GetQueuedCompletionStatus(port.raw(), &mut message, &mut key, &mut data, 250) == 0 || message != 6 {
                 continue;
             }
-            if let Ok(child) = open_process_for(data as usize as u32, PROCESS_SET_INFORMATION) {
-                lower(child.raw());
+            // The process may have ended meanwhile and its id be another program's, which isn't in the job.
+            if let Ok(child) = open_process_for(data as usize as u32, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION) {
+                let mut inside = 0;
+                if IsProcessInJob(child.raw(), job.raw(), &mut inside) != 0 && inside != 0 {
+                    lower(child.raw());
+                }
             }
         }
         let mut code = 0u32;
