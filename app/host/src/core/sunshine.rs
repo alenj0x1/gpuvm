@@ -4,11 +4,12 @@
 // the address on the network never receives the login.
 
 use std::cell::RefCell;
+use std::io;
 
 use serde_json::Value;
 use windows_sys::Win32::Networking::WinHttp::*;
 
-use crate::win::wide;
+use crate::win::{code_of, http::Http};
 
 pub const WEB_PORT: u16 = 47990;
 const STREAM_PORT: u16 = 47989;
@@ -32,16 +33,21 @@ struct Check {
     refused: bool,
 }
 
+/// # Safety
+/// `request` is an open WinHTTP request.
 unsafe fn server_sha256(request: *mut core::ffi::c_void) -> Option<String> {
     use windows_sys::Win32::Security::Cryptography::{CertFreeCertificateContext, CERT_CONTEXT};
     let mut cert: *const CERT_CONTEXT = std::ptr::null();
     let mut size = std::mem::size_of::<*const CERT_CONTEXT>() as u32;
-    if WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, (&mut cert as *mut *const CERT_CONTEXT).cast(), &mut size) == 0 || cert.is_null() {
+    // SAFETY: the caller's request; this option answers one pointer, which `cert` has room for.
+    if unsafe { WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, (&raw mut cert).cast(), &mut size) } == 0 || cert.is_null() {
         return None;
     }
-    let der = std::slice::from_raw_parts((*cert).pbCertEncoded, (*cert).cbCertEncoded as usize);
+    // SAFETY: the certificate just answered, ours until it is freed below; its encoded bytes live as long.
+    let der = unsafe { std::slice::from_raw_parts((*cert).pbCertEncoded, (*cert).cbCertEncoded as usize) };
     let hex = crate::wire::hex(&crate::wire::sha256(der));
-    CertFreeCertificateContext(cert);
+    // SAFETY: freed once, and `der` isn't used again.
+    unsafe { CertFreeCertificateContext(cert) };
     Some(hex)
 }
 
@@ -51,8 +57,11 @@ unsafe extern "system" fn on_status(handle: *mut core::ffi::c_void, context: usi
     if status != WINHTTP_CALLBACK_STATUS_SENDING_REQUEST || context == 0 {
         return;
     }
-    let check = &mut *(context as *mut Check);
-    let seen = server_sha256(handle);
+    // SAFETY: the context `watch` set, the check of the request being sent: `send` lends it for the whole request, on
+    // this same thread, and doesn't look at it meanwhile.
+    let check = unsafe { &mut *(context as *mut Check) };
+    // SAFETY: this notification comes with the request being sent.
+    let seen = unsafe { server_sha256(handle) };
     let ok = match (&check.expected, &seen) {
         (Some(expected), Some(s)) => expected.eq_ignore_ascii_case(s),
         (None, Some(_)) => true,
@@ -61,28 +70,37 @@ unsafe extern "system" fn on_status(handle: *mut core::ffi::c_void, context: usi
     check.seen = seen;
     if !ok {
         check.refused = true;
-        WinHttpCloseHandle(handle);
+        // SAFETY: the same request, which nobody closes again: `send` forgets one that was refused.
+        unsafe { WinHttpCloseHandle(handle) };
     }
 }
 
-struct Net(*mut core::ffi::c_void);
-impl Drop for Net {
-    fn drop(&mut self) {
-        unsafe { WinHttpCloseHandle(self.0) };
-    }
+fn call_back(session: &Http) -> io::Result<()> {
+    // SAFETY: `on_status` has the shape Windows calls, and takes a request without a context.
+    let before = unsafe { WinHttpSetStatusCallback(session.raw(), Some(on_status), WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, 0) };
+    // It answers the callback there was before (none), or WINHTTP_INVALID_STATUS_CALLBACK (-1) when it fails.
+    if before.is_some_and(|f| f as usize == usize::MAX) { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+/// Gives a request the check `on_status` makes before it is written.
+///
+/// # Safety
+/// `check` is valid, and used by nothing else, whenever `request` is sent.
+unsafe fn watch(request: &Http, check: *mut Check) -> io::Result<()> {
+    let context = check as usize;
+    // SAFETY: an open request; this option is one pointer-sized value, which Windows copies.
+    if unsafe { WinHttpSetOption(request.raw(), WINHTTP_OPTION_CONTEXT_VALUE, (&raw const context).cast(), std::mem::size_of::<usize>() as u32) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 const TIMED_OUT: &str = "The request was canceled due to the configured HttpClient.Timeout of 15 seconds elapsing.";
 const REFUSED: &str = "No connection could be made because the target machine actively refused it.";
 
-fn os_error(what: &str) -> String {
-    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
-    let reason = match code {
+fn failed(what: &'static str) -> impl Fn(io::Error) -> String {
+    move |e| match code_of(&e) {
         ERROR_WINHTTP_TIMEOUT => TIMED_OUT.to_string(),
         ERROR_WINHTTP_CANNOT_CONNECT => REFUSED.to_string(),
-        _ => format!("{what} failed (WinHTTP error {code})"),
-    };
-    reason
+        code => format!("{what} failed (WinHTTP error {code})"),
+    }
 }
 
 /// Sunshine gave no answer (not running yet, its machine restarting, the connection dropped), as opposed to an
@@ -93,90 +111,52 @@ pub fn is_no_answer(e: &str) -> bool {
 
 // A certificate check is given for the web API, whose requests carry the login; serverinfo (plain HTTP) has none.
 fn send(address: &str, port: u16, secure: bool, method: &str, path: &str, headers: &str, payload: Option<&[u8]>, check: Option<&mut Check>) -> Result<String, String> {
-    unsafe {
-        let session = WinHttpOpen(wide("GpuVM").as_ptr(), WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null(), std::ptr::null(), 0);
-        if session.is_null() {
-            return Err(os_error("WinHttpOpen"));
-        }
-        let session = Net(session);
-        WinHttpSetTimeouts(session.0, 15000, 15000, 15000, 15000);
-        // Without the callback nothing would look at the certificate: the login is not sent.
-        if check.is_some() {
-            // It answers the callback there was before (none), or WINHTTP_INVALID_STATUS_CALLBACK (-1) when it fails.
-            let before = WinHttpSetStatusCallback(session.0, Some(on_status), WINHTTP_CALLBACK_STATUS_SENDING_REQUEST, 0);
-            if before.is_some_and(|f| f as usize == usize::MAX) {
-                return Err(os_error("certificate check"));
-            }
-        }
-        let connect = WinHttpConnect(session.0, wide(address).as_ptr(), port, 0);
-        if connect.is_null() {
-            return Err(os_error("connect"));
-        }
-        let connect = Net(connect);
-        let request = WinHttpOpenRequest(connect.0, wide(method).as_ptr(), wide(path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), if secure { WINHTTP_FLAG_SECURE } else { 0 });
-        if request.is_null() {
-            return Err(os_error("request"));
-        }
-        let request = Net(request);
-        let check_ptr = check.map(|c| c as *mut Check);
-        if let Some(c) = check_ptr {
-            let mut context = c as usize;
-            if WinHttpSetOption(request.0, WINHTTP_OPTION_CONTEXT_VALUE, (&mut context as *mut usize).cast(), std::mem::size_of::<usize>() as u32) == 0 {
-                return Err(os_error("certificate check"));
-            }
-        }
-        if secure {
-            let mut flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
-            WinHttpSetOption(request.0, WINHTTP_OPTION_SECURITY_FLAGS, (&mut flags as *mut u32).cast(), 4);
-        }
-        let mut feature = WINHTTP_DISABLE_REDIRECTS;
-        if WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&mut feature as *mut u32).cast(), 4) == 0 {
-            return Err(os_error("redirect policy"));
-        }
-        // A machine answering 401 with NTLM or Negotiate never gets this user's Windows logon.
-        let mut autologon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-        if WinHttpSetOption(request.0, WINHTTP_OPTION_AUTOLOGON_POLICY, (&mut autologon as *mut u32).cast(), 4) == 0 {
-            return Err(os_error("autologon policy"));
-        }
-        let h = wide(headers);
-        let (data, len) = match payload {
-            Some(p) => (p.as_ptr() as *const core::ffi::c_void, p.len() as u32),
-            None => (std::ptr::null(), 0),
-        };
-        let failed = WinHttpSendRequest(request.0, h.as_ptr(), (h.len() - 1) as u32, data, len, len, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0;
-        let e = failed.then(|| os_error("request"));
-        if check_ptr.is_some_and(|c| (*c).refused) {
-            // Already closed by the check, whatever the calls answered.
-            std::mem::forget(request);
-            return Err(e.unwrap_or_else(|| "The certificate was refused.".into()));
-        }
-        if let Some(e) = e {
-            return Err(e);
-        }
-        let mut status = 0u32;
-        let mut size = 4u32;
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut status as *mut u32).cast(), &mut size, std::ptr::null_mut());
-        let limit = if secure { MAX_API_ANSWER } else { MAX_SERVERINFO };
-        let mut out = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let mut got = 0u32;
-            if WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got) == 0 {
-                return Err(os_error("read"));
-            }
-            if got == 0 {
-                break;
-            }
-            if out.len() + got as usize > limit {
-                return Err(format!("Sunshine at {address} answered more than {} MB; the answer was refused.", limit >> 20));
-            }
-            out.extend_from_slice(&buf[..got as usize]);
-        }
-        if !(200..300).contains(&status) {
-            return Err(format!("Response status code does not indicate success: {status} ({}).", reason(status)));
-        }
-        Ok(String::from_utf8_lossy(&out).into_owned())
+    let session = Http::session(WINHTTP_ACCESS_TYPE_NO_PROXY).map_err(failed("WinHttpOpen"))?;
+    session.time_out(15000);
+    // Without the callback nothing would look at the certificate: the login is not sent.
+    if check.is_some() {
+        call_back(&session).map_err(failed("certificate check"))?;
     }
+    let connection = session.connect(address, port).map_err(failed("connect"))?;
+    let request = connection.request(method, path, secure).map_err(failed("request"))?;
+    let check = check.map(|c| c as *mut Check);
+    if let Some(c) = check {
+        // SAFETY: borrowed until this function ends, which sends the request once and reads `c` only after that.
+        unsafe { watch(&request, c) }.map_err(failed("certificate check"))?;
+    }
+    if secure {
+        let _ = request.set(WINHTTP_OPTION_SECURITY_FLAGS,
+            SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE);
+    }
+    request.set(WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS).map_err(failed("redirect policy"))?;
+    // A machine answering 401 with NTLM or Negotiate never gets this user's Windows logon.
+    request.set(WINHTTP_OPTION_AUTOLOGON_POLICY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH).map_err(failed("autologon policy"))?;
+    let sent = request.send(headers, payload.unwrap_or_default()).map_err(failed("request"));
+    // SAFETY: the check borrowed above; the callback that writes it only runs while the request is sent.
+    if check.is_some_and(|c| unsafe { (*c).refused }) {
+        // Already closed by the check, whatever the calls answered.
+        std::mem::forget(request);
+        return Err(sent.err().unwrap_or_else(|| "The certificate was refused.".into()));
+    }
+    sent?;
+    let status = request.status();
+    let limit = if secure { MAX_API_ANSWER } else { MAX_SERVERINFO };
+    let mut out = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let got = request.read(&mut buf).map_err(failed("read"))?;
+        if got == 0 {
+            break;
+        }
+        if out.len() + got > limit {
+            return Err(format!("Sunshine at {address} answered more than {} MB; the answer was refused.", limit >> 20));
+        }
+        out.extend_from_slice(&buf[..got]);
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("Response status code does not indicate success: {status} ({}).", reason(status)));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The id the machine's Sunshine streams under (serverinfo's uniqueid): the viewer pairs with and opens that host,

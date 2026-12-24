@@ -11,12 +11,17 @@ use windows_sys::Win32::System::Threading::*;
 
 mod client;
 mod files;
+pub mod http;
 mod memory;
+mod pipe;
+mod registry;
 mod security;
 
 pub use client::{known_folder, AsClient};
 pub use files::{create_file, create_file_for, delete_on_close, file_info, final_path, volume_names};
 pub use memory::{text_of, zeroed, Local, LocalText, Zeroed};
+pub use pipe::{client_pid, end_client, new_pipe, wait_client};
+pub use registry::machine_text;
 pub use security::{sid_text, SecurityDescriptor};
 
 pub fn wide(s: &str) -> Vec<u16> {

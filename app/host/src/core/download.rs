@@ -5,10 +5,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::Networking::WinHttp::{INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY};
 
 use super::{json as js, paths, zip::Sha256};
-use crate::win::wide;
+use crate::win::http::Http;
 
 // Get-ComponentManifest: only the copy installed with GpuVM. Nothing in the data folder can name what is downloaded.
 pub fn manifest() -> Value {
@@ -39,55 +39,26 @@ pub fn file_sha256(path: &Path) -> Option<String> {
     Some(sha.hex())
 }
 
-struct Net(*mut core::ffi::c_void);
-impl Drop for Net {
-    fn drop(&mut self) {
-        unsafe { WinHttpCloseHandle(self.0) };
-    }
-}
-
 fn fetch(url: &str, out: &mut std::fs::File) -> Result<(), String> {
-    let err = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
+    let err = |what: &'static str| move |e: std::io::Error| format!("{what}: {e}");
     let rest = url.strip_prefix("https://").ok_or("Only HTTPS downloads are allowed.")?;
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
-    unsafe {
-        let session = WinHttpOpen(wide("GpuVM").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0);
-        if session.is_null() {
-            return Err(err("WinHttpOpen"));
-        }
-        let session = Net(session);
-        let connect = WinHttpConnect(session.0, wide(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT as u16, 0);
-        if connect.is_null() {
-            return Err(err("connect"));
-        }
-        let connect = Net(connect);
-        let request = WinHttpOpenRequest(connect.0, wide("GET").as_ptr(), wide(&path).as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
-        if request.is_null() {
-            return Err(err("request"));
-        }
-        let request = Net(request);
-        if WinHttpSendRequest(request.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0 {
-            return Err(err("download"));
-        }
-        let mut status = 0u32;
-        let mut size = 4u32;
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), (&mut status as *mut u32).cast(), &mut size, std::ptr::null_mut());
-        if status != 200 {
-            return Err(format!("The server answered {status}."));
-        }
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            let mut got = 0u32;
-            if WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut got) == 0 {
-                return Err(err("read"));
-            }
-            if got == 0 {
-                break;
-            }
-            out.write_all(&buf[..got as usize]).map_err(|e| e.to_string())?;
-        }
+    let session = Http::session(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY).map_err(err("WinHttpOpen"))?;
+    let connection = session.connect(host, INTERNET_DEFAULT_HTTPS_PORT as u16).map_err(err("connect"))?;
+    let request = connection.request("GET", &path, true).map_err(err("request"))?;
+    request.send("", &[]).map_err(err("download"))?;
+    let status = request.status();
+    if status != 200 {
+        return Err(format!("The server answered {status}."));
     }
-    Ok(())
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let got = request.read(&mut buf).map_err(err("read"))?;
+        if got == 0 {
+            return Ok(());
+        }
+        out.write_all(&buf[..got]).map_err(|e| e.to_string())?;
+    }
 }
 
 // Save-GpuVMComponent: the cached file, downloaded and checked first when it isn't there.

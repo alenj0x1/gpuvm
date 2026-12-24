@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -9,11 +10,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::*;
+
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::Environment::*;
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::JobObjects::*;
-use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 
 use crate::win::*;
@@ -227,6 +227,7 @@ struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // SAFETY: the worker's process, open until this value's handle is dropped after this.
         unsafe { TerminateProcess(self.process.raw(), 0) };
     }
 }
@@ -249,19 +250,24 @@ fn worker_environment(user: Vec<(String, String)>, system: impl Fn(&str) -> Opti
     env
 }
 
+/// # Safety
+/// `p` points at an environment block: NUL-terminated texts one after another, and an empty one at the end.
 unsafe fn read_block(mut p: *const u16) -> Vec<(String, String)> {
     let mut out = Vec::new();
     loop {
-        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+        // SAFETY: `p` is at the start of one of the block's texts, read up to its NUL.
+        let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
         if len == 0 {
             return out;
         }
-        let line = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+        // SAFETY: the same text, up to its NUL.
+        let line = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, len) });
         // "=C:=C:\..." entries keep their leading '='.
         if let Some((i, _)) = line.char_indices().skip(1).find(|&(_, c)| c == '=') {
             out.push((line[..i].to_string(), line[i + 1..].to_string()));
         }
-        p = p.add(len + 1);
+        // SAFETY: after a text's NUL comes the next text, or the empty one that ends the block.
+        p = unsafe { p.add(len + 1) };
     }
 }
 
@@ -273,10 +279,13 @@ fn write_block(env: &[(String, String)]) -> Vec<u16> {
 
 fn user_environment(token: &Handle) -> Result<Vec<(String, String)>, String> {
     let mut env = std::ptr::null_mut();
+    // SAFETY: an open token, and a pointer of ours for the block.
     if unsafe { CreateEnvironmentBlock(&mut env, token.raw(), 0) } == 0 {
         return Err(last_error("CreateEnvironmentBlock"));
     }
+    // SAFETY: the block just made, in UTF-16 as Windows always makes it.
     let pairs = unsafe { read_block(env as *const u16) };
+    // SAFETY: the same block, freed once; `pairs` are copies.
     unsafe { DestroyEnvironmentBlock(env) };
     Ok(pairs)
 }
@@ -316,52 +325,50 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
     let temp = crate::core::paths::private_temp()?;
     let mut env = write_block(&worker_environment(user_environment(token)?, |k| std::env::var(k).ok().filter(|v| !v.is_empty()), &temp));
     let _guard = SPAWN.lock().unwrap();
-    unsafe {
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: 1 };
-        let (mut in_r, mut in_w, mut out_r, mut out_w) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        if CreatePipe(&mut in_r, &mut in_w, &sa, 0) == 0 {
-            return Err(last_error("CreatePipe"));
+    let pipe = || std::io::pipe().map_err(|e| failed("CreatePipe", &e));
+    let ((their_stdin, stdin), (stdout, their_stdout)) = (pipe()?, pipe()?);
+    let nul = create_file("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0).map_err(|e| failed("NUL", &e))?;
+    // Never the service's own ends: a worker that got them would keep its pipes open after the service is gone.
+    for theirs in [their_stdin.as_raw_handle(), their_stdout.as_raw_handle(), nul.raw()] {
+        // SAFETY: handles that are open until this function ends.
+        if unsafe { SetHandleInformation(theirs, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(last_error("SetHandleInformation"));
         }
-        let (in_r, in_w) = (Handle::own(in_r), Handle::own(in_w));
-        if CreatePipe(&mut out_r, &mut out_w, &sa, 0) == 0 {
-            return Err(last_error("CreatePipe"));
-        }
-        let (out_r, out_w) = (Handle::own(out_r), Handle::own(out_w));
-        // The service's own ends: a worker that got them would keep its pipes open after the service is gone.
-        for ours in [&in_w, &out_r] {
-            if SetHandleInformation(ours.raw(), HANDLE_FLAG_INHERIT, 0) == 0 {
-                return Err(last_error("SetHandleInformation"));
-            }
-        }
-        let nul = Handle::own(CreateFileW(wide("NUL").as_ptr(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, std::ptr::null_mut()));
-
-        // The user's interactive desktop: the worker reads the clipboard and starts Moonlight in their session.
-        let mut desktop = wide("winsta0\\default");
-        let mut si: STARTUPINFOW = zeroed();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = in_r.raw();
-        si.hStdOutput = out_w.raw();
-        si.hStdError = nul.raw();
-        si.lpDesktop = desktop.as_mut_ptr();
-        let mut cmd = wide(&format!("\"{}\" worker", exe.display()));
-        let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
-        let ok = CreateProcessAsUserW(token.raw(), wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.as_mut_ptr().cast(), wide_path(&code).as_ptr(), &si, &mut pi);
-        if ok == 0 {
-            return Err(last_error("CreateProcessAsUserW"));
-        }
-        if AssignProcessToJobObject(job(), pi.hProcess) == 0 {
-            log(&last_error("AssignProcessToJobObject"));
-        }
-        let thread = Handle::own(pi.hThread);
-        // Ended by its drop if it can't run: a worker left suspended would never answer.
-        let worker = Worker { process: Handle::own(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) };
-        if ResumeThread(thread.raw()) == u32::MAX {
-            return Err(last_error("ResumeThread"));
-        }
-        Ok(worker)
     }
+
+    // The user's interactive desktop: the worker reads the clipboard and starts Moonlight in their session.
+    let mut desktop = wide("winsta0\\default");
+    let mut si: STARTUPINFOW = zeroed();
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = their_stdin.as_raw_handle();
+    si.hStdOutput = their_stdout.as_raw_handle();
+    si.hStdError = nul.raw();
+    si.lpDesktop = desktop.as_mut_ptr();
+    let mut cmd = wide(&format!("\"{}\" worker", exe.display()));
+    let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
+    // SAFETY: an open token, NUL-terminated texts (the command line in memory Windows may write), an environment block
+    // in UTF-16 as the flags say, and the desktop and handles of `si`, all alive through the call.
+    let ok = unsafe {
+        CreateProcessAsUserW(token.raw(), wide_path(&exe).as_ptr(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, env.as_mut_ptr().cast(), wide_path(&code).as_ptr(), &si, &mut pi)
+    };
+    if ok == 0 {
+        return Err(last_error("CreateProcessAsUserW"));
+    }
+    // SAFETY: the two handles just made for us, which nobody else closes.
+    let (process, thread) = unsafe { (Handle::own(pi.hProcess), Handle::own(pi.hThread)) };
+    // Ended by its drop if it can't run: a worker left suspended would never answer.
+    let worker = Worker { process, stdin: OwnedHandle::from(stdin).into(), stdout: BufReader::new(OwnedHandle::from(stdout).into()) };
+    // SAFETY: the service's job (a null is refused) and a process that is open.
+    if unsafe { AssignProcessToJobObject(job(), worker.process.raw()) } == 0 {
+        log(&last_error("AssignProcessToJobObject"));
+    }
+    // SAFETY: the new process's first thread, still open.
+    if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
+        return Err(last_error("ResumeThread"));
+    }
+    Ok(worker)
 }
 
 /// One command the service runs on its own as the person signed in at `session` (`sid`, an administrator): in a worker
@@ -496,11 +503,8 @@ struct Client {
     role: Role,
 }
 
-fn identify(pipe: HANDLE) -> Result<Client, String> {
-    let mut pid = 0;
-    if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } == 0 {
-        return Err(last_error("GetNamedPipeClientProcessId"));
-    }
+fn identify(pipe: &Handle) -> Result<Client, String> {
+    let pid = client_pid(pipe)?;
     let process = open_process(pid)?;
     let image = process_image(process.raw())?;
     let allowed = install_dir().join("gpuvm.exe");
@@ -522,7 +526,7 @@ const MAX_REQUEST_LINE: u64 = 24 << 20;
 // Everything past the confirmation runs as SYSTEM in the service or as the caller elevated in a worker: administrators only.
 const NOT_ADMIN: &str = "GpuVM needs an administrator account on this PC.";
 
-fn handle(pipe: HANDLE) {
+fn handle(pipe: &Handle) {
     let client = match identify(pipe) {
         Ok(c) => c,
         Err(reason) => {
@@ -533,13 +537,13 @@ fn handle(pipe: HANDLE) {
     answer(pipe, client, None);
 }
 
-fn answer(pipe: HANDLE, client: Client, worker: Option<Worker>) {
-    let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(pipe) });
-    let mut agent = crate::agent::Ctx::new(pipe, client.pid, false);
+fn answer(pipe: &Handle, client: Client, worker: Option<Worker>) {
+    let file = pipe.as_file();
+    let mut agent = crate::agent::Ctx::new(pipe.raw(), client.pid, false);
     if client.role != Role::App {
         agent.set_console();
     }
-    let mut session = Session { pipe, out: &file, client, agent, worker };
+    let mut session = Session { pipe: pipe.raw(), out: &file, client, agent, worker };
     let mut reader = BufReader::new(&*file);
     let mut line = String::new();
     // One request at a time, as the app sends them: the synchronous pipe is never read and written at once.
@@ -815,40 +819,30 @@ pub fn serve() {
         log(&failed("SDDL", &e));
         std::process::exit(1)
     });
-    let name = wide(PIPE);
     let mut first = true;
     loop {
         // The first instance claims the name: if another program took it first, the service stops instead.
-        let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-        let pipe = unsafe {
-            CreateNamedPipeW(name.as_ptr(), open, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, sd.attributes().as_ptr())
-        };
-        if pipe == INVALID_HANDLE_VALUE {
-            log(&last_error("CreateNamedPipeW"));
-            if first {
-                std::process::exit(1);
+        let pipe = match new_pipe(PIPE, first, &sd) {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                log(&failed("CreateNamedPipeW", &e));
+                if first {
+                    std::process::exit(1);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(500));
-            continue;
-        }
+        };
         first = false;
-        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || last_code() == ERROR_PIPE_CONNECTED;
-        // SAFETY: just made, and nobody else closes it.
-        let pipe = unsafe { Handle::own(pipe) };
-        if !connected {
+        if !wait_client(&pipe) {
             continue;
         }
         // Counted in order: a connection opened before the app's "stop when idle" keeps the service up; one opened after cancels the stop.
         CONNECTIONS.fetch_add(1, Ordering::SeqCst);
         STOP_WHEN_IDLE.store(false, Ordering::SeqCst);
         std::thread::spawn(move || {
-            let pipe = pipe;
-            handle(pipe.raw());
-            unsafe {
-                FlushFileBuffers(pipe.raw());
-                DisconnectNamedPipe(pipe.raw());
-            }
+            handle(&pipe);
+            end_client(&pipe);
             if CONNECTIONS.fetch_sub(1, Ordering::SeqCst) == 1 && STOP_WHEN_IDLE.load(Ordering::SeqCst) {
                 crate::lock::stop_wipe_now();
                 crate::lock::lock_all("GpuVM quit", Duration::from_secs(60));
@@ -865,6 +859,7 @@ pub fn serve() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 
     #[test]
     fn a_connection_is_the_app_only_when_gpuvm_started_as_its_window() {
@@ -893,11 +888,9 @@ mod tests {
     /// What a connection of `client` gets for each of `requests`, with a worker that says `events`.
     fn answers(client: Client, requests: &[Value], events: &[Value]) -> Vec<Value> {
         let name = format!(r"\\.\pipe\gpuvm-test-{}-{}", std::process::id(), client.pid);
-        // SAFETY: a NUL-terminated name and no attributes; Handle owns the pipe.
-        let pipe = unsafe { Handle::own(CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, std::ptr::null())) };
-        assert!(pipe.raw() != INVALID_HANDLE_VALUE);
+        let pipe = new_pipe(&name, true, &SecurityDescriptor::from_sddl("D:P(A;;GA;;;OW)").unwrap()).unwrap();
         let mut app = File::options().read(true).write(true).open(&name).unwrap();
-        let file = |h: std::os::windows::io::OwnedHandle| File::from(h);
+        let file = |h: OwnedHandle| File::from(h);
         let ((stdout, mut says), (gets, stdin)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
         for e in events {
             writeln!(says, "{e}").unwrap();
@@ -905,10 +898,7 @@ mod tests {
         drop(says);
         // SAFETY: a null closes nothing.
         let worker = Worker { process: unsafe { Handle::own(std::ptr::null_mut()) }, stdin: file(stdin.into()), stdout: BufReader::new(file(stdout.into())) };
-        let service = std::thread::spawn(move || {
-            let pipe = pipe;
-            answer(pipe.raw(), client, Some(worker));
-        });
+        let service = std::thread::spawn(move || answer(&pipe, client, Some(worker)));
         let mut reader = BufReader::new(app.try_clone().unwrap());
         let replies = requests.iter().map(|r| {
             writeln!(app, "{r}").unwrap();
@@ -1083,6 +1073,7 @@ mod tests {
         assert_eq!(get("APPDATA"), [r"C:\Users\person\AppData\Roaming"]);
         assert!(!env.iter().any(|(_, v)| v.starts_with("Q:")));
         let block = write_block(&env);
+        // SAFETY: a whole block, alive through the call.
         assert_eq!(unsafe { read_block(block.as_ptr()) }, env);
     }
 
@@ -1090,6 +1081,7 @@ mod tests {
     fn a_variable_of_the_user_can_start_with_any_letter() {
         let env = [("=C:", r"C:\x"), ("ñandú", "1"), ("é", "a=b"), ("日本", "")].map(|(k, v)| (k.to_string(), v.to_string()));
         let block = write_block(&env);
+        // SAFETY: a whole block, alive through the call.
         assert_eq!(unsafe { read_block(block.as_ptr()) }, env);
     }
 
@@ -1097,10 +1089,10 @@ mod tests {
     #[test]
     #[ignore]
     fn lab_worker_environment_of_this_user() {
-        let process = unsafe { Handle::own(GetCurrentProcess()) };
         let mut token = std::ptr::null_mut();
-        assert!(unsafe { OpenProcessToken(process.raw(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } != 0);
-        std::mem::forget(process);
+        // SAFETY: this process, whose handle isn't closed, and a pointer of ours for the token.
+        assert!(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } != 0);
+        // SAFETY: just opened, and nobody else closes it.
         let token = unsafe { Handle::own(token) };
         let user = user_environment(&token).unwrap();
         let worker = worker_environment(user.clone(), |k| std::env::var(k).ok().filter(|v| !v.is_empty()), Path::new(r"C:\ProgramData\GpuVM\temp"));

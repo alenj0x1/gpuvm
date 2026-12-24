@@ -16,17 +16,7 @@ fn check(name: &str, status: &str, detail: &str) -> Value {
 }
 
 fn registry_text(key: &str, value: &str) -> String {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let mut buf = vec![0u16; 256];
-    let mut size = (buf.len() * 2) as u32;
-    let k = crate::win::wide(key);
-    let v = crate::win::wide(value);
-    let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
-    if rc != 0 {
-        return String::new();
-    }
-    let n = (size as usize / 2).saturating_sub(1);
-    String::from_utf16_lossy(&buf[..n])
+    crate::win::machine_text(key, value, windows_sys::Win32::System::Registry::RRF_RT_REG_SZ).unwrap_or_default()
 }
 
 // Win32_OperatingSystem's Caption and BuildNumber. The registry still says "Windows 10" on Windows 11.
@@ -41,6 +31,7 @@ fn windows() -> (String, String) {
 }
 
 fn is_admin() -> bool {
+    // SAFETY: no arguments.
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
 }
 

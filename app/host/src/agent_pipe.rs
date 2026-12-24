@@ -1,33 +1,33 @@
 // Only SYSTEM and elevated administrators may open it: they can already drive any machine, so it grants nothing new.
 
-use std::fs::File;
+
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::windows::io::FromRawHandle;
+
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::Pipes::*;
+
 
 use crate::agent;
 use crate::server::log;
-use crate::win::{failed, last_code, last_error, wide, Handle, SecurityDescriptor};
+use crate::win::{client_pid, end_client, failed, new_pipe, wait_client, Handle, SecurityDescriptor};
 
 pub const PIPE: &str = r"\\.\pipe\gpuvm-agent";
 const MAX_LINE: u64 = 24 << 20;
 
-fn handle(pipe: HANDLE) {
-    let mut pid = 0;
+fn handle(pipe: &Handle) {
     // Agents are told apart by their process: without it, two of them could pass for the same one.
-    if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } == 0 {
-        log(&last_error("agent pipe: GetNamedPipeClientProcessId"));
-        return;
-    }
-    let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(pipe) });
-    let mut out: &File = &file;
+    let pid = match client_pid(pipe) {
+        Ok(pid) => pid,
+        Err(e) => {
+            log(&format!("agent pipe: {e}"));
+            return;
+        }
+    };
+    let file = pipe.as_file();
+    let mut out = &*file;
     let mut reader = BufReader::new(&*file);
-    let mut ctx = agent::Ctx::new(pipe, pid, true);
+    let mut ctx = agent::Ctx::new(pipe.raw(), pid, true);
     let mut line = String::new();
     loop {
         line.clear();
@@ -60,33 +60,23 @@ pub fn serve() {
             return;
         }
     };
-    let name = wide(PIPE);
     let mut first = true;
     loop {
-        let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
-        let pipe = unsafe {
-            CreateNamedPipeW(name.as_ptr(), open, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, sd.attributes().as_ptr())
+        let pipe = match new_pipe(PIPE, first, &sd) {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                log(&failed("CreateNamedPipeW gpuvm-agent", &e));
+                std::thread::sleep(Duration::from_secs(if first { 5 } else { 1 }));
+                continue;
+            }
         };
-        if pipe == INVALID_HANDLE_VALUE {
-            log(&last_error("CreateNamedPipeW gpuvm-agent"));
-            std::thread::sleep(Duration::from_secs(if first { 5 } else { 1 }));
-            continue;
-        }
         first = false;
-        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || last_code() == ERROR_PIPE_CONNECTED;
-        // SAFETY: just made, and nobody else closes it.
-        let pipe = unsafe { Handle::own(pipe) };
-        if !connected {
+        if !wait_client(&pipe) {
             continue;
         }
         std::thread::spawn(move || {
-            let pipe = pipe;
-            handle(pipe.raw());
-            unsafe {
-                FlushFileBuffers(pipe.raw());
-                DisconnectNamedPipe(pipe.raw());
-            }
+            handle(&pipe);
+            end_client(&pipe);
         });
     }
 }

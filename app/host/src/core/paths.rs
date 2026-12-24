@@ -22,6 +22,7 @@ pub fn repo_root() -> PathBuf {
 // user's environment block gets their HKCU\Environment values (SystemRoot, ProgramData...), which they can set.
 pub fn windows_dir() -> PathBuf {
     let mut buf = [0u16; 260];
+    // SAFETY: a buffer valid for the length given.
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
         return PathBuf::from(r"C:\Windows");
@@ -31,6 +32,7 @@ pub fn windows_dir() -> PathBuf {
 
 pub fn system32() -> PathBuf {
     let mut buf = [0u16; 260];
+    // SAFETY: a buffer valid for the length given.
     let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
         return windows_dir().join("System32");
@@ -48,16 +50,8 @@ fn system_drive() -> String {
 
 // A machine-wide registry value, unexpanded; %SystemDrive% is the drive Windows runs from, nothing else is expanded.
 fn machine_folder(key: &str, value: &str) -> Option<PathBuf> {
-    use windows_sys::Win32::System::Registry::*;
-    let (k, v) = (crate::win::wide(key), crate::win::wide(value));
-    let mut buf = [0u16; 520];
-    let mut size = (buf.len() * 2) as u32;
-    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
-    let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
-    if rc != 0 {
-        return None;
-    }
-    let text = String::from_utf16_lossy(&buf[..(size as usize / 2)]).trim_end_matches('\0').to_string();
+    use windows_sys::Win32::System::Registry::{RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ};
+    let text = crate::win::machine_text(key, value, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)?;
     expand_system_drive(&text, &system_drive())
 }
 
@@ -156,13 +150,7 @@ pub fn full(p: &str) -> String {
         rest.push(name.to_os_string());
         existing = parent;
     }
-    let mut buf = vec![0u16; 1024];
-    let wide = crate::win::wide_path(existing);
-    let n = unsafe { windows_sys::Win32::Storage::FileSystem::GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 || n >= buf.len() {
-        return abs;
-    }
-    let mut out = PathBuf::from(String::from_utf16_lossy(&buf[..n]));
+    let mut out = PathBuf::from(crate::win::long_path(&existing.to_string_lossy()));
     for part in rest.iter().rev() {
         out.push(part);
     }
