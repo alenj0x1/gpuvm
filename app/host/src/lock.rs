@@ -632,7 +632,7 @@ fn enable(root: &Path, args: &mut Value, by: &Caller, progress: &mut dyn FnMut(&
     let Some(password) = take_secret(args, "Password") else { return Err(fail("bad_request", "Password is required.")) };
     check_new_password(&password)?;
     vault::check_edition()?;
-    let m = machine::load(root, &name).map_err(|_| fail("not_found", format!("There's no machine called '{name}'.")))?;
+    let m = machine::load(root, &name).map_err(|_| fail(crate::fault::NO_MACHINE, crate::fault::not_called(&name)))?;
     let saved = crate::core::state::load(root, &name).unwrap_or(Value::Null);
     if saved["disposable"].is_object() {
         return Err(fail("bad_request", format!("'{name}' is disposable: it deletes itself when it is turned off, so it has nothing to lock.")));

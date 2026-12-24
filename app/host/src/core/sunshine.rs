@@ -186,10 +186,8 @@ pub fn host_id_shape(id: &str) -> bool {
     (1..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
-const CERTIFICATE_CHANGED: &str = "showed another certificate than the one GpuVM keeps";
-
 pub fn is_certificate_error(e: &str) -> bool {
-    e.contains(CERTIFICATE_CHANGED)
+    crate::fault::code(e) == Some(crate::fault::OTHER_CERTIFICATE)
 }
 
 impl Api {
@@ -216,7 +214,7 @@ impl Api {
             let mut check = Box::new(Check { expected: self.pin.clone(), seen: None, refused: false });
             let result = send(&self.address, port, true, method, path, &headers, payload.as_deref(), Some(&mut check));
             if check.refused {
-                return Err(format!("Sunshine at {} {CERTIFICATE_CHANGED} for this machine; the login wasn't sent. If streaming was reinstalled in it, pair the viewer again.", self.address));
+                return Err(crate::fault::other_certificate(&self.address));
             }
             if check.seen.is_some() {
                 *self.seen.borrow_mut() = check.seen.clone();

@@ -47,9 +47,9 @@ fn forget_certificate(root: &Path, name: &str) -> Result<(), String> {
 
 // Assert-GuestStillOn.
 pub fn still_on(root: &Path, name: &str, allow_off: bool) -> Result<(), String> {
-    let m = machine::load(root, name).map_err(|_| format!("The VM '{name}' no longer exists."))?;
+    let m = machine::load(root, name).map_err(|_| crate::fault::deleted(name))?;
     if !allow_off && power_state(&m) == "Off" {
-        return Err(format!("The VM '{name}' is off. Open it from GpuVM to turn it on."));
+        return Err(crate::fault::turned_off(name));
     }
     Ok(())
 }
@@ -739,7 +739,7 @@ pub fn endpoint(root: &Path, name: &str, timeout_sec: u64, ctx: &mut Ctx) -> Res
             return Ok(found);
         }
         match running {
-            "Off" => return Err(format!("The VM '{name}' is off. Open it from GpuVM to turn it on.")),
+            "Off" => return Err(crate::fault::turned_off(name)),
             "Paused" => return Err(format!("The VM '{name}' is paused. Open it from GpuVM to turn it on.")),
             _ => {}
         }

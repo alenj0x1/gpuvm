@@ -99,7 +99,7 @@ pub(super) fn apply(root: &Path, name: &str, config: &Value, ctx: &mut Ctx) -> R
 }
 
 fn load(root: &Path, name: &str) -> Result<(machine::Machine, Value), String> {
-    let m = machine::load(root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
+    let m = machine::load(root, name).map_err(|_| crate::fault::not_found(name))?;
     Ok((m, state::load(root, name)?))
 }
 

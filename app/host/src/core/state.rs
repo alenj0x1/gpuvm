@@ -16,7 +16,7 @@ pub fn path(root: &Path, name: &str) -> PathBuf {
 pub fn load(root: &Path, name: &str) -> Result<Value, String> {
     let p = path(root, name);
     if !p.exists() {
-        return Err(format!("The VM '{name}' wasn't created with GpuVM (gpuvm.json wasn't found)."));
+        return Err(crate::fault::unmanaged(name));
     }
     json::read(&p)
 }

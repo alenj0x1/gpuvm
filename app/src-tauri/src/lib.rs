@@ -1,6 +1,7 @@
 mod backend;
 mod cli;
 mod diag;
+mod fault;
 mod notices;
 mod capture;
 mod prompt;
@@ -156,8 +157,8 @@ fn error_to_log(event: &Value) -> Option<&str> {
     if event["type"] != "result" || event["ok"] != false {
         return None;
     }
-    let error = event["error"].as_str().unwrap_or("Unknown error");
-    (!viewer::turned_off(error)).then_some(error)
+    let gone = fault::Fault::of(event, "").machine_gone();
+    (!gone).then(|| event["error"].as_str().unwrap_or("Unknown error"))
 }
 
 #[tauri::command]
@@ -215,7 +216,7 @@ async fn job(app: AppHandle, job_id: String, cmd: String, args: Option<Value>) -
                     Ok(()) => emit(json!({ "type": "result", "ok": true, "data": null })),
                     Err(fail) => {
                         viewer::publish_state(&vm_name, if fail == viewer::Fail::Closed { "closed" } else { "failed" });
-                        emit(json!({ "type": "result", "ok": false, "error": fail.message() }))
+                        emit(json!({ "type": "result", "ok": false, "error": fail.message(), "code": fail.code() }))
                     }
                 }
             }
@@ -850,10 +851,10 @@ mod job_tests {
 
     #[test]
     fn an_opening_the_machine_was_turned_off_or_deleted_under_logs_no_error() {
-        let failed = |e: &str| json!({ "type": "result", "ok": false, "error": e });
-        assert_eq!(error_to_log(&failed("The VM 'work' is off. Open it from GpuVM to turn it on.")), None);
-        assert_eq!(error_to_log(&failed("The VM 'work' no longer exists.")), None);
-        assert_eq!(error_to_log(&failed("Socket operation timed out (Error 4)")), Some("Socket operation timed out (Error 4)"));
+        let failed = |code: Option<&str>, e: &str| json!({ "type": "result", "ok": false, "code": code, "error": e });
+        assert_eq!(error_to_log(&failed(Some(crate::fault::MACHINE_CLOSED), "The VM 'work' is off. Open it from GpuVM to turn it on.")), None);
+        assert_eq!(error_to_log(&failed(crate::viewer::Fail::Off("The VM 'work' no longer exists.".into()).code(), "The VM 'work' no longer exists.")), None);
+        assert_eq!(error_to_log(&failed(None, "Socket operation timed out (Error 4)")), Some("Socket operation timed out (Error 4)"));
         assert_eq!(error_to_log(&json!({ "type": "result", "ok": true })), None);
         assert_eq!(error_to_log(&json!({ "type": "progress", "message": "Waiting for Windows" })), None);
     }

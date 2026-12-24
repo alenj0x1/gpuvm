@@ -107,10 +107,10 @@ pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     }
     let vm_name = args.get("VMName").and_then(Value::as_str).filter(|n| !n.is_empty()).ok_or("Cannot bind argument to parameter 'VMName' because it is an empty string.")?;
     let root = paths::default_root()?;
-    machine::load(&root, vm_name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{vm_name}\"."))?;
+    machine::load(&root, vm_name).map_err(|_| crate::fault::not_found(vm_name))?;
     let saved = state::load(&root, vm_name)?;
     templatable(&saved)?;
-    let m = machine::load(&root, vm_name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{vm_name}\"."))?;
+    let m = machine::load(&root, vm_name).map_err(|_| crate::fault::not_found(vm_name))?;
     let power = power_state(&m);
     let was_running = power == "Running";
     if power != "Off" && !(was_running && flag(args, "ShutdownIfRunning")) {
@@ -208,12 +208,6 @@ fn disposable_on(root: &Path) -> Option<String> {
     machine::list(root).into_iter().find(|m| state::load(root, &m.name).is_ok_and(|s| s["disposable"].is_object()) && machine::running(m).is_some()).map(|m| m.name)
 }
 
-// "needs 4.3 GB free and there are 3.1 GB", from assert_free_memory's answer.
-fn copy_needs(error: &str) -> String {
-    let first = error.split(". ").next().unwrap_or(error).trim_end_matches('.');
-    first.strip_prefix("The VM ").unwrap_or(first).to_string()
-}
-
 const DEFERRED: &str = "update-deferred.json";
 
 // A wait is written to the service's log once, when it starts or its reason changes; the next run that isn't held back clears it.
@@ -288,8 +282,8 @@ pub fn update(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
                     }
                 }
                 // The temporary copy turns on like any machine: with the memory it needs free, or not at all.
-                if let Err(e) = power::assert_free_memory(super::create::template_copy_memory_gb(&t.meta)?, 0.0) {
-                    let short = copy_needs(&e);
+                if let Some(short) = power::memory_short(super::create::template_copy_memory_gb(&t.meta)?) {
+                    let short = short.numbers();
                     if !automatic {
                         return Err(format!("The template '{n}' is updated in a temporary copy that {short}. Close programs or turn a machine off, and try again."));
                     }
@@ -669,15 +663,6 @@ mod tests {
         assert_eq!(busy(false, Some("d1".into())), Some(Wait::Disposable("d1".into())));
         assert_eq!(busy(false, None), None);
         assert_eq!(Wait::Disposable("d1".into()).text(), "the disposable machine 'd1' is on");
-    }
-
-    #[test]
-    fn the_memory_a_copy_needs_is_said_without_the_advice_for_machines() {
-        let e = power::assert_free_memory(1_000_000.0, 0.0).unwrap_err();
-        let short = copy_needs(&e);
-        assert!(short.starts_with("needs 1000000.3 GB free and there are "), "{short}");
-        assert!(!short.contains("Close programs") && !short.contains("Options") && !short.ends_with('.'), "{short}");
-        assert_eq!(copy_needs("The VM needs 4.3 GB free and there are 4.1 GB. Close programs."), "needs 4.3 GB free and there are 4.1 GB");
     }
 
     #[test]

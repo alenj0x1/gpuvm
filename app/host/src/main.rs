@@ -9,6 +9,7 @@ mod agent_pipe;
 mod commands;
 mod core;
 mod creation;
+mod fault;
 mod hcs;
 mod hv;
 mod lock;

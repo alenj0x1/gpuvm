@@ -506,9 +506,9 @@ async fn start(app: &AppHandle, vm: String, paths: Vec<String>, from: Option<Str
                 t["folder"] = r["data"][0]["folder"].clone();
             }
             Ok(r) => {
-                let error = r["error"].as_str().unwrap_or("It couldn't be copied.").to_string();
-                t["state"] = json!(if error == "Copy cancelled." { "cancelled" } else { "error" });
-                t["error"] = json!(error);
+                let fault = crate::fault::Fault::of(&r, "It couldn't be copied.");
+                t["state"] = json!(if fault.cancelled() { "cancelled" } else { "error" });
+                t["error"] = json!(fault.message);
             }
             Err(e) => {
                 t["state"] = json!("error");

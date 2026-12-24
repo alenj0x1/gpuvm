@@ -1,5 +1,6 @@
 // The dock and notch are Medium-integrity windows: the Low viewer can't click them (UIPI); its input can at most pause an agent.
 
+use crate::fault::Fault;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -911,50 +912,50 @@ async fn start_recording(app: &AppHandle, vm: &str) {
     if !crate::viewer::viewer_running(vm.to_string()) {
         let vm2 = vm.to_string();
         let app2 = app.clone();
-        let opened = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let opened = tauri::async_runtime::spawn_blocking(move || -> Result<Option<bool>, Fault> {
             let lock = crate::viewer::opening_lock(&vm2);
             let opening = lock.lock().unwrap_or_else(|e| e.into_inner());
             if crate::viewer::viewer_running(vm2.clone()) {
-                return Ok(false);
+                return Ok(Some(false));
             }
             let mut conn = crate::backend::connect()?;
             // Off, being deleted or gone (the session may still hold it a moment): nothing to record, nothing to report.
             let found = conn.call(&json!({ "id": format!("agent-rec-state-{vm2}"), "cmd": "Get-GpuVM", "args": { "Name": vm2 } }), |_| {})?;
             if !found["data"].as_array().is_some_and(|l| l.iter().any(|m| m["State"] == "Running")) {
-                return Err(String::new());
+                return Ok(None);
             }
             crate::sandbox::sandbox_for(&vm2)?;
             let request = json!({ "id": format!("agent-rec-{vm2}"), "cmd": "Connect-GpuVM", "args": { "Name": vm2, "Viewer": true } });
             let result = conn.call(&request, |_| {})?;
             if result["ok"] != true {
-                return Err(result["error"].as_str().unwrap_or("Couldn't open the machine.").to_string());
+                return Err(Fault::of(&result, "Couldn't open the machine."));
             }
             let launch = crate::viewer::launch_in(&result["data"]).ok_or("The machine didn't say how to open it.")?;
             let opened = crate::viewer::start_viewer(&mut conn, &vm2, launch, &request, |launch| crate::viewer::open_background(&app2, &vm2, launch), |_| {});
             drop(opening);
             let opened = opened.map_err(|fail| if fail == crate::viewer::Fail::Closed { crate::viewer::why_closed(&mut conn, &vm2) } else { fail });
             match opened {
-                Ok(()) => Ok(true),
-                Err(crate::viewer::Fail::Off(_)) => Err(String::new()),
-                Err(fail) => Err(fail.message()),
+                Ok(()) => Ok(Some(true)),
+                Err(crate::viewer::Fail::Off(_)) => Ok(None),
+                Err(crate::viewer::Fail::Other(fault)) => Err(fault),
+                Err(fail) => Err(fail.message().into()),
             }
-        }).await.map_err(|e| e.to_string()).and_then(|r| r);
+        }).await.unwrap_or_else(|e| Err(e.to_string().into()));
+        // Another machine at its address: it was destroyed while opening (a real mismatch still shows when the person
+        // opens the machine).
+        let opened = match opened {
+            Err(fault) if fault.machine_gone() || fault.other_machine() => Ok(None),
+            other => other,
+        };
         match opened {
-            Err(e) => {
-                // Turned off or deleted while it was opening: nothing went wrong.
-                let closed = e.is_empty() || crate::viewer::turned_off(&e)
-                    || e.contains("unable to find a virtual machine with name")
-                    // Destroyed while opening: its address already belongs to another machine, whose pin refused it
-                    // (a real mismatch still shows when the person opens the machine).
-                    || e.contains("showed another certificate");
-                if !closed {
-                    eprintln!("agent recording {vm}: couldn't open the viewer: {e}");
+            Ok(Some(opened_here)) => ours = opened_here,
+            nothing => {
+                if let Err(fault) = nothing {
+                    eprintln!("agent recording {vm}: couldn't open the viewer: {fault}");
                 }
                 lock(&RECS).as_mut().map(|r| r.remove(vm));
                 return;
             }
-            Ok(false) => {}
-            Ok(true) => ours = true,
         }
     }
     let started = crate::viewer::send_to(vm, &record_agent_work()).is_ok();

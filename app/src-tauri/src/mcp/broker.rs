@@ -265,7 +265,7 @@ pub fn create_disposable(run: &Run, args: &Value, pause: &dyn Fn(Duration)) -> R
     if !vm.is_empty() {
         new["Override"] = json!({ "vm": Value::Object(vm) });
     }
-    let (created, warnings) = run("New-GpuVM", new, true)?;
+    let (created, _) = run("New-GpuVM", new, true)?;
     let name = created.data["name"].as_str().unwrap_or(&name).to_string();
     // New-GpuVM keeps a machine it couldn't turn on and says so in `started`/`startError`: stop instead of waiting for an agent.
     let d = &created.data;
@@ -280,14 +280,6 @@ pub fn create_disposable(run: &Run, args: &Value, pause: &dyn Fn(Duration)) -> R
         return Err(BrokerError::new(if memory { "no_memory" } else { "failed" }, format!(
             "{name} couldn't start: {reason}. {}{}",
             if cleanup.is_empty() { "It was deleted again." } else { cleanup.trim() },
-            if memory { " Ask for less memoryGB (4 is enough for most tests), or ask the person to free memory." } else { "" })));
-    }
-    if let Some(w) = warnings.iter().find(|w| w.contains("couldn't turn on")) {
-        let _ = remove_disposable(run, &name);
-        let reason = w.split_once(": ").map(|(_, r)| r).unwrap_or(w).trim_end_matches('.');
-        let memory = reason.contains("GB free");
-        return Err(BrokerError::new(if memory { "no_memory" } else { "failed" }, format!(
-            "{name} couldn't start: {reason}. It was deleted again.{}",
             if memory { " Ask for less memoryGB (4 is enough for most tests), or ask the person to free memory." } else { "" })));
     }
     finish_create(run, args, &name, pause).map_err(|e| match remove_disposable(run, &name) {
@@ -341,26 +333,15 @@ pub fn remove_disposable(run: &Run, name: &str) -> Result<()> {
             .any(|m| [&m["Name"], &m["name"]].iter().any(|n| n.as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))))
     };
     let _ = run("Invoke-GpuVMPower", json!({ "Name": name, "Action": "TurnOff" }), true);
-    let mut swept = false;
     if let Err(e) = run("Remove-GpuVMDisposable", json!({ "Name": name }), true) {
-        if e.message.contains("Argument not allowed") {
-            super::server::log(&format!("this GpuVM has no Remove-GpuVMDisposable -Name: {name} goes with the next sweep"));
-            let _ = run("Remove-GpuVMDisposable", json!({}), true);
-            swept = true;
-        } else if e.message.contains("There's no machine called") {
-        } else if !gone_soon(&left)? {
-            // Turned off, it deletes itself (the service then no longer knows it as this session's copy).
-        } else {
+        // Turned off, it deletes itself: the service then doesn't know it, or not as this session's copy.
+        if gone_soon(&left)? {
             super::server::log(&format!("couldn't delete the disposable {name}: {}", e.message));
             return Err(BrokerError::new(&e.code, format!("{name} couldn't be deleted: {}", e.message)));
         }
     }
     if left()? {
-        return Err(BrokerError::new("failed", if swept {
-            format!("{name} is off but still there: this GpuVM deletes it with its next sweep (within 30 minutes).")
-        } else {
-            format!("{name} is still there after deleting it; ask the person to delete it in GpuVM.")
-        }));
+        return Err(BrokerError::new("failed", format!("{name} is still there after deleting it; ask the person to delete it in GpuVM.")));
     }
     Ok(())
 }
@@ -506,13 +487,12 @@ mod tests {
     #[test]
     fn create_stops_when_the_machine_cannot_turn_on() {
         let (calls, run) = script(|cmd, args| match cmd {
-            "New-GpuVM" => Ok((Reply::of(json!({ "name": args["Name"] })), vec![
-                "The VM was created but couldn't turn on: The VM needs 8.3 GB free and there are 3.6 GB. Close programs or give it less memory.".into()])),
+            "New-GpuVM" => Ok((Reply::of(json!({ "name": args["Name"], "started": false, "neededGB": 8.3, "freeGB": 3.6 })), vec![])),
             _ => Ok((Reply::default(), vec![])),
         });
         let e = create_disposable(&run, &json!({ "template": "agent-tpl", "name": "x1", "connection": "c1" }), NO_PAUSE).unwrap_err();
         assert_eq!(e.code, "no_memory");
-        assert!(e.message.contains("x1 couldn't start: The VM needs 8.3 GB free and there are 3.6 GB") && e.message.contains("deleted again"), "{}", e.message);
+        assert!(e.message.contains("x1 couldn't start: it needs 8.3 GB of memory free and there are 3.6 GB") && e.message.contains("deleted again"), "{}", e.message);
         assert_eq!(names(&calls), ["New-GpuVM", "Invoke-GpuVMPower", "Remove-GpuVMDisposable", "Get-GpuVM"]);
         assert_eq!(calls.lock().unwrap()[2].1, json!({ "Name": "x1" }));
         assert_eq!(calls.lock().unwrap()[0].1["Connection"], "c1");
@@ -609,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn create_succeeds_and_removal_falls_back_on_old_modules() {
+    fn create_succeeds_and_a_machine_already_gone_counts_as_removed() {
         let (calls, run) = script(|cmd, args| match cmd {
             "New-GpuVM" => Ok((Reply::of(json!({ "name": args["Name"] })), vec!["Couldn't remember the ISO: x".into()])),
             _ => Ok((Reply::default(), vec![])),
@@ -620,16 +600,8 @@ mod tests {
         assert_eq!(calls.lock().unwrap()[0].1["Override"], json!({ "vm": { "memoryGB": 4 } }));
         assert_eq!(calls.lock().unwrap()[2].1["Task"], "test");
 
-        let (calls, run) = script(|cmd, args| match cmd {
-            "Remove-GpuVMDisposable" if args.get("Name").is_some() => Err(BrokerError::new("failed", "Argument not allowed: Name")),
-            _ => Ok((Reply::default(), vec![])),
-        });
-        remove_disposable(&run, "old1").unwrap();
-        assert_eq!(names(&calls), ["Invoke-GpuVMPower", "Remove-GpuVMDisposable", "Remove-GpuVMDisposable", "Get-GpuVM"]);
-        assert_eq!(calls.lock().unwrap()[2].1, json!({}));
-
         let (_, run) = script(|cmd, args| match cmd {
-            "Remove-GpuVMDisposable" if args.get("Name").is_some() => Err(BrokerError::new("failed", "There's no machine called 'gone1'.")),
+            "Remove-GpuVMDisposable" if args.get("Name").is_some() => Err(BrokerError::new(crate::fault::NO_MACHINE, "There's no machine called 'gone1'.")),
             _ => Ok((Reply::default(), vec![])),
         });
         remove_disposable(&run, "gone1").unwrap();

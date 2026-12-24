@@ -34,7 +34,7 @@ pub fn name_arg<'a>(args: &'a Args, key: &str) -> Result<&'a str, String> {
 }
 
 pub fn not_found(name: &str) -> String {
-    format!("GpuVM was unable to find a virtual machine with name \"{name}\".")
+    crate::fault::not_found(name)
 }
 
 pub fn load_vm(root: &Path, name: &str) -> Result<Machine, String> {

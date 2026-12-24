@@ -67,16 +67,24 @@ pub const SECRET_COMMANDS: &[&str] = &["Get-GpuVMGuestPassword", "Set-GpuVMGuest
 fn result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) {
     let event = match outcome {
         Ok(data) => json!({ "id": id, "type": "result", "ok": true, "data": data }),
-        Err(error) => json!({ "id": id, "type": "result", "ok": false, "error": error }),
+        Err(error) => failed(id, &error),
     };
     emit(out, &event);
+}
+
+fn failed(id: &Value, error: &str) -> Value {
+    let mut event = json!({ "id": id, "type": "result", "ok": false, "error": error });
+    if let Some(code) = crate::fault::code(error) {
+        event["code"] = json!(code);
+    }
+    event
 }
 
 // The answer written from a buffer that is zeroed after it, and the answer itself zeroed.
 fn secret_result(out: &mut dyn Write, id: &Value, outcome: Result<Vec<Value>, String>) {
     let mut event = match outcome {
         Ok(data) => json!({ "id": id, "type": "result", "ok": true, "data": data }),
-        Err(error) => json!({ "id": id, "type": "result", "ok": false, "error": error }),
+        Err(error) => failed(id, &error),
     };
     let mut line = zeroize::Zeroizing::new(event.to_string());
     line.push('\n');
@@ -139,9 +147,11 @@ fn failure(cmd: &str, args: &Value, error: &str) -> String {
 // stopped because the machine was turned off or deleted meanwhile, is the machine's state, not an error worth a line in
 // the log (the app shows it where it was asked).
 fn gone_on_read(cmd: &str, error: &str) -> bool {
-    let gone = error.contains("unable to find a virtual machine with name") || error.contains("wasn't created with GpuVM (gpuvm.json wasn't found)");
-    let closed = cmd == "Connect-GpuVM" && (gone || error.ends_with("is off. Open it from GpuVM to turn it on.") || error.ends_with("no longer exists."));
-    (cmd.starts_with("Get-") && gone) || closed
+    match crate::fault::code(error) {
+        Some(crate::fault::NO_MACHINE) => cmd.starts_with("Get-") || cmd == "Connect-GpuVM",
+        Some(crate::fault::MACHINE_CLOSED) => cmd == "Connect-GpuVM",
+        _ => false,
+    }
 }
 
 fn refused(_: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {

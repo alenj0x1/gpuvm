@@ -171,7 +171,7 @@ pub fn keep_disposable(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String>
     only(args, &["Name", "Keep", "Confirm", "WhatIf"])?;
     let n = name(args, "Name")?;
     let root = paths::default_root()?;
-    machine::load(&root, &n).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{n}\"."))?;
+    machine::load(&root, &n).map_err(|_| crate::fault::not_found(&n))?;
     if !state::load(&root, &n)?["disposable"].is_object() {
         return Ok(vec![json!({ "name": n, "disposable": false })]);
     }
@@ -201,7 +201,7 @@ pub fn network_isolation(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, Strin
         _ => return Err("Cannot process argument transformation on parameter 'Enabled'.".into()),
     };
     let root = paths::default_root()?;
-    machine::load(&root, n).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{n}\"."))?;
+    machine::load(&root, n).map_err(|_| crate::fault::not_found(n))?;
     let mut saved = state::load(&root, n)?;
     if !saved["config"]["vm"]["network"].is_object() {
         saved["config"]["vm"]["network"] = json!({});

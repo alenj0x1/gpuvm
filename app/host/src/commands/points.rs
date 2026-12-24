@@ -68,7 +68,7 @@ fn load(root: &Path, name: &str) -> Result<(machine::Machine, Value), String> {
     if !paths::valid_name(name) {
         return Err(pattern_error("Name", name, r"^[\w-]{1,40}$"));
     }
-    let m = machine::load(root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
+    let m = machine::load(root, name).map_err(|_| crate::fault::not_found(name))?;
     Ok((m, state::load(root, name)?))
 }
 

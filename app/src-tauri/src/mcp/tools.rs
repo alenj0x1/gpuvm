@@ -264,7 +264,7 @@ pub fn explain(machine: &str, e: &BrokerError) -> String {
         "timeout" => "It didn't finish in time; try again, or with a longer timeout.".into(),
         "cancelled" => "The request was cancelled.".into(),
         "busy" => format!("{m} is busy with other requests; try again in a moment."),
-        "not_found" => if e.message.is_empty() { "Not found.".into() } else { e.message.clone() },
+        "not_found" | crate::fault::NO_MACHINE => if e.message.is_empty() { "Not found.".into() } else { e.message.clone() },
         "denied" => format!("Not allowed: {}", if e.message.is_empty() { "the agent can only use its own home folder." } else { &e.message }),
         "bad_request" => format!("GpuVM refused the request: {}", e.message),
         "paused" => format!("The person took control of {m}. Wait until they hand it back (\"Return to agent\" in GpuVM), then take a fresh screenshot before acting."),
@@ -641,7 +641,7 @@ impl Tool<'_> {
             self.ctx.connection.lock().unwrap().take();
             self.ctx.shots.lock().unwrap().clear();
         }
-        if !machine.is_empty() && (e.code == "locked" || (e.code == "not_found" && e.message.starts_with("No agent machine called"))) {
+        if !machine.is_empty() && matches!(e.code.as_str(), "locked" | crate::fault::NO_MACHINE) {
             // A locked machine is reported as locked only when it is listed as such; any other is, like a wrong name, no machine.
             return match self.find(machine) {
                 Ok(Some(m)) if m["state"] == "locked" => explain(machine, &BrokerError::new("locked", "")),
@@ -1623,7 +1623,7 @@ impl Tool<'_> {
             }
             Err(e) => {
                 let answered = e.code == "bad_request";
-                if answered || e.code == "not_found" {
+                if answered || matches!(e.code.as_str(), "not_found" | crate::fault::NO_MACHINE) {
                     self.ctx.human_requests.lock().unwrap().remove(&key);
                 }
                 Err(match e.code.as_str() {

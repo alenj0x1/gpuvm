@@ -233,7 +233,7 @@ pub fn connect(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let root = paths::default_root()?;
     let disk = read(&root, args)?;
     let vm_name = args.get("VMName").and_then(Value::as_str).unwrap_or_default();
-    let mut target = machine::load(&root, vm_name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{vm_name}\"."))?;
+    let mut target = machine::load(&root, vm_name).map_err(|_| crate::fault::not_found(vm_name))?;
     let saved = state::load(&root, vm_name)?;
     let mut attached = attachment(&root, &disk.path);
     if let Some(other) = attached.as_mut().filter(|m| !m.name.eq_ignore_ascii_case(vm_name)) {

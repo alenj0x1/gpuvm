@@ -183,7 +183,7 @@ pub fn hidden_from_agents(root: &Path, name: &str) -> bool {
 }
 
 pub fn no_agent_machine(name: &str) -> Refusal {
-    Refusal { code: "not_found", message: format!("No agent machine called '{name}'.") }
+    Refusal { code: crate::fault::NO_MACHINE, message: format!("No agent machine called '{name}'.") }
 }
 
 /// The refusal an agent gets: a locked refusal about a machine hidden from agents reads as an unknown machine.

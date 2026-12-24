@@ -1,3 +1,4 @@
+use crate::fault::Fault;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -813,12 +814,12 @@ fn same_token(a: &str, b: &str) -> bool {
 
 // The machine's pairing identity, kept by the service (never on disk where the viewer or another Low process could
 // read it); the viewer gets it through an inherited pipe and holds it in memory only.
-fn viewer_identity(vm: &str) -> Result<Vec<u8>, String> {
+fn viewer_identity(vm: &str) -> Result<Vec<u8>, Fault> {
     let mut conn = crate::backend::connect()?;
     let request = json!({ "id": format!("viewer-identity-{vm}"), "cmd": "Get-GpuVMViewerIdentity", "args": { "Name": vm } });
     let result = conn.call(&request, |_| {})?;
     if result["ok"] != true {
-        return Err(result["error"].as_str().unwrap_or("The viewer isn't paired with this machine.").to_string());
+        return Err(Fault::of(&result, "The viewer isn't paired with this machine."));
     }
     let data = &result["data"];
     let identity = if data.is_array() { &data[0] } else { data };
@@ -1227,14 +1228,14 @@ pub fn open_and_wait(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), Fa
     if !background(vm) {
         publish_state(vm, "opening");
     }
-    let outcome = outcome_of(&open_and_watch(app, vm, launch).map_err(Fail::Other)?);
+    let outcome = outcome_of(&open_and_watch(app, vm, launch)?);
     if outcome.is_err() {
         let_end(vm);
     }
     outcome
 }
 
-fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, String> {
+fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, Fault> {
     crate::agent::picture_shown(vm);
     let arguments: Vec<String> = launch["arguments"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
     if arguments.first().map(String::as_str) != Some("stream") {
@@ -1297,7 +1298,7 @@ fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, St
     }
     if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), arguments.clone(), embed, full_screen, &identity) {
         WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
-        return Err(e);
+        return Err(e.into());
     }
     // A first session after Sunshine restarts or changes the display mode can stay black: no picture within FIRST_PICTURE reopens the viewer once.
     const FIRST_PICTURE: Duration = Duration::from_secs(6);
@@ -1353,15 +1354,27 @@ pub enum Fail {
     Closed,
     /// Turned off or deleted meanwhile: nothing went wrong.
     Off(String),
-    Other(String),
+    Other(Fault),
+}
+
+impl From<Fault> for Fail {
+    fn from(fault: Fault) -> Fail {
+        if fault.machine_gone() { Fail::Off(fault.message) } else { Fail::Other(fault) }
+    }
 }
 
 impl Fail {
     pub fn message(&self) -> String {
         match self {
-            Fail::Stream(e) | Fail::Off(e) | Fail::Other(e) => e.clone(),
+            Fail::Stream(e) | Fail::Off(e) => e.clone(),
+            Fail::Other(fault) => fault.message.clone(),
             Fail::Closed => "The viewer closed before showing the picture.".into(),
         }
+    }
+
+    /// The code of the job's answer, as the service's own answer would carry it.
+    pub fn code(&self) -> Option<&'static str> {
+        matches!(self, Fail::Off(_)).then_some(crate::fault::MACHINE_CLOSED)
     }
 }
 
@@ -1374,7 +1387,7 @@ fn outcome_of(msg: &Value) -> Result<(), Fail> {
         "stage-failed" => Err(Fail::Stream(format!("Couldn't connect ({}).", msg["stage"].as_str().unwrap_or("?")))),
         "ended" if msg["reason"] == "error" => Err(Fail::Stream("The viewer couldn't connect.".into())),
         "app-running" => Err(Fail::Other("The machine has another session open. Close it and try again.".into())),
-        "not-started" => Err(Fail::Other(said("The viewer didn't start."))),
+        "not-started" => Err(Fail::Other(said("The viewer didn't start.").into())),
         "closed" | "ended" => Err(Fail::Closed),
         _ => Ok(()),
     }
@@ -1876,11 +1889,6 @@ pub fn open_background(app: &AppHandle, vm: &str, launch: &Value) -> Result<(), 
     result
 }
 
-/// Ended while it opened by whoever turned the machine off or deleted it: nothing went wrong.
-pub fn turned_off(error: &str) -> bool {
-    error.ends_with("is off. Open it from GpuVM to turn it on.") || error.ends_with("no longer exists.")
-}
-
 /// The run a viewer start was for: the machine's agent connection, which starts again with every Windows start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Run {
@@ -2008,10 +2016,9 @@ pub(crate) fn start_viewer(conn: &mut crate::backend::Conn, vm: &str, launch: Va
         let launch = match first.take() {
             Some(l) if !again => l,
             _ => {
-                let result = conn.borrow_mut().call(request, |e| (on_event.borrow_mut())(e)).map_err(Fail::Other)?;
+                let result = conn.borrow_mut().call(request, |e| (on_event.borrow_mut())(e)).map_err(|e| Fail::Other(e.into()))?;
                 if result["ok"] != true {
-                    let e = result["error"].as_str().unwrap_or("Couldn't open the machine.").to_string();
-                    return Err(if turned_off(&e) { Fail::Off(e) } else { Fail::Other(e) });
+                    return Err(Fault::of(&result, "Couldn't open the machine.").into());
                 }
                 let l = launch_in(&result["data"]).ok_or_else(|| Fail::Other("The machine didn't say how to open it.".into()))?;
                 run.set(look().run);
@@ -2249,9 +2256,10 @@ mod restart_tests {
         let why = "The VM 'work' is off. Open it from GpuVM to turn it on.".to_string();
         let (out, starts, _) = redo(vec![Err(Fail::Stream(TIMED_OUT.into()))], vec![Meanwhile::Gone(why.clone())]);
         assert_eq!((out, starts), (Err(Fail::Off(why.clone())), vec![false]));
-        assert!(turned_off(&why));
-        assert!(turned_off("The VM 'work' no longer exists."));
-        assert!(!turned_off(TIMED_OUT));
+        let answer = |code: &str| Fail::from(Fault::of(&json!({ "ok": false, "code": code, "error": why }), ""));
+        assert_eq!(answer(crate::fault::MACHINE_CLOSED), Fail::Off(why.clone()));
+        assert_eq!(answer(crate::fault::NO_MACHINE), Fail::Off(why.clone()));
+        assert!(matches!(answer(crate::fault::OTHER_CERTIFICATE), Fail::Other(f) if f.other_machine()));
         let said = RefCell::new(0);
         assert_eq!(judge(Run::Up(1), &looks(vec![down(), off()]), NO, NO, Duration::from_secs(60), &|_| *said.borrow_mut() += 1), Meanwhile::Gone(why));
     }
@@ -2268,7 +2276,7 @@ mod restart_tests {
         assert_eq!(closed(vec![up(1), up(1), up(1)]), Fail::Closed);
         assert_eq!(closed(vec![down(), up(2)]), Fail::Closed);
         let deleted = read_look(Ok(json!({ "ok": true, "data": [{ "name": "work", "state": "no-agent" }] })), "work");
-        assert!(matches!(closed(vec![deleted]), Fail::Off(why) if turned_off(&why)));
+        assert!(matches!(closed(vec![deleted]), Fail::Off(why) if why == "The VM 'work' no longer exists."));
     }
 
     #[test]

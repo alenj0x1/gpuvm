@@ -81,7 +81,7 @@ pub fn set_client(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
         }
     }
     let root = paths::default_root()?;
-    machine::load(&root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
+    machine::load(&root, name).map_err(|_| crate::fault::not_found(name))?;
     let mut saved = state::load(&root, name)?;
     if !crate::core::json::truthy(&saved["config"]["streaming"]) {
         return Err(format!("The VM '{name}' doesn't have streaming."));

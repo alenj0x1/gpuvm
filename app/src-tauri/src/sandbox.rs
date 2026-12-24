@@ -4,6 +4,7 @@
 // longer exist. Creating and removing profiles happens here because the elevated service never touches the user's
 // profile folder.
 
+use crate::fault::Fault;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -79,19 +80,19 @@ fn entries(data: &Value) -> (Vec<Entry>, bool) {
     (list, first["complete"] == true)
 }
 
-fn ask(name: Option<&str>) -> Result<(Vec<Entry>, bool), String> {
+fn ask(name: Option<&str>) -> Result<(Vec<Entry>, bool), Fault> {
     let mut conn = crate::backend::connect_existing().ok_or(NOT_RUNNING)?;
     let args = name.map(|n| json!({ "Name": n })).unwrap_or_else(|| json!({}));
     let result = conn.call(&json!({ "id": "viewer-sandbox", "cmd": "Get-GpuVMViewerSandbox", "args": args }), |_| {})?;
     if result["ok"] != true {
-        return Err(result["error"].as_str().unwrap_or("The viewer's sandbox couldn't be found.").to_string());
+        return Err(Fault::of(&result, "The viewer's sandbox couldn't be found."));
     }
     Ok(entries(&result["data"]))
 }
 
 /// The machine's sandbox, made if it doesn't exist yet. Called before the machine opens: the service pairs the viewer
 /// in it.
-pub fn sandbox_for(vm: &str) -> Result<String, String> {
+pub fn sandbox_for(vm: &str) -> Result<String, Fault> {
     let (list, _) = ask(Some(vm))?;
     let entry = list.into_iter().find(|e| e.name.eq_ignore_ascii_case(vm)).ok_or("The viewer's sandbox couldn't be found.")?;
     ready(&entry)?;
@@ -206,7 +207,7 @@ pub fn sweep() {
 
 fn try_sweep() -> Result<(), String> {
     let _one = SWEEPING.lock().unwrap_or_else(|e| e.into_inner());
-    let (list, complete) = ask(None)?;
+    let (list, complete) = ask(None).map_err(|e| e.message)?;
     for entry in &list {
         if let Err(e) = ready(entry) {
             eprintln!("viewer sandbox: {}: {e}", entry.name);

@@ -284,7 +284,7 @@ pub(super) fn chain_bytes(path: &Path, depth: usize) -> u64 {
 }
 
 fn export_core(args: &Args, ctx: &mut Ctx, name: &str, target: &str, file: &mut File, staging: &Path, root: &Path, saved: &Value) -> Result<(Value, u64, u64), String> {
-    let m = machine::load(root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
+    let m = machine::load(root, name).map_err(|_| crate::fault::not_found(name))?;
     let restart = points::stop_for_disk(root, &m, flag(args, "ShutdownIfRunning"), "export it", ctx)?;
     let temp = staging.join("disk.vhdx");
     ctx.progress("Copying the machine's disk");
@@ -343,7 +343,7 @@ pub fn export(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         }
     }
     let root = paths::default_root()?;
-    machine::load(&root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
+    machine::load(&root, name).map_err(|_| crate::fault::not_found(name))?;
     let saved = state::load(&root, name)?;
     exportable(&saved)?;
     let mut target = full_path(path);

@@ -22,6 +22,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 use super::inside::{self, load_state, load_vm, name_arg, ps_string, strings};
 use super::power::power_state;
+use crate::fault::CANCELLED;
 use crate::core::{broker, guest, json as js, paths, round};
 use crate::win::wide;
 use crate::worker::{only, pattern_error, Args, Ctx};
@@ -37,7 +38,6 @@ const MAX_NAME: usize = 1024;
 const CHUNK: usize = 4 << 20;
 const DIRECT_MIN: u64 = 16 << 20;
 const PIECE: u64 = 8 << 20;
-const CANCELLED: &str = "Copy cancelled.";
 const READ: u32 = 0x8000_0000;
 const LIST_DIRECTORY: u32 = 0x1;
 const SHARE_ALL: u32 = 0x7;

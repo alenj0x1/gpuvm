@@ -394,10 +394,12 @@ fn register_iso(path: &str, vm: &str) -> Result<(), String> {
 }
 
 fn start_new(root: &Path, name: &str, disposable: bool, ctx: &mut Ctx) -> Value {
-    let started = (|| -> Result<(), String> {
+    let started = (|| -> Result<(), NotStarted> {
         let m = machine::load(root, name)?;
         if power_state(&m) == "Off" {
-            power::assert_free_memory(gb(m.memory_mb << 20), 0.0)?;
+            if let Some(short) = power::memory_short(gb(m.memory_mb << 20)) {
+                return Err(NotStarted::Memory(short));
+            }
         }
         power::transition(&m, true, ctx, |ctx| power::start_machine(root, name, ctx))?;
         if disposable {
@@ -405,28 +407,44 @@ fn start_new(root: &Path, name: &str, disposable: bool, ctx: &mut Ctx) -> Value 
         }
         Ok(())
     })();
-    if let Err(message) = &started {
-        ctx.warning(&format!("The VM was created but couldn't turn on: {message}"));
+    if let Err(why) = &started {
+        ctx.warning(&format!("The VM was created but couldn't turn on: {}", why.message()));
     }
     start_outcome(started)
 }
 
-// What a new machine's start answers; the MCP reads neededGB and freeGB to say how much memory is missing.
-fn start_outcome(started: Result<(), String>) -> Value {
-    match started {
-        Ok(()) => json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }),
-        Err(message) => {
-            let num = |s: &str| s.replace(',', ".").parse::<f64>().ok();
-            let (mut needed, mut free) = (None, None);
-            if let Some(rest) = message.split("needs ").nth(1) {
-                if let Some((a, b)) = rest.split_once(" GB free and there are ") {
-                    needed = num(a);
-                    free = b.split(" GB").next().and_then(num);
-                }
-            }
-            json!({ "started": false, "startError": message, "neededGB": needed, "freeGB": free })
+enum NotStarted {
+    Memory(power::MemoryShort),
+    Other(String),
+}
+
+impl NotStarted {
+    fn message(&self) -> String {
+        match self {
+            NotStarted::Memory(short) => short.to_string(),
+            NotStarted::Other(e) => e.clone(),
         }
     }
+}
+
+impl From<String> for NotStarted {
+    fn from(e: String) -> NotStarted {
+        NotStarted::Other(e)
+    }
+}
+
+// What a new machine's start answers; the MCP reads neededGB and freeGB to say how much memory is missing.
+fn start_outcome(started: Result<(), NotStarted>) -> Value {
+    let short = match &started {
+        Err(NotStarted::Memory(short)) => Some(short),
+        _ => None,
+    };
+    json!({
+        "started": started.is_ok(),
+        "startError": started.as_ref().err().map(NotStarted::message),
+        "neededGB": short.map(|s| s.needed_gb),
+        "freeGB": short.map(|s| s.free_gb),
+    })
 }
 
 fn in_set(param: &str, value: &str, set: &[&str]) -> Result<String, String> {
@@ -1047,17 +1065,16 @@ mod copies {
 
     #[test]
     fn a_start_without_memory_says_how_much_is_needed_and_free() {
-        let message = power::assert_free_memory(1_000_000.0, 0.0).unwrap_err();
-        let v = start_outcome(Err(message.clone()));
+        let short = power::memory_short(1_000_000.0).unwrap();
+        let message = short.to_string();
+        let v = start_outcome(Err(NotStarted::Memory(short)));
         assert_eq!(v["started"], json!(false));
         assert_eq!(v["startError"], json!(message));
         assert!(v["neededGB"].as_f64().is_some_and(|n| n > 999_999.0), "{v}");
         assert!(v["freeGB"].as_f64().is_some_and(|f| f > 0.0 && f < 1_000_000.0), "{v}");
-        let other = start_outcome(Err("HCS failed".into()));
+        let other = start_outcome(Err("HCS failed".to_string().into()));
         assert!(other["neededGB"].is_null() && other["freeGB"].is_null());
         assert_eq!(start_outcome(Ok(())), json!({ "started": true, "startError": null, "neededGB": null, "freeGB": null }));
-        let comma = start_outcome(Err("The VM needs 8,3 GB free and there are 3,6 GB. Close programs.".into()));
-        assert_eq!((comma["neededGB"].as_f64(), comma["freeGB"].as_f64()), (Some(8.3), Some(3.6)));
     }
 
     #[test]

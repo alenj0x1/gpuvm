@@ -1219,7 +1219,7 @@ fn agent_use(reg: &Reg) -> bool {
 }
 
 fn find_reg(name: &str) -> Result<Reg, CmdError> {
-    reg_by_name(name).filter(agent_use).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent machine called '{name}'.") })
+    reg_by_name(name).filter(agent_use).ok_or_else(|| CmdError { code: crate::fault::NO_MACHINE.into(), message: format!("No agent machine called '{name}'.") })
 }
 
 fn targets(name: Option<&str>, connection: Option<&str>) -> Result<Vec<Reg>, CmdError> {
@@ -2608,7 +2608,7 @@ fn invoke(args: &Map<String, Value>, ctx: &Ctx) -> Result<Value, CmdError> {
     // An AI agent's call (its pipe, its side, or a connection) only reaches agent machines; GpuVM's own module reaches
     // every machine through its agent.
     if (ctx.is_agent_pipe() || ctx.is_agent_side() || client.is_some()) && !agent_use(&reg) {
-        return err("not_found", format!("No agent machine called '{name}'."));
+        return err(crate::fault::NO_MACHINE, format!("No agent machine called '{name}'."));
     }
     match client {
         Some(id) => admit(id, &reg.vm_id, &reg.name, ctx)?,
@@ -2756,7 +2756,7 @@ pub fn outbox_file(path: &str, home: Option<&str>) -> Option<String> {
 fn new_offer(name: &str, path: &str, note: &str, client: Option<&str>, ctx: &Ctx) -> Result<Value, CmdError> {
     let reg = reg_by_name(name).ok_or_else(|| CmdError { code: "not_found".into(), message: format!("No agent on '{name}'.") })?;
     if (client.is_some() || ctx.is_agent_side()) && !agent_use(&reg) {
-        return err("not_found", format!("No agent machine called '{name}'."));
+        return err(crate::fault::NO_MACHINE, format!("No agent machine called '{name}'."));
     }
     if let Some(id) = client {
         admit(id, &reg.vm_id, &reg.name, ctx)?;

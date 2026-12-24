@@ -11,7 +11,7 @@ use crate::hcs::machine::{self, Machine};
 use crate::worker::{only, Args, Ctx};
 
 fn not_found(name: &str) -> String {
-    format!("GpuVM was unable to find a virtual machine with name \"{name}\".")
+    crate::fault::not_found(name)
 }
 
 fn load(root: &Path, name: &str) -> Result<Machine, String> {
@@ -37,16 +37,44 @@ fn agent_up(name: &str) -> bool {
     broker::agent(name, "sys.info", json!({}), 10).is_ok()
 }
 
-pub fn assert_free_memory(required_gb: f64, extra_free_gb: f64) -> Result<(), String> {
-    let free = gb(sys::memory().free) + extra_free_gb;
-    if free < required_gb + 0.3 {
-        let need = ((required_gb + 0.3) * 10.0).ceil() / 10.0;
-        let have = (free * 10.0).floor() / 10.0;
-        let message = format!("The VM needs {need:.1} GB free and there are {have:.1} GB. Close programs");
-        let fit = (free - 0.3).floor();
-        return Err(if fit >= 4.0 { format!("{message} or lower its memory to {} GB in Options.", fit as i64) } else { format!("{message}.") });
+/// The PC doesn't have the memory a machine needs free: rounded against it, so the two never read as equal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemoryShort {
+    pub needed_gb: f64,
+    pub free_gb: f64,
+    fits_gb: i64,
+}
+
+impl MemoryShort {
+    fn of(required_gb: f64, free_gb: f64) -> Option<MemoryShort> {
+        (free_gb < required_gb + 0.3).then(|| MemoryShort {
+            needed_gb: ((required_gb + 0.3) * 10.0).ceil() / 10.0,
+            free_gb: (free_gb * 10.0).floor() / 10.0,
+            fits_gb: (free_gb - 0.3).floor() as i64,
+        })
     }
-    Ok(())
+
+    pub fn numbers(&self) -> String {
+        format!("needs {:.1} GB free and there are {:.1} GB", self.needed_gb, self.free_gb)
+    }
+}
+
+impl std::fmt::Display for MemoryShort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "The VM {}. Close programs", self.numbers())?;
+        if self.fits_gb >= 4 { write!(f, " or lower its memory to {} GB in Options.", self.fits_gb) } else { f.write_str(".") }
+    }
+}
+
+pub fn memory_short(required_gb: f64) -> Option<MemoryShort> {
+    MemoryShort::of(required_gb, gb(sys::memory().free))
+}
+
+pub fn assert_free_memory(required_gb: f64, extra_free_gb: f64) -> Result<(), String> {
+    match MemoryShort::of(required_gb, gb(sys::memory().free) + extra_free_gb) {
+        Some(short) => Err(short.to_string()),
+        None => Ok(()),
+    }
 }
 
 // The machine's record follows its isolation setting; a running machine changes network only when it starts again.
@@ -282,6 +310,16 @@ mod tests {
         let id = json!(1);
         let mut out = Vec::new();
         f(&mut Ctx::new(&id, &mut out))
+    }
+
+    #[test]
+    fn a_memory_shortage_never_reads_as_enough_and_advises_less_only_when_it_helps() {
+        let short = MemoryShort::of(8.0, 8.29).unwrap();
+        assert_eq!((short.needed_gb, short.free_gb), (8.3, 8.2));
+        assert_eq!(short.numbers(), "needs 8.3 GB free and there are 8.2 GB");
+        assert_eq!(short.to_string(), "The VM needs 8.3 GB free and there are 8.2 GB. Close programs or lower its memory to 7 GB in Options.");
+        assert_eq!(MemoryShort::of(4.0, 3.65).unwrap().to_string(), "The VM needs 4.3 GB free and there are 3.6 GB. Close programs.");
+        assert_eq!(MemoryShort::of(8.0, 8.31), None);
     }
 
     #[test]

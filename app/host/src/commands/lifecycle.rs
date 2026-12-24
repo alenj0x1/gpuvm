@@ -116,7 +116,7 @@ pub fn remove(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     let name = name_arg(args, "Name")?;
     let root = paths::default_root()?;
     if !paths::valid_name(name) || machine::load(&root, name).is_err() {
-        return Err(format!("GpuVM was unable to find a virtual machine with name \"{name}\"."));
+        return Err(crate::fault::not_found(name));
     }
     state::load(&root, name)?;
     if whatif(args) {
@@ -174,7 +174,7 @@ pub fn rename(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
         return Err(format!("Cannot validate argument on parameter 'NewName'. The argument \"{new_name}\" does not match the \"^[\\w-]{{1,40}}$\" pattern. Supply an argument that matches \"^[\\w-]{{1,40}}$\" and try the command again."));
     }
     let root = paths::default_root()?;
-    let m = machine::load(&root, name).map_err(|_| format!("GpuVM was unable to find a virtual machine with name \"{name}\"."))?;
+    let m = machine::load(&root, name).map_err(|_| crate::fault::not_found(name))?;
     let mut saved = state::load(&root, name)?;
     if new_name == name {
         return list(&serde_json::Map::from_iter([("Name".to_string(), json!(name))]), ctx);
@@ -285,7 +285,7 @@ pub(super) fn sweep(args: &Args, ctx: &mut Ctx, pc: &mut dyn Disposables) -> Res
         if !paths::valid_name(name) {
             return Err(format!("Cannot validate argument on parameter 'Name'. The argument \"{name}\" does not match the \"^[\\w-]{{1,40}}$\" pattern. Supply an argument that matches \"^[\\w-]{{1,40}}$\" and try the command again."));
         }
-        let m = listed.iter().find(|m| m.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("There's no machine called '{name}'."))?;
+        let m = listed.iter().find(|m| m.name.eq_ignore_ascii_case(name)).ok_or_else(|| crate::fault::not_called(name))?;
         if !m.state.as_ref().is_some_and(|s| s["disposable"].is_object()) {
             return Err(format!("'{name}' isn't a disposable machine; it isn't deleted this way."));
         }
