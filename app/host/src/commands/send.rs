@@ -559,6 +559,52 @@ fn reachable(root: &std::path::Path, vm: &str) -> Result<(), String> {
     Ok(())
 }
 
+// Files big enough to go straight to their place instead of into the archive.
+fn goes_direct(e: &Entry) -> bool {
+    !e.dir && e.size >= DIRECT_MIN
+}
+
+/// A big file being read: here, or in the machine it comes from.
+enum Source<'a> {
+    Here(File),
+    Machine(&'a str),
+}
+
+impl Source<'_> {
+    // Fills `piece` from `at`; false when the file no longer has that much.
+    fn read(&mut self, e: &Entry, at: u64, piece: &mut [u8]) -> Result<bool, String> {
+        match self {
+            Source::Here(f) => {
+                f.seek(SeekFrom::Start(at)).map_err(|err| format!("{}: {err}", e.full))?;
+                let mut got = 0;
+                while got < piece.len() {
+                    let n = f.read(&mut piece[got..]).map_err(|err| format!("{}: {err}", e.full))?;
+                    if n == 0 {
+                        break;
+                    }
+                    got += n;
+                }
+                Ok(got == piece.len())
+            }
+            Source::Machine(name) => {
+                let (_, blob) = broker::agent_blob(name, "sys.read", json!({ "path": e.full, "offset": at, "length": piece.len() }), None, 120)?;
+                let Some(blob) = blob.filter(|b| b.len() == piece.len()) else { return Ok(false) };
+                piece.copy_from_slice(&blob);
+                Ok(true)
+            }
+        }
+    }
+}
+
+/// One sending: the machine the files go to and the folder in it, and the machine they come from (this PC without one).
+struct Sending<'a> {
+    vm: &'a str,
+    from: Option<&'a str>,
+    folder: &'a str,
+    id: &'a str,
+    marker: PathBuf,
+}
+
 // The module's Send-GpuVMFile, from this PC or from another running machine (`from`, with paths inside it): the
 // result it gives. A machine's files pass through this process's memory only.
 pub fn send(vm: &str, paths_in: &[String], from: Option<&str>, folder: &str, id: &str, ctx: &mut Ctx) -> Result<Value, String> {
@@ -570,120 +616,38 @@ pub fn send(vm: &str, paths_in: &[String], from: Option<&str>, folder: &str, id:
     if let Some(f) = from {
         reachable(&root, f)?;
     }
-    let marker = inside::transfer_marker(id);
-    let mut receiving: Option<Receiver> = None;
-    let outcome = (|| -> Result<Value, String> {
-        let (entries, skipped) = match from {
-            Some(f) => {
-                ctx.progress(&format!("Measuring in {f}"));
-                guest_entries(f, paths_in)?
-            }
-            None => {
-                ctx.progress("Measuring");
-                host_entries(paths_in)?
-            }
-        };
+    let sending = Sending { vm, from, folder, id, marker: inside::transfer_marker(id) };
+    let mut receiving = None;
+    let outcome = sending.run(paths_in, &mut receiving, ctx);
+    // Still receiving: it failed or was cancelled on the way, and the machine deletes what arrived.
+    if let Some(r) = receiving {
+        let _ = close_receiver(vm, id, &r, folder, true);
+    }
+    let _ = std::fs::remove_file(&sending.marker);
+    outcome
+}
+
+impl Sending<'_> {
+    fn run(&self, paths_in: &[String], receiving: &mut Option<Receiver>, ctx: &mut Ctx) -> Result<Value, String> {
+        let (vm, folder) = (self.vm, self.folder);
+        let (entries, skipped) = self.measure(paths_in, ctx)?;
         let total: u64 = entries.iter().map(|e| e.size).sum();
         let files = entries.iter().filter(|e| !e.dir).count();
-        let r = open_receiver(vm, id, folder)?;
-        let free = r.free;
-        let staging = r.staging.clone();
-        let archive = r.archive.clone();
-        receiving = Some(r);
-        if total as i64 + (512 << 20) > free {
-            return Err(format!("It doesn't fit: it's {} MB and {vm} has {} MB free.", total.div_ceil(1 << 20), free.max(0) >> 20));
+        let r = receiving.insert(open_receiver(vm, self.id, folder)?);
+        if total as i64 + (512 << 20) > r.free {
+            return Err(format!("It doesn't fit: it's {} MB and {vm} has {} MB free.", total.div_ceil(1 << 20), r.free.max(0) >> 20));
         }
-        let (archived, renames) = archive_names(&entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>());
-        if !renames.is_empty() {
-            let map = match archive.rsplit_once('\\') { Some((dir, _)) => format!(r"{dir}\names.json"), None => return Err("Nothing is receiving in the machine.".into()) };
-            let text = serde_json::to_vec(&renames).map_err(|e| e.to_string())?;
-            for (i, piece) in text.chunks(CHUNK).enumerate() {
-                broker::agent_blob(vm, "sys.write", json!({ "path": map, "offset": i * CHUNK }), Some(piece), 120)?;
-            }
-        }
-        let mut pipe = Pipe { vm, archive, offset: 0, buffer: Vec::with_capacity(CHUNK), sent: 0, total: total.max(1), marker: marker.clone(), next: None };
-        let mut big = Vec::new();
-        let mut buf = vec![0u8; CHUNK];
-        for (e, name) in entries.iter().zip(&archived) {
-            if e.dir {
-                pipe.write(&tar_header(name, 0, true), ctx)?;
-                continue;
-            }
-            if e.size >= DIRECT_MIN {
-                big.push((e, name));
-                continue;
-            }
-            if let Some(source) = from {
-                let bytes = guest_file(source, e)?;
-                pipe.write(&tar_header(name, e.size, false), ctx)?;
-                pipe.write(&bytes, ctx)?;
-                let pad = (512 - (e.size % 512)) % 512;
-                pipe.write(&vec![0u8; pad as usize], ctx)?;
-                continue;
-            }
-            pipe.write(&tar_header(name, e.size, false), ctx)?;
-            let mut f = open_file(&e.full, &e.root)?;
-            let mut left = e.size;
-            while left > 0 {
-                let n = f.read(&mut buf[..left.min(CHUNK as u64) as usize]).map_err(|err| format!("{}: {err}", e.full))?;
-                if n == 0 {
-                    break;
-                }
-                pipe.write(&buf[..n], ctx)?;
-                left -= n as u64;
-            }
-            if left != 0 {
-                return Err(format!("{} changed while it was sent; try again.", e.rel));
-            }
-            let pad = (512 - (e.size % 512)) % 512;
-            pipe.write(&vec![0u8; pad as usize], ctx)?;
-        }
-        pipe.write(&[0u8; 1024], ctx)?;
+        let (names, renames) = archive_names(&entries.iter().map(|e| e.rel.as_str()).collect::<Vec<_>>());
+        self.send_renames(&r.archive, &renames)?;
+        let mut pipe = Pipe { vm, archive: r.archive.clone(), offset: 0, buffer: Vec::with_capacity(CHUNK), sent: 0, total: total.max(1), marker: self.marker.clone(), next: None };
+        self.archive(&entries, &names, &mut pipe, ctx)?;
         pipe.flush(ctx)?;
-        for (e, name) in big {
-            let dest = format!(r"{}\{}", staging.trim_end_matches('\\'), name);
-            guest::run(vm, BIG_FILE, &[json!(dest), json!(e.size)], 585)?;
-            let mut f = if from.is_none() { Some(open_file(&e.full, &e.root)?) } else { None };
-            let mut piece = vec![0u8; PIECE as usize];
-            let mut at = 0u64;
-            while at < e.size {
-                if marker.exists() {
-                    return Err(CANCELLED.into());
-                }
-                let want = PIECE.min(e.size - at) as usize;
-                let got = match (&mut f, from) {
-                    (Some(f), _) => {
-                        f.seek(SeekFrom::Start(at)).map_err(|err| format!("{}: {err}", e.full))?;
-                        let mut got = 0;
-                        while got < want {
-                            let n = f.read(&mut piece[got..want]).map_err(|err| format!("{}: {err}", e.full))?;
-                            if n == 0 {
-                                break;
-                            }
-                            got += n;
-                        }
-                        got
-                    }
-                    (None, Some(source)) => {
-                        let (_, blob) = broker::agent_blob(source, "sys.read", json!({ "path": e.full, "offset": at, "length": want }), None, 120)?;
-                        let blob = blob.unwrap_or_default();
-                        let n = blob.len().min(want);
-                        piece[..n].copy_from_slice(&blob[..n]);
-                        if blob.len() == want { want } else { usize::MAX }
-                    }
-                    (None, None) => 0,
-                };
-                if got != want {
-                    return Err(format!("{} changed while it was sent; try again.", e.rel));
-                }
-                broker::agent_blob(vm, "sys.write", json!({ "path": dest, "offset": at }), Some(&piece[..want]), 120)?;
-                pipe.sent += want as u64;
-                pipe.progress(ctx);
-                at += want as u64;
-            }
+        for (e, name) in entries.iter().zip(&names).filter(|(e, _)| goes_direct(e)) {
+            self.send_big(e, &format!(r"{}\{}", r.staging.trim_end_matches('\\'), name), &mut pipe, ctx)?;
         }
+        // Closed for good from here: a machine that couldn't save them isn't asked to cancel too.
         let r = receiving.take().ok_or("Nothing is receiving in the machine.")?;
-        let done = close_receiver(vm, id, &r, folder, false)?;
+        let done = close_receiver(vm, self.id, &r, folder, false)?;
         if !done.ok {
             return Err(format!("The machine couldn't save the files. {}", done.error));
         }
@@ -694,13 +658,97 @@ pub fn send(vm: &str, paths_in: &[String], from: Option<&str>, folder: &str, id:
         if skipped > 0 {
             ctx.warning(&format!("{skipped} links (shortcuts to other folders) were skipped."));
         }
-        Ok(json!({ "name": vm, "from": from.unwrap_or_default(), "folder": folder, "path": done.dest, "items": done.names, "files": files, "bytes": total }))
-    })();
-    if let Some(r) = receiving {
-        let _ = close_receiver(vm, id, &r, folder, true);
+        Ok(json!({ "name": vm, "from": self.from.unwrap_or_default(), "folder": folder, "path": done.dest, "items": done.names, "files": files, "bytes": total }))
     }
-    let _ = std::fs::remove_file(&marker);
-    outcome
+
+    fn measure(&self, paths_in: &[String], ctx: &mut Ctx) -> Result<(Vec<Entry>, usize), String> {
+        match self.from {
+            Some(f) => {
+                ctx.progress(&format!("Measuring in {f}"));
+                guest_entries(f, paths_in)
+            }
+            None => {
+                ctx.progress("Measuring");
+                host_entries(paths_in)
+            }
+        }
+    }
+
+    // The real names of what goes in under a placeholder, next to the archive.
+    fn send_renames(&self, archive: &str, renames: &[Value]) -> Result<(), String> {
+        if renames.is_empty() {
+            return Ok(());
+        }
+        let map = match archive.rsplit_once('\\') { Some((dir, _)) => format!(r"{dir}\names.json"), None => return Err("Nothing is receiving in the machine.".into()) };
+        let text = serde_json::to_vec(renames).map_err(|e| e.to_string())?;
+        for (i, piece) in text.chunks(CHUNK).enumerate() {
+            broker::agent_blob(self.vm, "sys.write", json!({ "path": map, "offset": i * CHUNK }), Some(piece), 120)?;
+        }
+        Ok(())
+    }
+
+    fn archive(&self, entries: &[Entry], names: &[String], pipe: &mut Pipe, ctx: &mut Ctx) -> Result<(), String> {
+        let mut buf = vec![0u8; CHUNK];
+        for (e, name) in entries.iter().zip(names) {
+            if e.dir {
+                pipe.write(&tar_header(name, 0, true), ctx)?;
+                continue;
+            }
+            if goes_direct(e) {
+                continue;
+            }
+            if let Some(source) = self.from {
+                let bytes = guest_file(source, e)?;
+                pipe.write(&tar_header(name, e.size, false), ctx)?;
+                pipe.write(&bytes, ctx)?;
+            } else {
+                pipe.write(&tar_header(name, e.size, false), ctx)?;
+                archive_host_file(e, &mut buf, pipe, ctx)?;
+            }
+            let pad = (512 - (e.size % 512)) % 512;
+            pipe.write(&vec![0u8; pad as usize], ctx)?;
+        }
+        pipe.write(&[0u8; 1024], ctx)
+    }
+
+    fn send_big(&self, e: &Entry, dest: &str, pipe: &mut Pipe, ctx: &mut Ctx) -> Result<(), String> {
+        guest::run(self.vm, BIG_FILE, &[json!(dest), json!(e.size)], 585)?;
+        let mut source = match self.from {
+            Some(name) => Source::Machine(name),
+            None => Source::Here(open_file(&e.full, &e.root)?),
+        };
+        let mut piece = vec![0u8; PIECE as usize];
+        let mut at = 0u64;
+        while at < e.size {
+            if self.marker.exists() {
+                return Err(CANCELLED.into());
+            }
+            let piece = &mut piece[..PIECE.min(e.size - at) as usize];
+            if !source.read(e, at, piece)? {
+                return Err(format!("{} changed while it was sent; try again.", e.rel));
+            }
+            broker::agent_blob(self.vm, "sys.write", json!({ "path": dest, "offset": at }), Some(&*piece), 120)?;
+            pipe.sent += piece.len() as u64;
+            pipe.progress(ctx);
+            at += piece.len() as u64;
+        }
+        Ok(())
+    }
+}
+
+// As many bytes as its header says, or an error: a file that shrank would leave the archive unreadable.
+fn archive_host_file(e: &Entry, buf: &mut [u8], pipe: &mut Pipe, ctx: &mut Ctx) -> Result<(), String> {
+    let mut f = open_file(&e.full, &e.root)?;
+    let mut left = e.size;
+    while left > 0 {
+        let n = f.read(&mut buf[..left.min(CHUNK as u64) as usize]).map_err(|err| format!("{}: {err}", e.full))?;
+        if n == 0 {
+            return Err(format!("{} changed while it was sent; try again.", e.rel));
+        }
+        pipe.write(&buf[..n], ctx)?;
+        left -= n as u64;
+    }
+    Ok(())
 }
 
 pub fn send_file(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -984,6 +1032,45 @@ mod tests {
         assert_eq!(pipe.flush(&mut ctx).unwrap_err(), CANCELLED);
         assert_eq!((pipe.offset, pipe.sent), (0, 0));
         assert!(out.is_empty(), "no progress after the cancel");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn small_files_go_in_the_archive_and_big_ones_are_read_in_pieces() {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let mut ctx = Ctx::new(&id, &mut out);
+        let d = scratch("archive");
+        std::fs::create_dir(d.join("in")).unwrap();
+        std::fs::write(d.join(r"in\a.txt"), "small").unwrap();
+        std::fs::write(d.join(r"in\empty.txt"), "").unwrap();
+        std::fs::File::create(d.join(r"in\big.bin")).unwrap().set_len(DIRECT_MIN).unwrap();
+        let sending = Sending { vm: "no-such-machine", from: None, folder: "Received", id: "0123abcd", marker: d.join("x.cancel") };
+        let (mut entries, _) = sending.measure(&[d.join("in").display().to_string()], &mut ctx).unwrap();
+        let names: Vec<String> = entries.iter().map(|e| e.rel.clone()).collect();
+        // Less than one piece in all: nothing is sent to the machine until the last flush.
+        let pipe = || Pipe { vm: "no-such-machine", archive: "a.tar".into(), offset: 0, buffer: Vec::new(), sent: 0, total: 1, marker: d.join("x.cancel"), next: None };
+        let mut p = pipe();
+        sending.archive(&entries, &names, &mut p, &mut ctx).unwrap();
+        assert_eq!((p.offset, p.buffer.len() % 512), (0, 0));
+        std::fs::write(d.join("t.tar"), &p.buffer).unwrap();
+        std::fs::create_dir(d.join("x")).unwrap();
+        assert!(std::process::Command::new(paths::system32().join("tar.exe")).arg("-x").arg("-f").arg(d.join("t.tar")).arg("-C").arg(d.join("x")).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(d.join(r"x\in\a.txt")).unwrap(), "small");
+        assert_eq!(std::fs::read(d.join(r"x\in\empty.txt")).unwrap(), b"");
+        assert!(!d.join(r"x\in\big.bin").exists(), "it goes straight to its place");
+
+        let big = entries.iter().position(|e| goes_direct(e)).unwrap();
+        let mut source = Source::Here(open_file(&entries[big].full, &entries[big].root).unwrap());
+        let mut piece = vec![1u8; 1024];
+        assert_eq!(source.read(&entries[big], DIRECT_MIN - 1024, &mut piece), Ok(true));
+        assert!(piece.iter().all(|b| *b == 0));
+        assert_eq!(source.read(&entries[big], DIRECT_MIN - 1023, &mut piece), Ok(false), "the file ends before the piece does");
+
+        let small = entries.iter().position(|e| e.rel.ends_with("a.txt")).unwrap();
+        entries[small].size += 1;
+        assert_eq!(sending.archive(&entries, &names, &mut pipe(), &mut ctx).unwrap_err(), r"in\a.txt changed while it was sent; try again.");
+        drop(source);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
