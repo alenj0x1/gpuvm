@@ -33,6 +33,7 @@ pub const FVE_E_NOT_ACTIVATED: u32 = 0x8031_0008;
 pub const ENCRYPTION_XTS_AES_256: u32 = 7;
 pub const PROTECTOR_NUMERICAL_PASSWORD: u32 = 3;
 pub const PROTECTOR_PASSPHRASE: u32 = 8;
+const E_POINTER: u32 = 0x8000_4003;
 const CONVERSION_FLAG_USED_SPACE_ONLY: u32 = 1;
 // PrepareVolumeEx: software encryption (never a drive's own hardware encryption) of used space only.
 const INIT_SOFTWARE_USED_SPACE: u32 = 1 | 256;
@@ -74,9 +75,18 @@ fn check(what: &str, hr: HRESULT) -> Result<()> {
     if hr < 0 { fail(what, hr as u32) } else { Ok(()) }
 }
 
+/// A COM object, released when dropped; never null.
 struct Com(*mut c_void);
 
 impl Com {
+    /// The object a call that succeeded gave. Without one it failed too: a null isn't an object to call.
+    ///
+    /// # Safety
+    /// `p` is null, or a COM object with a reference that is the caller's to release.
+    unsafe fn own(what: &str, p: *mut c_void) -> Result<Com> {
+        if p.is_null() { fail(what, E_POINTER) } else { Ok(Com(p)) }
+    }
+
     unsafe fn method<F: Copy>(&self, index: usize) -> F {
         let vtbl = *(self.0 as *const *const usize);
         std::mem::transmute_copy(&*vtbl.add(index))
@@ -85,11 +95,9 @@ impl Com {
 
 impl Drop for Com {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let release: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(2);
-                release(self.0);
-            }
+        unsafe {
+            let release: unsafe extern "system" fn(*mut c_void) -> u32 = self.method(2);
+            release(self.0);
         }
     }
 }
@@ -266,18 +274,18 @@ impl Fve {
         unsafe {
             let mut p = std::ptr::null_mut();
             check("connect (WMI locator)", CoCreateInstance(&CLSID_WBEM_LOCATOR, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_IWBEM_LOCATOR, &mut p))?;
-            let locator = Com(p);
+            let locator = Com::own("connect (WMI locator)", p)?;
             let connect: unsafe extern "system" fn(*mut c_void, BSTR, BSTR, BSTR, BSTR, i32, BSTR, *mut c_void, *mut *mut c_void) -> HRESULT = locator.method(3);
             let ns = Bstr::new(NAMESPACE);
             let mut svc = std::ptr::null_mut();
             check("connect (namespace)", connect(locator.0, ns.0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut svc))?;
-            let services = Com(svc);
+            let services = Com::own("connect (namespace)", svc)?;
             secure(&services, "connect (security)")?;
             let get_object: unsafe extern "system" fn(*mut c_void, BSTR, i32, *mut c_void, *mut *mut c_void, *mut c_void) -> HRESULT = services.method(6);
             let class_name = Bstr::new(CLASS);
             let mut cls = std::ptr::null_mut();
             check("connect (class)", get_object(services.0, class_name.0, 0, std::ptr::null_mut(), &mut cls, std::ptr::null_mut()))?;
-            Ok(Fve { services, class: Com(cls), _thread: thread })
+            Ok(Fve { services, class: Com::own("connect (class)", cls)?, _thread: thread })
         }
     }
 
@@ -288,7 +296,7 @@ impl Fve {
             let (lang, query) = (Bstr::new("WQL"), Bstr::new(&format!("SELECT * FROM {CLASS}")));
             let mut e = std::ptr::null_mut();
             check("list volumes", exec(self.services.0, lang.0, query.0, WBEM_FLAG_FORWARD_ONLY_RETURN_IMMEDIATELY, std::ptr::null_mut(), &mut e))?;
-            let en = Com(e);
+            let en = Com::own("list volumes", e)?;
             secure(&en, "list volumes (security)")?;
             let next: unsafe extern "system" fn(*mut c_void, i32, u32, *mut *mut c_void, *mut u32) -> HRESULT = en.method(4);
             loop {
@@ -300,7 +308,7 @@ impl Fve {
                 if n == 0 {
                     return Ok(None);
                 }
-                let item = Out(Com(obj));
+                let item = Out(Com::own("list volumes", obj)?);
                 let id = item.get("DeviceID").as_string().unwrap_or_default();
                 if id.eq_ignore_ascii_case(device) {
                     let path = item.get("__PATH").as_string().unwrap_or_default();
@@ -322,11 +330,13 @@ impl Volume<'_> {
                 let get_method: unsafe extern "system" fn(*mut c_void, *const u16, i32, *mut *mut c_void, *mut *mut c_void) -> HRESULT = self.fve.class.method(19);
                 let (mut sig_in, mut sig_out) = (std::ptr::null_mut(), std::ptr::null_mut());
                 check(method, get_method(self.fve.class.0, wide(method).as_ptr(), 0, &mut sig_in, &mut sig_out))?;
-                let (sig_in, _sig_out) = (Com(sig_in), Com(sig_out));
+                // A method that gives nothing back has no second signature.
+                let _sig_out = Com::own(method, sig_out);
+                let sig_in = Com::own(method, sig_in)?;
                 let spawn: unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> HRESULT = sig_in.method(15);
                 let mut inst = std::ptr::null_mut();
                 check(method, spawn(sig_in.0, 0, &mut inst))?;
-                let inst = Com(inst);
+                let inst = Com::own(method, inst)?;
                 let put: unsafe extern "system" fn(*mut c_void, *const u16, i32, *const Var, i32) -> HRESULT = inst.method(5);
                 for (name, value) in inputs {
                     check(method, put(inst.0, wide(name).as_ptr(), 0, value, 0))?;
@@ -338,7 +348,7 @@ impl Volume<'_> {
             let mut out = std::ptr::null_mut();
             let in_ptr = params.as_ref().map_or(std::ptr::null_mut(), |p| p.0);
             check(method, exec(self.fve.services.0, path.0, name.0, 0, std::ptr::null_mut(), in_ptr, &mut out, std::ptr::null_mut()))?;
-            let out = Out(Com(out));
+            let out = Out(Com::own(method, out)?);
             match out.get("ReturnValue").as_u32() {
                 Some(0) => Ok(out),
                 Some(code) => fail(method, code),
@@ -426,6 +436,13 @@ mod tests {
             assert_eq!(text, said);
             assert!(text.capacity() >= said.encode_utf16().count() * 3, "it never moved to a larger place");
         }
+    }
+
+    #[test]
+    fn a_call_that_gives_no_object_failed() {
+        // SAFETY: a null is allowed.
+        let none = unsafe { Com::own("Lock", std::ptr::null_mut()) };
+        assert_eq!(none.err(), Some(FveError { what: "Lock".into(), code: E_POINTER }));
     }
 
     #[test]
