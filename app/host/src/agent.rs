@@ -154,9 +154,10 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     let h = unsafe {
         CreateFileW(crate::win::wide_path(&temp).as_ptr(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())
     };
+    let error = (h == INVALID_HANDLE_VALUE).then(|| crate::win::last_error("CreateFileW secret"));
     unsafe { LocalFree(sd) };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(crate::win::last_error("CreateFileW secret"));
+    if let Some(e) = error {
+        return Err(e);
     }
     let mut file = unsafe { <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(h) };
     let written = file.write_all(&protected).and_then(|_| file.sync_all());
