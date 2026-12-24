@@ -2,9 +2,9 @@
 use crate::capture::CallResult;
 use crate::proto::{hex, sha256};
 use crate::util::{wide, wstr};
+use crate::win::Owned;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::core::PCWSTR;
@@ -71,6 +71,7 @@ pub fn resolve(input: &str) -> Result<PathBuf, Fail> {
         }
         out.push(c);
         let w = wide(&out.to_string_lossy());
+        // SAFETY: a NUL-terminated path that outlives the call.
         let a = unsafe { GetFileAttributesW(PCWSTR(w.as_ptr())) };
         if a != INVALID_FILE_ATTRIBUTES && a & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
             return Err(("denied", format!("{} is a link: links aren't followed", out.display())));
@@ -79,10 +80,11 @@ pub fn resolve(input: &str) -> Result<PathBuf, Fail> {
     Ok(out)
 }
 
-fn open_checked(p: &Path, access: u32, disposition: FILE_CREATION_DISPOSITION, dir: bool) -> Result<(OwnedHandle, BY_HANDLE_FILE_INFORMATION, bool), Fail> {
+fn open_checked(p: &Path, access: u32, disposition: FILE_CREATION_DISPOSITION, dir: bool) -> Result<(Owned, BY_HANDLE_FILE_INFORMATION, bool), Fail> {
     let root = root()?;
     let w = wide(&p.to_string_lossy());
     let flags = FILE_FLAG_OPEN_REPARSE_POINT | if dir { FILE_FLAG_BACKUP_SEMANTICS } else { FILE_FLAGS_AND_ATTRIBUTES(0) };
+    // SAFETY: a NUL-terminated path that outlives the call.
     let h = unsafe { CreateFileW(PCWSTR(w.as_ptr()), access, FILE_SHARE_READ, None, disposition, flags, None) }.map_err(|e| {
         let code = (e.code().0 & 0xffff) as u32;
         match code {
@@ -91,13 +93,16 @@ fn open_checked(p: &Path, access: u32, disposition: FILE_CREATION_DISPOSITION, d
             _ => ("internal", format!("{}: {e}", p.display())),
         }
     })?;
+    // SAFETY: no arguments. Nothing was called since CreateFileW, which says here whether the file was there.
     let created = disposition == OPEN_ALWAYS && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
-    let h = unsafe { OwnedHandle::from_raw_handle(h.0 as _) };
-    let raw = HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&h) as _);
+    // SAFETY: the handle CreateFileW just opened for this caller to close.
+    let h = unsafe { Owned::own(h) };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(raw, &mut info) }.map_err(|e| ("internal", e.to_string()))?;
+    // SAFETY: an open file and a structure that outlives the call.
+    unsafe { GetFileInformationByHandle(h.raw(), &mut info) }.map_err(|e| ("internal", e.to_string()))?;
     let mut buf = [0u16; 1024];
-    let n = unsafe { GetFinalPathNameByHandleW(raw, &mut buf, FILE_NAME_NORMALIZED) } as usize;
+    // SAFETY: an open file and a buffer passed with its length; it answers a longer one when the path doesn't fit.
+    let n = unsafe { GetFinalPathNameByHandleW(h.raw(), &mut buf, FILE_NAME_NORMALIZED) } as usize;
     let fin = wstr(&buf[..n.min(buf.len())]);
     let fin = fin.strip_prefix("\\\\?\\").unwrap_or(&fin).to_lowercase();
     let rl = lower(root);
@@ -113,9 +118,8 @@ fn open_checked(p: &Path, access: u32, disposition: FILE_CREATION_DISPOSITION, d
     if let Some(why) = bad {
         if created {
             let d = FILE_DISPOSITION_INFO { DeleteFile: true };
-            unsafe {
-                let _ = SetFileInformationByHandle(raw, FileDispositionInfo, &d as *const _ as *const _, std::mem::size_of_val(&d) as u32);
-            }
+            // SAFETY: an open file and the structure this class takes, with its size.
+            let _ = unsafe { SetFileInformationByHandle(h.raw(), FileDispositionInfo, (&raw const d).cast(), std::mem::size_of_val(&d) as u32) };
         }
         return Err(("denied", format!("{} {why}", p.display())));
     }
@@ -134,34 +138,35 @@ pub fn list(p: &Value) -> CallResult {
     let mut entries = Vec::new();
     let mut bytes = 0usize;
     let mut truncated = false;
-    unsafe {
-        let mut d = WIN32_FIND_DATAW::default();
-        let h = FindFirstFileExW(PCWSTR(pat.as_ptr()), FindExInfoBasic, &mut d as *mut _ as *mut _, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH)
-            .map_err(|e| ("not_found", format!("{}: {e}", path.display())))?;
-        loop {
-            let name = wstr(&d.cFileName);
-            if name != "." && name != ".." {
-                if entries.len() >= 2000 || bytes > 56 * 1024 {
-                    truncated = true;
-                    break;
-                }
-                let e = json!({
-                    "name": name,
-                    "dir": d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
-                    "size": ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64,
-                    "mtime": filetime_ms(d.ftLastWriteTime),
-                    "link": d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
-                    "hidden": d.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN.0 != 0,
-                });
-                bytes += e.to_string().len() + 1;
-                entries.push(e);
-            }
-            if FindNextFileW(h, &mut d).is_err() {
+    let mut d = WIN32_FIND_DATAW::default();
+    // SAFETY: a NUL-terminated pattern and the structure this level writes; both outlive the call.
+    let h = unsafe { FindFirstFileExW(PCWSTR(pat.as_ptr()), FindExInfoBasic, (&raw mut d).cast(), FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH) }
+        .map_err(|e| ("not_found", format!("{}: {e}", path.display())))?;
+    loop {
+        let name = wstr(&d.cFileName);
+        if name != "." && name != ".." {
+            if entries.len() >= 2000 || bytes > 56 * 1024 {
+                truncated = true;
                 break;
             }
+            let e = json!({
+                "name": name,
+                "dir": d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
+                "size": ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64,
+                "mtime": filetime_ms(d.ftLastWriteTime),
+                "link": d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0,
+                "hidden": d.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN.0 != 0,
+            });
+            bytes += e.to_string().len() + 1;
+            entries.push(e);
         }
-        let _ = FindClose(h);
+        // SAFETY: an open search and a structure that outlives the call.
+        if unsafe { FindNextFileW(h, &mut d) }.is_err() {
+            break;
+        }
     }
+    // SAFETY: the search opened above, closed once: the loop never returns.
+    let _ = unsafe { FindClose(h) };
     // the folder may have been swapped for a link while listing by name: check again
     open_checked(&path, FILE_LIST_DIRECTORY.0, OPEN_EXISTING, true)?;
     Ok((json!({"path": path.to_string_lossy(), "entries": entries, "truncated": truncated}), None))

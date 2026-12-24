@@ -28,6 +28,7 @@ fn key(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 }
 
 fn send(inputs: &[INPUT]) -> Result<(), Fail> {
+    // SAFETY: a slice passed with its length and the size of its items.
     let n = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
     if n as usize != inputs.len() {
         return Err(("internal", format!("SendInput sent {n} of {} events", inputs.len())));
@@ -49,18 +50,18 @@ struct Mapper {
 impl Mapper {
     fn new() -> Result<Mapper, Fail> {
         let r = output_rect().ok_or(("internal", "no display".to_string()))?;
-        unsafe {
-            Ok(Mapper {
-                ox: r.left,
-                oy: r.top,
-                w: r.right - r.left,
-                h: r.bottom - r.top,
-                vx: GetSystemMetrics(SM_XVIRTUALSCREEN),
-                vy: GetSystemMetrics(SM_YVIRTUALSCREEN),
-                vw: GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
-                vh: GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
-            })
-        }
+        // SAFETY: a plain value.
+        let metric = |i| unsafe { GetSystemMetrics(i) };
+        Ok(Mapper {
+            ox: r.left,
+            oy: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+            vx: metric(SM_XVIRTUALSCREEN),
+            vy: metric(SM_YVIRTUALSCREEN),
+            vw: metric(SM_CXVIRTUALSCREEN).max(2),
+            vh: metric(SM_CYVIRTUALSCREEN).max(2),
+        })
     }
     fn point(&self, a: &Value, kx: &str, ky: &str) -> Result<POINT, Fail> {
         let x = a[kx].as_f64().ok_or(("bad_request", format!("{kx} is required")))?;
@@ -88,6 +89,7 @@ fn precheck(points: &[POINT]) -> Result<(), Fail> {
     }
     let mut seen: Vec<HWND> = Vec::new();
     for p in points {
+        // SAFETY: plain values; where there is no window both answer null.
         let h = unsafe { GetAncestor(WindowFromPoint(*p), GA_ROOT) };
         if h.0.is_null() || seen.contains(&h) {
             continue;
@@ -138,6 +140,7 @@ fn vk_of(name: &str) -> Result<u16, Fail> {
         s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => VIRTUAL_KEY(s.to_ascii_uppercase().as_bytes()[0] as u16),
         s if s.chars().count() == 1 => {
             let c = s.encode_utf16().next().unwrap();
+            // SAFETY: a plain value.
             let r = unsafe { VkKeyScanW(c) };
             if r == -1 {
                 return Err(("bad_request", format!("no key types '{s}' on this keyboard layout")));
@@ -155,6 +158,7 @@ fn combo(keys: &str) -> Result<Vec<INPUT>, Fail> {
         return Err(("bad_request", "keys is 1 to 5 keys joined by '+', e.g. ctrl+shift+end".into()));
     }
     let mk = |vk: u16, up: bool| {
+        // SAFETY: plain values.
         let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
         let mut f = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
         if ext(vk) {

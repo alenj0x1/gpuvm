@@ -1,6 +1,7 @@
 //! Chromium builds its accessibility tree only after the first query, so Chromium windows are queried twice.
 use crate::capture::{output_rect, CallResult};
 use crate::state::*;
+use crate::win::each_window;
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -19,9 +20,11 @@ fn automation() -> Result<IUIAutomation, (&'static str, String)> {
         if let Some(x) = a.borrow().as_ref() {
             return Ok(x.clone());
         }
+        // SAFETY: a class of Windows' own, on a thread whose lane started COM; the reference it answers is `x`'s.
         let x: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }.map_err(|e| ("internal", format!("UI Automation: {e}")))?;
         // don't let one hung app block the helper for long
         if let Ok(x2) = windows::core::Interface::cast::<IUIAutomation2>(&x) {
+            // SAFETY: plain values, to an object `x2` holds.
             unsafe {
                 let _ = x2.SetConnectionTimeout(2000);
                 let _ = x2.SetTransactionTimeout(10000);
@@ -62,7 +65,16 @@ const PATTERNS: [(UIA_PROPERTY_ID, &str); 6] = [
 ];
 
 fn cached_bool(e: &IUIAutomationElement, id: UIA_PROPERTY_ID) -> bool {
-    unsafe { e.GetCachedPropertyValue(id).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false) }
+    // SAFETY: a plain value, to an object `e` holds; the answer frees itself.
+    unsafe { e.GetCachedPropertyValue(id) }.ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false)
+}
+
+fn cached_children(e: &IUIAutomationElement) -> Vec<IUIAutomationElement> {
+    // SAFETY: plain values, to objects this function holds; each child is a reference of its own.
+    unsafe {
+        let Ok(kids) = e.GetCachedChildren() else { return Vec::new() };
+        (0..kids.Length().unwrap_or(0)).filter_map(|i| kids.GetElement(i).ok()).collect()
+    }
 }
 
 struct Walk {
@@ -78,15 +90,16 @@ struct Walk {
     oy: i32,
 }
 
-unsafe fn walk(e: &IUIAutomationElement, depth: usize, w: &mut Walk) {
+fn walk(e: &IUIAutomationElement, depth: usize, w: &mut Walk) {
     w.total += 1;
     if depth > 60 {
         return;
     }
-    let ct = e.CachedControlType().map(|c| c.0).unwrap_or(0);
-    let r = role(ct);
-    let rect = e.CachedBoundingRectangle().unwrap_or_default();
-    let off = e.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(true);
+    // SAFETY: no arguments, to an object `e` holds.
+    let (ct, rect, off) = unsafe { (e.CachedControlType(), e.CachedBoundingRectangle(), e.CachedIsOffscreen()) };
+    let r = role(ct.map(|c| c.0).unwrap_or(0));
+    let rect = rect.unwrap_or_default();
+    let off = off.map(|b| b.as_bool()).unwrap_or(true);
     let visible = !off && rect.right > rect.left && rect.bottom > rect.top;
     let patterns: Vec<&str> = PATTERNS.iter().filter(|(id, _)| cached_bool(e, *id)).map(|(_, n)| *n).collect();
     let interactive = interactive_role(r) || patterns.iter().any(|p| *p != "scroll");
@@ -94,11 +107,13 @@ unsafe fn walk(e: &IUIAutomationElement, depth: usize, w: &mut Walk) {
         if w.nodes.len() >= w.max || w.bytes > 56 * 1024 {
             w.truncated = true;
         } else {
-            let name: String = e.CachedName().map(|b| b.to_string()).unwrap_or_default().chars().take(120).collect();
+            // SAFETY: the same; the text frees itself.
+            let (name, enabled) = unsafe { (e.CachedName(), e.CachedIsEnabled()) };
+            let name: String = name.map(|b| b.to_string()).unwrap_or_default().chars().take(120).collect();
             let n = json!({
                 "id": w.elems.len(), "role": r, "name": name,
                 "bbox": [rect.left - w.ox, rect.top - w.oy, rect.right - rect.left, rect.bottom - rect.top],
-                "enabled": e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+                "enabled": enabled.map(|b| b.as_bool()).unwrap_or(false),
                 "patterns": patterns,
             });
             w.bytes += n.to_string().len() + 1;
@@ -106,42 +121,51 @@ unsafe fn walk(e: &IUIAutomationElement, depth: usize, w: &mut Walk) {
             w.elems.push(e.clone());
         }
     }
-    if let Ok(kids) = e.GetCachedChildren() {
-        for i in 0..kids.Length().unwrap_or(0) {
-            if let Ok(k) = kids.GetElement(i) {
-                walk(&k, depth + 1, w);
-            }
-        }
+    for k in cached_children(e) {
+        walk(&k, depth + 1, w);
     }
 }
 
 /// Open menus and popups live in their own top-level windows, outside the window in front.
 fn popups(fg: windows::Win32::Foundation::HWND) -> Vec<windows::Win32::Foundation::HWND> {
-    use windows::Win32::Foundation::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
-    struct Ctx { fg: HWND, pid: u32, out: Vec<HWND> }
-    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
-        let c = &mut *(l.0 as *mut Ctx);
-        if h == c.fg || !IsWindowVisible(h).as_bool() || c.out.len() >= 8 {
-            return TRUE;
+    let fg_pid = window_pid(fg);
+    let mut out = Vec::new();
+    each_window(|h| {
+        if h == fg || !window_visible(h) || out.len() >= 8 {
+            return;
         }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        let style = GetWindowLongW(h, GWL_STYLE) as u32;
-        let owned = GetWindow(h, GW_OWNER).map_or(false, |o| o == c.fg);
+        // SAFETY: plain values; a window that is gone answers zero and an error.
+        let (style, owner) = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32, GetWindow(h, GW_OWNER)) };
+        let owned = owner.is_ok_and(|o| o == fg);
         let menu = window_class(h) == "#32768";
-        let popup = pid == c.pid && style & WS_POPUP.0 != 0;
+        let popup = window_pid(h) == fg_pid && style & WS_POPUP.0 != 0;
         if (menu || owned || popup) && window_block(h).0.is_none() {
-            c.out.push(h);
+            out.push(h);
         }
-        TRUE
-    }
-    let mut c = Ctx { fg, pid: 0, out: vec![] };
+    });
+    out
+}
+
+/// What is read of each element, all in one call to the program that has it.
+fn cache_request(auto: &IUIAutomation) -> windows::core::Result<IUIAutomationCacheRequest> {
+    // SAFETY: plain values and objects this function holds.
     unsafe {
-        GetWindowThreadProcessId(fg, Some(&mut c.pid));
-        let _ = EnumWindows(Some(each), LPARAM(&mut c as *mut Ctx as isize));
+        let cr = auto.CreateCacheRequest()?;
+        for id in [UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_ProcessIdPropertyId]
+            .into_iter()
+            .chain(PATTERNS.iter().map(|(id, _)| *id))
+        {
+            let _ = cr.AddProperty(id);
+        }
+        let _ = cr.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Descendants.0));
+        if let Ok(c) = auto.ControlViewCondition() {
+            let _ = cr.SetTreeFilter(&c);
+        }
+        // Full mode: the cached elements stay usable for ui.invoke
+        let _ = cr.SetAutomationElementMode(AutomationElementMode_Full);
+        Ok(cr)
     }
-    c.out
 }
 
 pub fn ui_tree(p: &Value) -> CallResult {
@@ -184,47 +208,31 @@ pub fn ui_tree(p: &Value) -> CallResult {
             }
         });
     let mut queries = 0;
-    unsafe {
-        let cr = auto.CreateCacheRequest().map_err(|e| ("internal", e.to_string()))?;
-        for id in [UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_ProcessIdPropertyId]
-            .into_iter()
-            .chain(PATTERNS.iter().map(|(id, _)| *id))
-        {
-            let _ = cr.AddProperty(id);
+    let cr = cache_request(&auto).map_err(|e| ("internal", e.to_string()))?;
+    // SAFETY: a window, or the number of one that is gone, which is refused, and objects held until the end.
+    let query = |h| unsafe { auto.ElementFromHandleBuildCache(h, &cr) };
+    let mut root = None;
+    let mut first_total = 0;
+    for _ in 0..if twice { 2 } else { 1 } {
+        queries += 1;
+        let r = query(f.hwnd).map_err(|e| ("internal", format!("UI Automation: {e}")))?;
+        let mut n = 0usize;
+        fn count(e: &IUIAutomationElement, n: &mut usize) {
+            *n += 1;
+            for c in cached_children(e) {
+                count(&c, n);
+            }
         }
-        let _ = cr.SetTreeScope(TreeScope(TreeScope_Element.0 | TreeScope_Descendants.0));
-        if let Ok(c) = auto.ControlViewCondition() {
-            let _ = cr.SetTreeFilter(&c);
-        }
-        // Full mode: the cached elements stay usable for ui.invoke
-        let _ = cr.SetAutomationElementMode(AutomationElementMode_Full);
-        let mut root = None;
-        let mut first_total = 0;
-        for _ in 0..if twice { 2 } else { 1 } {
+        count(&r, &mut n);
+        first_total = first_total.max(n);
+        root = Some(r);
+    }
+    let _ = first_total;
+    walk(root.as_ref().unwrap(), 0, &mut w);
+    for h in popups(f.hwnd) {
+        if let Ok(r) = query(h) {
             queries += 1;
-            let r = auto.ElementFromHandleBuildCache(f.hwnd, &cr).map_err(|e| ("internal", format!("UI Automation: {e}")))?;
-            let mut n = 0usize;
-            fn count(e: &IUIAutomationElement, n: &mut usize) {
-                *n += 1;
-                if let Ok(k) = unsafe { e.GetCachedChildren() } {
-                    for i in 0..unsafe { k.Length() }.unwrap_or(0) {
-                        if let Ok(c) = unsafe { k.GetElement(i) } {
-                            count(&c, n);
-                        }
-                    }
-                }
-            }
-            count(&r, &mut n);
-            first_total = first_total.max(n);
-            root = Some(r);
-        }
-        let _ = first_total;
-        walk(root.as_ref().unwrap(), 0, &mut w);
-        for h in popups(f.hwnd) {
-            if let Ok(r) = auto.ElementFromHandleBuildCache(h, &cr) {
-                queries += 1;
-                walk(&r, 0, &mut w);
-            }
+            walk(&r, 0, &mut w);
         }
     }
     let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -236,6 +244,12 @@ pub fn ui_tree(p: &Value) -> CallResult {
     ))
 }
 
+/// What an element can do, if it can.
+fn pattern<T: windows::core::Interface>(e: &IUIAutomationElement, id: UIA_PATTERN_ID, what: &str) -> Result<T, (&'static str, String)> {
+    // SAFETY: a plain value, to an object `e` holds; the answer is asked for as a T, so any other object is an error.
+    unsafe { e.GetCurrentPatternAs::<T>(id) }.map_err(|_| ("bad_request", format!("this element has no {what} pattern")))
+}
+
 pub fn ui_invoke(p: &Value) -> CallResult {
     let id = p["id"].as_u64().ok_or(("bad_request", "id is required".to_string()))? as usize;
     let action = p["action"].as_str().unwrap_or("invoke");
@@ -244,32 +258,32 @@ pub fn ui_invoke(p: &Value) -> CallResult {
     if desk != "default" {
         return Err(("secure_desktop", format!("the input desktop is {desk}: only the person can act there")));
     }
+    // SAFETY: no arguments, to an object `e` holds.
+    let pid = unsafe { e.CachedProcessId() }.unwrap_or(0) as u32;
+    let info = crate::token::process_info(pid);
+    if info.integrity.map_or(true, |il| il > own_integrity()) {
+        return Err(("blocked_elevated", format!("the element belongs to {} that runs elevated", info.image)));
+    }
+    // SAFETY: each call is to an object held until it returns (`e`, or the pattern just asked for), with plain values
+    // or a text that outlives it.
     unsafe {
-        let pid = e.CachedProcessId().unwrap_or(0) as u32;
-        let info = crate::token::process_info(pid);
-        if info.integrity.map_or(true, |il| il > own_integrity()) {
-            return Err(("blocked_elevated", format!("the element belongs to {} that runs elevated", info.image)));
-        }
-        let gone = |e: windows::core::Error| ("not_found", format!("the element is gone or refused: {e}"));
-        let no = |what: &str| ("bad_request", format!("this element has no {what} pattern"));
         match action {
-            "invoke" => e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).map_err(|_| no("invoke"))?.Invoke().map_err(gone)?,
-            "toggle" => e.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId).map_err(|_| no("toggle"))?.Toggle().map_err(gone)?,
-            "select" => e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).map_err(|_| no("selection item"))?.Select().map_err(gone)?,
-            "expand" | "collapse" => {
-                let x = e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).map_err(|_| no("expand/collapse"))?;
-                if action == "expand" { x.Expand() } else { x.Collapse() }.map_err(gone)?
-            }
+            "invoke" => pattern::<IUIAutomationInvokePattern>(&e, UIA_InvokePatternId, "invoke")?.Invoke(),
+            "toggle" => pattern::<IUIAutomationTogglePattern>(&e, UIA_TogglePatternId, "toggle")?.Toggle(),
+            "select" => pattern::<IUIAutomationSelectionItemPattern>(&e, UIA_SelectionItemPatternId, "selection item")?.Select(),
+            "expand" => pattern::<IUIAutomationExpandCollapsePattern>(&e, UIA_ExpandCollapsePatternId, "expand/collapse")?.Expand(),
+            "collapse" => pattern::<IUIAutomationExpandCollapsePattern>(&e, UIA_ExpandCollapsePatternId, "expand/collapse")?.Collapse(),
             "setValue" => {
                 let v = p["value"].as_str().ok_or(("bad_request", "value is required".to_string()))?;
                 if v.chars().count() > 10_000 {
                     return Err(("too_large", "value takes at most 10000 characters".into()));
                 }
-                e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_| no("value"))?.SetValue(&BSTR::from(v)).map_err(gone)?
+                pattern::<IUIAutomationValuePattern>(&e, UIA_ValuePatternId, "value")?.SetValue(&BSTR::from(v))
             }
-            "focus" => e.SetFocus().map_err(gone)?,
+            "focus" => e.SetFocus(),
             a => return Err(("bad_request", format!("unknown action '{a}'"))),
         }
     }
+    .map_err(|e| ("not_found", format!("the element is gone or refused: {e}")))?;
     Ok((json!({}), None))
 }

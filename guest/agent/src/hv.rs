@@ -35,56 +35,73 @@ pub fn parse_guid(s: &str) -> Option<GUID> {
 
 fn startup() {
     static S: Once = Once::new();
-    S.call_once(|| unsafe {
+    S.call_once(|| {
         let mut d = WSADATA::default();
-        WSAStartup(0x0202, &mut d);
+        // SAFETY: writes one structure, which outlives the call. It is never undone: sockets work until the process ends.
+        unsafe { WSAStartup(0x0202, &mut d) };
     });
 }
 
+/// This thread's last socket error: dropping a socket or any other call in between can change it.
 fn last() -> io::Error {
-    io::Error::from_raw_os_error(unsafe { WSAGetLastError().0 })
+    // SAFETY: no arguments.
+    io::Error::from_raw_os_error(unsafe { WSAGetLastError() }.0)
 }
 
-pub struct HvStream(SOCKET);
+const ADDRESS_LEN: i32 = std::mem::size_of::<SockaddrHv>() as i32;
 
-unsafe impl Send for HvStream {}
-unsafe impl Sync for HvStream {}
+/// A Hyper-V socket, closed when dropped. Any of its calls can be made from several threads at once.
+struct Socket(SOCKET);
 
-impl Drop for HvStream {
-    fn drop(&mut self) {
-        unsafe {
-            closesocket(self.0);
-        }
+impl Socket {
+    fn new() -> io::Result<Socket> {
+        startup();
+        // SAFETY: plain values; the socket is owned from here on.
+        unsafe { socket(AF_HYPERV as i32, SOCK_STREAM, HV_PROTOCOL_RAW) }.map(Socket).map_err(|_| last())
+    }
+
+    fn set(&self, level: i32, option: i32, value: u32) {
+        // SAFETY: an open socket and an option's bytes, passed with their length.
+        unsafe { setsockopt(self.0, level, option, Some(&value.to_le_bytes())) };
+    }
+
+    fn shutdown(&self, how: WINSOCK_SHUTDOWN_HOW) {
+        // SAFETY: an open socket.
+        unsafe { shutdown(self.0, how) };
     }
 }
 
+impl Drop for Socket {
+    fn drop(&mut self) {
+        // SAFETY: a socket this value owns, closed once.
+        unsafe { closesocket(self.0) };
+    }
+}
+
+pub struct HvStream(Socket);
+
 impl HvStream {
     pub fn set_timeouts(&self, recv_ms: u32, send_ms: u32) {
-        unsafe {
-            setsockopt(self.0, SOL_SOCKET, SO_RCVTIMEO, Some(&recv_ms.to_le_bytes()));
-            setsockopt(self.0, SOL_SOCKET, SO_SNDTIMEO, Some(&send_ms.to_le_bytes()));
-        }
+        self.0.set(SOL_SOCKET, SO_RCVTIMEO, recv_ms);
+        self.0.set(SOL_SOCKET, SO_SNDTIMEO, send_ms);
     }
 
     /// Ends the connection in both directions (wakes a reader blocked on another thread).
     pub fn shutdown(&self) {
-        unsafe {
-            shutdown(self.0, SD_BOTH);
-        }
+        self.0.shutdown(SD_BOTH);
     }
 
     /// Ends the sending direction only: the peer reads end-of-stream and can still send.
     pub fn shutdown_send(&self) {
-        unsafe {
-            shutdown(self.0, SD_SEND);
-        }
+        self.0.shutdown(SD_SEND);
     }
 
     /// Local address as Windows reports it (on the guest side the VmId may or may not be filled in).
     pub fn local(&self) -> Option<SockaddrHv> {
         let mut a = SockaddrHv::default();
-        let mut n = std::mem::size_of::<SockaddrHv>() as i32;
-        let r = unsafe { getsockname(self.0, &mut a as *mut _ as *mut SOCKADDR, &mut n) };
+        let mut n = ADDRESS_LEN;
+        // SAFETY: an open socket, and a Hyper-V address with its size, which is all Windows writes.
+        let r = unsafe { getsockname(self.0 .0, (&raw mut a).cast(), &mut n) };
         (r == 0).then_some(a)
     }
 }
@@ -92,7 +109,8 @@ impl HvStream {
 impl Read for &HvStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let want = buf.len().min(1 << 30);
-        let n = unsafe { recv(self.0, &mut buf[..want], SEND_RECV_FLAGS(0)) };
+        // SAFETY: an open socket and a slice passed with its length, done with when it returns.
+        let n = unsafe { recv(self.0 .0, &mut buf[..want], SEND_RECV_FLAGS(0)) };
         if n < 0 {
             return Err(last());
         }
@@ -103,7 +121,8 @@ impl Read for &HvStream {
 impl Write for &HvStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let want = buf.len().min(1 << 30);
-        let n = unsafe { send(self.0, &buf[..want], SEND_RECV_FLAGS(0)) };
+        // SAFETY: an open socket and a slice passed with its length, done with when it returns.
+        let n = unsafe { send(self.0 .0, &buf[..want], SEND_RECV_FLAGS(0)) };
         if n < 0 {
             return Err(last());
         }
@@ -114,51 +133,37 @@ impl Write for &HvStream {
     }
 }
 
-fn new_socket() -> io::Result<SOCKET> {
-    startup();
-    unsafe { socket(AF_HYPERV as i32, SOCK_STREAM, HV_PROTOCOL_RAW).map_err(|_| last()) }
-}
-
 pub fn dial(vm: u128, service: u128, timeout_ms: u32) -> io::Result<HvStream> {
-    let s = HvStream(new_socket()?);
-    unsafe {
-        setsockopt(s.0, HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, Some(&timeout_ms.to_le_bytes()));
-    }
+    let s = Socket::new()?;
+    s.set(HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, timeout_ms);
     let a = SockaddrHv { family: AF_HYPERV, reserved: 0, vm_id: GUID::from_u128(vm), service_id: GUID::from_u128(service) };
-    let r = unsafe { connect(s.0, &a as *const _ as *const SOCKADDR, std::mem::size_of::<SockaddrHv>() as i32) };
-    if r != 0 {
+    // SAFETY: an open socket and a Hyper-V address with its size.
+    if unsafe { connect(s.0, (&raw const a).cast(), ADDRESS_LEN) } != 0 {
         return Err(last());
     }
-    Ok(s)
+    Ok(HvStream(s))
 }
 
-pub struct HvListener(SOCKET);
-
-impl Drop for HvListener {
-    fn drop(&mut self) {
-        unsafe {
-            closesocket(self.0);
-        }
-    }
-}
+pub struct HvListener(Socket);
 
 impl HvListener {
     pub fn bind(vm: u128, service: u128) -> io::Result<HvListener> {
-        let s = HvListener(new_socket()?);
+        let s = Socket::new()?;
         let a = SockaddrHv { family: AF_HYPERV, reserved: 0, vm_id: GUID::from_u128(vm), service_id: GUID::from_u128(service) };
-        unsafe {
-            if bind(s.0, &a as *const _ as *const SOCKADDR, std::mem::size_of::<SockaddrHv>() as i32) != 0 {
-                return Err(last());
-            }
-            if listen(s.0, 16) != 0 {
-                return Err(last());
-            }
+        // SAFETY: an open socket and a Hyper-V address with its size.
+        if unsafe { bind(s.0, (&raw const a).cast(), ADDRESS_LEN) } != 0 {
+            return Err(last());
         }
-        Ok(s)
+        // SAFETY: an open socket.
+        if unsafe { listen(s.0, 16) } != 0 {
+            return Err(last());
+        }
+        Ok(HvListener(s))
     }
 
     pub fn accept_timeout(&self, ms: i32) -> io::Result<Option<(HvStream, GUID)>> {
-        let mut fd = WSAPOLLFD { fd: self.0, events: POLLRDNORM, revents: WSAPOLL_EVENT_FLAGS(0) };
+        let mut fd = WSAPOLLFD { fd: self.0 .0, events: POLLRDNORM, revents: WSAPOLL_EVENT_FLAGS(0) };
+        // SAFETY: one structure, as the count says, which outlives the call.
         let n = unsafe { WSAPoll(&mut fd, 1, ms) };
         if n < 0 {
             return Err(last());
@@ -171,8 +176,10 @@ impl HvListener {
 
     pub fn accept(&self) -> io::Result<(HvStream, GUID)> {
         let mut a = SockaddrHv::default();
-        let mut n = std::mem::size_of::<SockaddrHv>() as i32;
-        let s = unsafe { accept(self.0, Some(&mut a as *mut _ as *mut SOCKADDR), Some(&mut n)) }.map_err(|_| last())?;
+        let mut n = ADDRESS_LEN;
+        // SAFETY: an open socket and a Hyper-V address with its size, which is all Windows writes; the new socket is
+        // owned from here on.
+        let s = unsafe { accept(self.0 .0, Some((&raw mut a).cast()), Some(&mut n)) }.map(Socket).map_err(|_| last())?;
         Ok((HvStream(s), a.vm_id))
     }
 }

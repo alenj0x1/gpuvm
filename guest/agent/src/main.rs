@@ -8,10 +8,9 @@
 use gpuvm_agent::*;
 
 fn console() {
-    unsafe {
-        use windows::Win32::System::Console::*;
-        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-    }
+    use windows::Win32::System::Console::*;
+    // SAFETY: a plain value.
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
 fn main() {
@@ -39,10 +38,8 @@ fn main() {
         }
         Some("diag") => {
             console();
-            unsafe {
-                let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-                let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
-            }
+            win::use_real_pixels();
+            win::start_com();
             let cap = capture::screen_capture(&serde_json::json!({"format": "png"}));
             let r = serde_json::json!({
                 "displays": capture::displays_json(),
