@@ -121,7 +121,7 @@ npm --prefix app install
 npm --prefix app run dev          # interfaz con datos de ejemplo en el navegador (?mock=empty, ?mock=noservice, ?vms=30)
 npm --prefix app run i18n         # cada texto en inglés tiene su español y su chino (app/src/i18n/es, app/src/i18n/zh)
 node tools/screenshots/shoot.mjs  # capturas para el README, la doc y el sitio (con la interfaz en :1430)
-npm --prefix app run tauri build  # instalador en app/src-tauri/target/release/bundle/nsis/
+npm --prefix app run installer    # instalador en app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # pruebas del servicio
 cargo test --manifest-path app/src-tauri/Cargo.toml  # pruebas de la app
 python tests/layers.py            # capas rápidas de pruebas: la interfaz con datos de ejemplo, el servicio con un Hyper-V falso, el contrato MCP (GitHub las corre en cada pull request)

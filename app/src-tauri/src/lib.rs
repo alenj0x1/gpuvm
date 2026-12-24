@@ -605,18 +605,32 @@ pub(crate) fn elevated() -> bool {
     }
 }
 
-/// The app's id changed in 1.2 (`dev.alejandro.gpuvm` before): its WebView data (the page's saved preferences) is
-/// copied once to the new id's folder, before the WebView opens it. The old folder stays as it was.
+const APP_ID: &str = "dev.alenj0x1.gpuvm";
+
+/// The app data of a GpuVM older than 1.2, whose id had another middle part; the latest one used, if there are several.
+fn old_app_data(base: &std::path::Path) -> Option<std::path::PathBuf> {
+    let ours = |name: &str| {
+        name != APP_ID && name.strip_prefix("dev.").and_then(|n| n.strip_suffix(".gpuvm")).is_some_and(|who| !who.is_empty() && !who.contains('.'))
+    };
+    std::fs::read_dir(base).ok()?.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(ours) && e.file_type().is_ok_and(|kind| kind.is_dir()))
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+/// The app's id changed in 1.2: its WebView data (the page's saved preferences) is copied once to the new id's folder,
+/// before the WebView opens it. The old folder stays as it was.
 fn carry_old_app_data() {
     // Elevated, a folder under the user's own profile could be a link planted to redirect the copy.
     if elevated() {
         return;
     }
     let Some(base) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) else { return };
-    let (old, new) = (base.join("dev.alejandro.gpuvm"), base.join("dev.alenj0x1.gpuvm"));
-    if !old.is_dir() || new.exists() {
+    let new = base.join(APP_ID);
+    if new.exists() {
         return;
     }
+    let Some(old) = old_app_data(&base) else { return };
     fn copy(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
         std::fs::create_dir_all(to)?;
         for entry in std::fs::read_dir(from)? {
@@ -631,7 +645,7 @@ fn carry_old_app_data() {
         }
         Ok(())
     }
-    let staging = base.join("dev.alenj0x1.gpuvm.copying");
+    let staging = base.join(format!("{APP_ID}.copying"));
     let _ = std::fs::remove_dir_all(&staging);
     match copy(&old, &staging).and_then(|_| std::fs::rename(&staging, &new)) {
         Ok(()) => eprintln!("app data carried over from the old app id"),
@@ -857,5 +871,23 @@ mod job_tests {
         assert_eq!(error_to_log(&failed(None, "Socket operation timed out (Error 4)")), Some("Socket operation timed out (Error 4)"));
         assert_eq!(error_to_log(&json!({ "type": "result", "ok": true })), None);
         assert_eq!(error_to_log(&json!({ "type": "progress", "message": "Waiting for Windows" })), None);
+    }
+}
+
+#[cfg(test)]
+mod old_app_data_tests {
+    use super::*;
+
+    #[test]
+    fn finds_only_the_folder_of_an_older_id() {
+        let base = std::env::temp_dir().join(format!("gpuvm-old-id-{}", std::process::id()));
+        for name in [APP_ID, "dev.someone.gpuvm.copying", "dev.gpuvm", "dev..gpuvm", "dev.some.one.gpuvm", "dev.someone.other"] {
+            std::fs::create_dir_all(base.join(name)).unwrap();
+        }
+        std::fs::write(base.join("dev.file.gpuvm"), "").unwrap();
+        assert_eq!(old_app_data(&base), None);
+        std::fs::create_dir(base.join("dev.someone.gpuvm")).unwrap();
+        assert_eq!(old_app_data(&base), Some(base.join("dev.someone.gpuvm")));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

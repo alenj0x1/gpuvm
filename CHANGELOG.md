@@ -11,6 +11,9 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 ### Fixed
 - "The viewer closed as it started", shown when the viewer can't start, was always in English. It is now in Spanish and Chinese too.
 
+### Security
+- The programs in the installer no longer carry the folders of the PC that built them.
+
 ## [1.7.0] - 2026-12-23
 
 ### Added

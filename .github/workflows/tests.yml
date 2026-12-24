@@ -41,6 +41,8 @@ jobs:
       # Every text of the app has its Spanish, and none is left over.
       - run: node scripts/i18n-check.mjs --strict
         working-directory: app
+      - run: node --test scripts/installer.test.mjs
+        working-directory: app
       - run: python tests/layers.py --only ui
       - uses: actions/upload-artifact@v7
         if: failure()

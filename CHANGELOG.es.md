@@ -11,6 +11,9 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 ### Corregido
 - «El visor se cerró al iniciar», que aparece cuando el visor no puede arrancar, salía siempre en inglés. Ahora también está en español y en chino.
 
+### Seguridad
+- Los programas del instalador ya no llevan dentro las carpetas de la PC que los compiló.
+
 ## [1.7.0] - 2026-12-23
 
 ### Agregado

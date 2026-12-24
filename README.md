@@ -121,7 +121,7 @@ npm --prefix app install
 npm --prefix app run dev          # UI with sample data in the browser (?mock=empty, ?mock=noservice, ?vms=30)
 npm --prefix app run i18n         # every English text has its Spanish and its Chinese (app/src/i18n/es, app/src/i18n/zh)
 node tools/screenshots/shoot.mjs  # screenshots for the README, docs and website (needs the dev server on :1430)
-npm --prefix app run tauri build  # installer in app/src-tauri/target/release/bundle/nsis/
+npm --prefix app run installer    # installer in app/src-tauri/target/release/bundle/nsis/
 cargo test --manifest-path app/host/Cargo.toml       # the service's tests
 cargo test --manifest-path app/src-tauri/Cargo.toml  # the app's tests
 python tests/layers.py            # fast test layers: the UI on sample data, the service on a fake Hyper-V, the MCP contract (GitHub runs them on every pull request)

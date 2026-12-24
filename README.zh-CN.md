@@ -121,7 +121,7 @@ npm --prefix app install
 npm --prefix app run dev          # 浏览器中带示例数据的界面（?mock=empty、?mock=noservice、?vms=30）
 npm --prefix app run i18n         # 每个英语文本都有对应的西班牙语和简体中文（app/src/i18n/es、app/src/i18n/zh）
 node tools/screenshots/shoot.mjs  # README、文档与官网的截图（需要 :1430 上的开发服务器）
-npm --prefix app run tauri build  # 在 app/src-tauri/target/release/bundle/nsis/ 生成安装包
+npm --prefix app run installer    # 在 app/src-tauri/target/release/bundle/nsis/ 生成安装包
 cargo test --manifest-path app/host/Cargo.toml       # 服务测试
 cargo test --manifest-path app/src-tauri/Cargo.toml  # 应用测试
 python tests/layers.py            # 快速测试层：示例数据上的界面、假 Hyper-V 上的服务、MCP 契约（GitHub 会在每个 pull request 上运行）
