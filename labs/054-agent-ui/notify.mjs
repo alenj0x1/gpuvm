@@ -61,7 +61,7 @@ console.log("cancel_request:", text(cancel).slice(0, 200));
 // Windows notification must come anyway, and the tray icon carries the mark. Windows' own history says whether
 // GpuVM posted it, whatever Focus Assist does with the banner.
 const history = () => { try { return execFileSync("powershell.exe", ["-NoProfile", "-Command",
-  "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null; $h = [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('dev.alejandro.gpuvm'); foreach ($t in $h) { $t.Content.GetXml() }"]).toString(); } catch { return ""; } };
+  "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null; $h = [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('dev.alenj0x1.gpuvm'); foreach ($t in $h) { $t.Content.GetXml() }"]).toString(); } catch { return ""; } };
 const win = (cmd) => { try { execFileSync("pwsh", ["-NoProfile", "-Command", `Add-Type -Namespace L54 -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'; $p = Get-Process gpuvm -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1; if ($p) { [L54.W]::ShowWindow($p.MainWindowHandle, ${cmd}) | Out-Null }`]); } catch { /* no window */ } };
 win(6); // SW_MINIMIZE
 await sleep(1500);

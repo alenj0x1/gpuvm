@@ -31,8 +31,6 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 - El bloqueo de máquinas no deja copias sueltas de una contraseña o clave de recuperación en la memoria, y una respuesta que BitLocker no da es un error: un bloqueo que no se podía leer contaba como abierto.
 - El inicio de sesión de Sunshine no se envía cuando Windows no puede comprobar su certificado.
 - Se rechazan los archivos que suelta un programa que oculta quién es, y una lista de archivos copiada o soltada se comprueba antes de que Windows la lea.
-
-### Seguridad
 - Los programas del instalador ya no llevan dentro las carpetas de la PC que los compiló.
 
 ## [1.7.0] - 2026-12-23

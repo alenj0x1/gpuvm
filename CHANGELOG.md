@@ -31,8 +31,6 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 - The machine lock leaves no loose copies of a password or recovery key in memory, and an answer BitLocker doesn't give is an error: a lock that couldn't be read counted as open.
 - Sunshine's login isn't sent when Windows can't check its certificate.
 - Files dropped by a program that hides who it is are refused, and a copied or dropped list of files is checked before Windows reads it.
-
-### Security
 - The programs in the installer no longer carry the folders of the PC that built them.
 
 ## [1.7.0] - 2026-12-23
