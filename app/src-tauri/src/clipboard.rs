@@ -60,6 +60,7 @@ pub fn start(app: &AppHandle) {
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
             if hwnd.is_null() || AddClipboardFormatListener(hwnd) == 0 {
+                crate::diag::log_error("clipboard", &format!("what is copied on this PC can't be seen: {}", std::io::Error::last_os_error()));
                 return;
             }
             let mut msg: MSG = std::mem::zeroed();
