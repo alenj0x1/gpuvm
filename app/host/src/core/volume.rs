@@ -237,6 +237,7 @@ pub struct LetterMount {
 impl LetterMount {
     pub fn new(volume: &str) -> Result<LetterMount, String> {
         let used = unsafe { GetLogicalDrives() };
+        let mut why = std::io::Error::from_raw_os_error(ERROR_ALREADY_ASSIGNED as i32);
         for letter in (b'G'..=b'Z').rev() {
             if used & (1 << (letter - b'A')) != 0 {
                 continue;
@@ -245,8 +246,9 @@ impl LetterMount {
             if unsafe { SetVolumeMountPointW(wide(&root).as_ptr(), wide(volume).as_ptr()) } != 0 {
                 return Ok(LetterMount { root });
             }
+            why = std::io::Error::last_os_error();
         }
-        Err(format!("Couldn't give the disk's boot volume a drive letter: {}", std::io::Error::last_os_error()))
+        Err(format!("Couldn't give the disk's boot volume a drive letter: {why}"))
     }
 }
 
