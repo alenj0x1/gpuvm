@@ -992,19 +992,13 @@ fn start_wipe(args: &Value) -> Reply {
 }
 
 fn stop_wipe() -> Reply {
-    let pid = {
-        let mut slot = WIPE.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_mut().filter(|w| w.running) {
-            Some(w) => {
-                w.stopped = true;
-                w.pid
-            }
-            None => None,
-        }
-    };
-    if let Some(pid) = pid {
-        use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
-        if let Ok(h) = crate::win::open_process_for(pid, PROCESS_TERMINATE) {
+    use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+    // Ended with the lock held: the wipe's thread clears `pid` before it lets go of the process, so until then the id
+    // can't be another program's.
+    if let Some(w) = WIPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|w| w.running) {
+        w.stopped = true;
+        if let Some(h) = w.pid.and_then(|pid| crate::win::open_process_for(pid, PROCESS_TERMINATE).ok()) {
+            // SAFETY: an open process, with the right to end it.
             unsafe { TerminateProcess(h.raw(), 1) };
         }
     }
