@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::os::windows::io::AsRawSocket;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -118,30 +119,26 @@ pub(super) fn egress(ip: Ipv4Addr) -> Option<u32> {
 }
 
 /// Sends the socket's packets out of interface `index` only, whatever routes appear later.
-pub(super) fn pin_interface(s: usize, index: u32) -> bool {
-    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IP_UNICAST_IF};
-    let be = index.to_be();
-    unsafe { setsockopt(s, IPPROTO_IP, IP_UNICAST_IF, &be as *const u32 as *const u8, 4) == 0 }
+pub(super) fn pin_interface(s: &impl AsRawSocket, index: u32) -> bool {
+    use windows_sys::Win32::Networking::WinSock::{IPPROTO_IP, IP_UNICAST_IF};
+    hv::set_option(s, IPPROTO_IP, IP_UNICAST_IF, index.to_be())
 }
 
 /// A TCP connection to `dst` out of interface `index`, within `CONNECT_TIMEOUT`.
 fn connect_tcp(dst: SocketAddrV4, index: u32) -> Option<TcpStream> {
-    use std::os::windows::io::FromRawSocket;
     use windows_sys::Win32::Networking::WinSock::*;
-    let s = unsafe { socket(AF_INET as i32, SOCK_STREAM, IPPROTO_TCP) };
-    if s == INVALID_SOCKET {
-        return None;
-    }
-    let t = unsafe { TcpStream::from_raw_socket(s as u64) };
-    if !pin_interface(s, index) || t.set_nonblocking(true).is_err() {
+    let t = hv::stream_socket(AF_INET, IPPROTO_TCP).ok()?;
+    if !pin_interface(&t, index) || t.set_nonblocking(true).is_err() {
         return None;
     }
     let mut a: SOCKADDR_IN = zeroed();
     a.sin_family = AF_INET;
     a.sin_port = dst.port().to_be();
     a.sin_addr.S_un.S_addr = u32::from(*dst.ip()).to_be();
-    if unsafe { connect(s, &a as *const SOCKADDR_IN as *const SOCKADDR, std::mem::size_of::<SOCKADDR_IN>() as i32) } != 0 {
-        if unsafe { WSAGetLastError() } != WSAEWOULDBLOCK {
+    let s = t.as_raw_socket() as SOCKET;
+    // SAFETY: an open socket and an address of its family with its size.
+    if unsafe { connect(s, (&raw const a).cast(), std::mem::size_of::<SOCKADDR_IN>() as i32) } != 0 {
+        if hv::wsa_error() != WSAEWOULDBLOCK {
             return None;
         }
         let mut w: FD_SET = zeroed();
@@ -149,6 +146,7 @@ fn connect_tcp(dst: SocketAddrV4, index: u32) -> Option<TcpStream> {
         w.fd_array[0] = s;
         let mut x = w;
         let tv = TIMEVAL { tv_sec: CONNECT_TIMEOUT.as_secs() as i32, tv_usec: 0 };
+        // SAFETY: two sets of ours, each with one open socket and saying so, and a time.
         if unsafe { select(0, std::ptr::null_mut(), &mut w, &mut x, &tv) } <= 0 || w.fd_count != 1 || !matches!(t.take_error(), Ok(None)) {
             return None;
         }
@@ -313,9 +311,8 @@ fn flow(hv: Arc<Sock>, _slot: FlowSlot) {
         hv.shutdown_send();
         let _ = up.join();
     } else {
-        use std::os::windows::io::AsRawSocket;
         let Ok(u) = UdpSocket::bind("0.0.0.0:0") else { return };
-        if !pin_interface(u.as_raw_socket() as usize, index) || u.connect(SocketAddr::V4(dst)).is_err() {
+        if !pin_interface(&u, index) || u.connect(SocketAddr::V4(dst)).is_err() {
             let _ = (&*hv).write_all(&[UNREACHABLE]);
             return;
         }
@@ -375,17 +372,12 @@ fn flow(hv: Arc<Sock>, _slot: FlowSlot) {
 }
 
 fn keepalive(t: &TcpStream) {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_TCP, SOL_SOCKET, SO_KEEPALIVE};
+    use windows_sys::Win32::Networking::WinSock::{IPPROTO_TCP, SOL_SOCKET, SO_KEEPALIVE};
     const TCP_KEEPIDLE: i32 = 3;
     const TCP_KEEPINTVL: i32 = 17;
-    let s = t.as_raw_socket() as usize;
-    let on: u32 = 1;
-    unsafe {
-        setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &on as *const u32 as *const u8, 4);
-        setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, &KEEPALIVE_IDLE_S as *const u32 as *const u8, 4);
-        setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &KEEPALIVE_INTERVAL_S as *const u32 as *const u8, 4);
-    }
+    hv::set_option(t, SOL_SOCKET, SO_KEEPALIVE, 1);
+    hv::set_option(t, IPPROTO_TCP, TCP_KEEPIDLE, KEEPALIVE_IDLE_S);
+    hv::set_option(t, IPPROTO_TCP, TCP_KEEPINTVL, KEEPALIVE_INTERVAL_S);
 }
 
 #[cfg(test)]
@@ -432,6 +424,23 @@ mod tests {
         for split in [2, 8, 16, 24, 32] {
             assert!(!default_like(split), "/{split}");
         }
+    }
+
+    #[test]
+    fn a_connection_goes_out_of_its_interface_or_not_at_all() {
+        hv::startup();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(there) = listener.local_addr().unwrap() else { unreachable!() };
+        let loopback = tables::best_route(Ipv4Addr::LOCALHOST, 0).unwrap().index;
+        let near = connect_tcp(there, loopback).expect("a connection");
+        let (mut far, _) = listener.accept().unwrap();
+        keepalive(&near);
+        far.write_all(b"hi").unwrap();
+        let mut got = [0; 2];
+        (&near).read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"hi", "it waits for what comes");
+        drop(listener);
+        assert!(connect_tcp(there, loopback).is_none(), "nobody listens");
     }
 
     #[test]

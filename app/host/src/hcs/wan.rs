@@ -378,9 +378,8 @@ pub fn default_gateways() -> Vec<(Ipv4Addr, u32)> {
 }
 
 fn udp_to(dst: SocketAddrV4, index: u32) -> Option<UdpSocket> {
-    use std::os::windows::io::AsRawSocket;
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    (relay::pin_interface(s.as_raw_socket() as usize, index) && s.connect(dst).is_ok()).then_some(s)
+    (relay::pin_interface(&s, index) && s.connect(dst).is_ok()).then_some(s)
 }
 
 /// Sends `req` once per wait (the waits grow) and returns the first answer `accept` takes.
@@ -453,14 +452,12 @@ fn http(host: Ipv4Addr, port: u16, request: &[u8], limit: usize) -> Option<Vec<u
 /// The LOCATIONs that gateway `gw` gives to an SSDP search (sent to the group and to the gateway itself); answers
 /// from any other address are ignored.
 fn ssdp(gw: Ipv4Addr, index: u32) -> Vec<String> {
-    use std::os::windows::io::AsRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{setsockopt, IPPROTO_IP, IP_MULTICAST_IF};
+    use windows_sys::Win32::Networking::WinSock::{IPPROTO_IP, IP_MULTICAST_IF};
     let mut out = Vec::new();
     let Some(me) = udp_to(SocketAddrV4::new(gw, SSDP_PORT), index).and_then(|s| s.local_addr().ok()) else { return out };
     let SocketAddr::V4(me) = me else { return out };
     let Ok(s) = UdpSocket::bind(SocketAddrV4::new(*me.ip(), 0)) else { return out };
-    let ifaddr = u32::from(*me.ip()).to_be();
-    unsafe { setsockopt(s.as_raw_socket() as usize, IPPROTO_IP, IP_MULTICAST_IF, &ifaddr as *const u32 as *const u8, 4) };
+    crate::hv::set_option(&s, IPPROTO_IP, IP_MULTICAST_IF, u32::from(*me.ip()).to_be());
     let _ = s.set_multicast_ttl_v4(2);
     for st in SEARCH_TARGETS {
         let group = SocketAddrV4::new(SSDP_GROUP, SSDP_PORT);

@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 
 use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::os::windows::io::{AsRawSocket, FromRawSocket};
+use std::time::Duration;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Networking::WinSock::*;
@@ -22,6 +25,7 @@ struct SockaddrHv {
 }
 // SAFETY: numbers and arrays of them.
 unsafe impl Zeroed for SockaddrHv {}
+const ADDR_LEN: i32 = std::mem::size_of::<SockaddrHv>() as i32;
 
 fn addr(vm: u128, service: u128) -> SockaddrHv {
     SockaddrHv { family: AF_HYPERV, reserved: 0, vm_id: GUID::from_u128(vm), service_id: GUID::from_u128(service) }
@@ -46,36 +50,56 @@ pub fn parse_guid(s: &str) -> Option<u128> {
 }
 
 pub fn wsa_error() -> i32 {
+    // SAFETY: no arguments; the last socket error of this thread.
     unsafe { WSAGetLastError() }
 }
 
 pub fn startup() {
     let mut data: WSADATA = zeroed();
+    // SAFETY: a structure of ours to fill. Without Winsock every socket fails with its own error.
     unsafe { WSAStartup(0x0202, &mut data) };
 }
 
-pub struct Sock(SOCKET);
-unsafe impl Send for Sock {}
-unsafe impl Sync for Sock {}
-
-impl Drop for Sock {
-    fn drop(&mut self) {
-        unsafe { closesocket(self.0) };
+/// A new stream socket of any family. TcpStream only sends, receives, sets timeouts and closes, which is the same
+/// for all of them.
+pub fn stream_socket(family: u16, protocol: i32) -> Result<TcpStream, i32> {
+    // SAFETY: plain values.
+    let s = unsafe { socket(family as i32, SOCK_STREAM, protocol) };
+    if s == INVALID_SOCKET {
+        return Err(wsa_error());
     }
+    // SAFETY: just opened, and nobody else closes it.
+    Ok(unsafe { TcpStream::from_raw_socket(s as u64) })
 }
+
+/// Sets an option whose value is 32 bits; false when Windows refuses it.
+pub fn set_option(s: &impl AsRawSocket, level: i32, name: i32, value: u32) -> bool {
+    let value = value.to_ne_bytes();
+    // SAFETY: an open socket and a value with its length.
+    unsafe { setsockopt(s.as_raw_socket() as SOCKET, level, name, value.as_ptr(), value.len() as i32) == 0 }
+}
+
+/// A Hyper-V socket.
+pub struct Sock(TcpStream);
 
 impl Sock {
     fn new() -> Result<Sock, i32> {
-        let s = unsafe { socket(AF_HYPERV as i32, SOCK_STREAM, HV_PROTOCOL_RAW) };
-        if s == INVALID_SOCKET { Err(wsa_error()) } else { Ok(Sock(s)) }
+        stream_socket(AF_HYPERV, HV_PROTOCOL_RAW).map(Sock)
+    }
+
+    fn raw(&self) -> SOCKET {
+        self.0.as_raw_socket() as SOCKET
     }
 
     pub fn listen(vm: u128, service: u128) -> Result<Sock, i32> {
         let s = Sock::new()?;
         let a = addr(vm, service);
-        if unsafe { bind(s.0, &a as *const SockaddrHv as *const SOCKADDR, std::mem::size_of::<SockaddrHv>() as i32) } != 0
-            || unsafe { listen(s.0, 64) } != 0
-        {
+        // SAFETY: an open socket and an address of its family with its size.
+        if unsafe { bind(s.raw(), (&raw const a).cast(), ADDR_LEN) } != 0 {
+            return Err(wsa_error());
+        }
+        // SAFETY: an open socket.
+        if unsafe { listen(s.raw(), 64) } != 0 {
             return Err(wsa_error());
         }
         Ok(s)
@@ -84,13 +108,15 @@ impl Sock {
     // The peer's VmId is filled in by the hypervisor, never by the guest.
     pub fn accept(&self) -> Result<(Sock, u128), i32> {
         let mut peer: SockaddrHv = zeroed();
-        let mut len = std::mem::size_of::<SockaddrHv>() as i32;
-        let c = unsafe { accept(self.0, &mut peer as *mut SockaddrHv as *mut SOCKADDR, &mut len) };
+        let mut len = ADDR_LEN;
+        // SAFETY: an open socket, and an address of ours with its size, which bounds what is written.
+        let c = unsafe { accept(self.raw(), (&raw mut peer).cast(), &mut len) };
         if c == INVALID_SOCKET {
             return Err(wsa_error());
         }
-        let c = Sock(c);
-        if len as usize != std::mem::size_of::<SockaddrHv>() || peer.family != AF_HYPERV {
+        // SAFETY: just opened, and nobody else closes it.
+        let c = Sock(unsafe { TcpStream::from_raw_socket(c as u64) });
+        if len != ADDR_LEN || peer.family != AF_HYPERV {
             return Err(-1);
         }
         Ok((c, guid_to_u128(&peer.vm_id)))
@@ -98,44 +124,95 @@ impl Sock {
 
     pub fn connect(vm: u128, service: u128, timeout_ms: u32) -> Result<Sock, i32> {
         let s = Sock::new()?;
-        unsafe { setsockopt(s.0, HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, &timeout_ms as *const u32 as *const u8, 4) };
+        set_option(&s.0, HV_PROTOCOL_RAW, HVSOCKET_CONNECT_TIMEOUT, timeout_ms);
         let a = addr(vm, service);
-        if unsafe { connect(s.0, &a as *const SockaddrHv as *const SOCKADDR, std::mem::size_of::<SockaddrHv>() as i32) } != 0 {
+        // SAFETY: an open socket and an address of its family with its size.
+        if unsafe { connect(s.raw(), (&raw const a).cast(), ADDR_LEN) } != 0 {
             return Err(wsa_error());
         }
         Ok(s)
     }
 
+    /// 0 waits for as long as it takes.
     pub fn set_timeouts(&self, recv_ms: u32, send_ms: u32) {
-        unsafe {
-            setsockopt(self.0, SOL_SOCKET, SO_RCVTIMEO, &recv_ms as *const u32 as *const u8, 4);
-            setsockopt(self.0, SOL_SOCKET, SO_SNDTIMEO, &send_ms as *const u32 as *const u8, 4);
-        }
+        let wait = |ms: u32| (ms != 0).then(|| Duration::from_millis(ms as u64));
+        let _ = self.0.set_read_timeout(wait(recv_ms));
+        let _ = self.0.set_write_timeout(wait(send_ms));
     }
 
     pub fn shutdown(&self) {
-        unsafe { shutdown(self.0, SD_BOTH) };
+        let _ = self.0.shutdown(Shutdown::Both);
     }
 
     /// Ends the sending direction only: the peer reads end-of-stream and can still send.
     pub fn shutdown_send(&self) {
-        unsafe { shutdown(self.0, SD_SEND) };
+        let _ = self.0.shutdown(Shutdown::Write);
     }
 }
 
 impl Read for &Sock {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = unsafe { recv(self.0, buf.as_mut_ptr(), buf.len().min(1 << 30) as i32, 0) };
-        if n < 0 { Err(std::io::Error::from_raw_os_error(wsa_error())) } else { Ok(n as usize) }
+        (&self.0).read(buf)
     }
 }
 
 impl Write for &Sock {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let n = unsafe { send(self.0, buf.as_ptr(), buf.len().min(1 << 30) as i32, 0) };
-        if n < 0 { Err(std::io::Error::from_raw_os_error(wsa_error())) } else { Ok(n as usize) }
+        (&self.0).write(buf)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This PC as a partition of its own: what listens there is reached only from here.
+    const HV_GUID_LOOPBACK: u128 = 0xe0e16197_dd56_4a10_9195_5ee7a155a838;
+
+    /// Two ends of a Hyper-V socket on this PC, or None where Windows has none (no Virtual Machine Platform).
+    fn pair() -> Option<(Sock, Sock, Sock)> {
+        startup();
+        let service = u128::from_be_bytes(crate::wire::random());
+        let listener = match Sock::listen(HV_GUID_LOOPBACK, service) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("no Hyper-V sockets here (error {e}); skipped");
+                return None;
+            }
+        };
+        let near = Sock::connect(HV_GUID_LOOPBACK, service, 2_000).unwrap();
+        let (far, _) = listener.accept().unwrap();
+        Some((listener, near, far))
+    }
+
+    #[test]
+    fn a_hyper_v_socket_carries_bytes_both_ways_and_ends() {
+        let Some((_listener, near, far)) = pair() else { return };
+        near.set_timeouts(2_000, 2_000);
+        far.set_timeouts(50, 0);
+        assert!((&far).read(&mut [0; 4]).is_err(), "nothing came within its time");
+        far.set_timeouts(2_000, 0);
+        (&near).write_all(b"ping").unwrap();
+        let mut got = [0; 4];
+        (&far).read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ping");
+        near.shutdown_send();
+        assert_eq!((&far).read(&mut got).unwrap(), 0, "the end of what it sends");
+        (&far).write_all(b"pong").unwrap();
+        (&near).read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"pong", "it still receives");
+        drop(far);
+        assert_eq!((&near).read(&mut got).unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn an_option_is_set_or_refused() {
+        let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(set_option(&s, SOL_SOCKET, SO_RCVTIMEO, 1_500));
+        assert_eq!(s.read_timeout().unwrap(), Some(Duration::from_millis(1_500)));
+        assert!(!set_option(&s, SOL_SOCKET, -1, 1));
     }
 }
