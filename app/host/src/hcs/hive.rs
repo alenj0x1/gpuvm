@@ -943,7 +943,7 @@ mod live {
         twice.set_value(r"Services\GpuVMAgent", "Extra", Some(Data::Dword(5))).unwrap();
         std::fs::write(&file, twice.into_bytes()).unwrap();
         let mount = format!(r"HKLM\{tag}");
-        assert!(reg(&["load", &mount, &file.to_string_lossy()]));
+        assert!(reg(&["load", &mount, &file.to_string_lossy()]), "reg load; run it from PowerShell: under Git Bash Windows refuses it");
         let found = std::process::Command::new("reg.exe").args(["query", &format!(r"{mount}\Services\GpuVMAgent")]).output().unwrap();
         let text = String::from_utf8_lossy(&found.stdout).to_string();
         let neighbors = std::process::Command::new("reg.exe").args(["query", &format!(r"{mount}\Services\svc150")]).output().unwrap().status.success();

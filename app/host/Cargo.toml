@@ -80,3 +80,10 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# The vault's key derivation takes minutes without optimization, and seconds with it.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

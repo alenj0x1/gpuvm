@@ -118,7 +118,7 @@ fn lock_live_capture_export_and_the_session_lock() {
     assert_eq!(std::fs::read(dest.join(file)).unwrap(), png);
     let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", dest.join(file).display())).unwrap();
     assert!(zone.contains("ZoneId=3"), "{zone}");
-    assert_eq!(export_capture(root, &args, pipe.server.as_raw_handle()).unwrap_err().code, "failed", "an export never overwrites a file");
+    assert_eq!(export_capture(root, &args, pipe.server.as_raw_handle()).unwrap_err().code, "exists", "an export never overwrites a file");
     for bad in [json!({ "Name": name, "File": "..\\x.png", "Destination": dest.to_string_lossy() }), json!({ "Name": name, "File": file, "Destination": "\\\\server\\share" })] {
         assert_eq!(export_capture(root, &bad, pipe.server.as_raw_handle()).unwrap_err().code, "bad_request", "{bad}");
     }

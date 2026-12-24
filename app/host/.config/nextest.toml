@@ -8,3 +8,13 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 
 [profile.default.junit]
 path = "junit.xml"
+
+# The ignored tests on real disks: one at a time (they share the lab lock), and ended only when really stuck, since one
+# ended halfway leaves its disk behind.
+[test-groups]
+real-disks = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/vault_live|lock_live/)'
+test-group = "real-disks"
+slow-timeout = { period = "60s", terminate-after = 10 }
