@@ -61,7 +61,7 @@ unsafe extern "system" fn queued(context: *const core::ffi::c_void, notification
         // SAFETY: with this notification `param1` points at the paths of one file, valid during the call.
         let target = unsafe { (*(param1 as *const FILEPATHS_W)).Target };
         if !target.is_null() {
-            // SAFETY: `context` is the list `driver_targets` lends to the scan, which uses it nowhere else meanwhile; the
+            // SAFETY: `context` is the list `queued_targets` lends to the scan, which uses it nowhere else meanwhile; the
             // path is NUL-terminated.
             unsafe { (*(context as *mut Vec<String>)).push(text_of(target)) };
         }
@@ -69,80 +69,123 @@ unsafe extern "system" fn queued(context: *const core::ffi::c_void, notification
     0
 }
 
-/// Every file the device's installed driver puts on this PC (target paths), from its install queue, without installing.
-pub fn driver_targets(pnp: &str) -> Result<Vec<String>, String> {
-    let err = |what: &str| format!("{what} failed for the GPU's driver ({})", std::io::Error::last_os_error());
-    unsafe {
-        let set = SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut());
+fn setup_error(what: &str) -> String {
+    format!("{what} failed for the GPU's driver ({})", std::io::Error::last_os_error())
+}
+
+/// One of this PC's devices, in a set of its own.
+struct Device {
+    set: HDEVINFO,
+    data: SP_DEVINFO_DATA,
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        // SAFETY: owned by this value and destroyed once.
+        unsafe { SetupDiDestroyDeviceInfoList(self.set) };
+    }
+}
+
+impl Device {
+    fn open(pnp: &str) -> Result<Device, String> {
+        // SAFETY: an empty set, of no class and for no window.
+        let set = unsafe { SetupDiCreateDeviceInfoList(std::ptr::null(), std::ptr::null_mut()) };
         if set as isize == -1 {
-            return Err(err("SetupDiCreateDeviceInfoList"));
+            return Err(setup_error("SetupDiCreateDeviceInfoList"));
         }
-        struct Set(HDEVINFO);
-        impl Drop for Set {
-            fn drop(&mut self) {
-                unsafe { SetupDiDestroyDeviceInfoList(self.0) };
-            }
+        let mut device = Device { set, data: zeroed() };
+        device.data.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+        // SAFETY: an open set, a NUL-terminated id, and a structure of ours that says its size.
+        if unsafe { SetupDiOpenDeviceInfoW(set, wide(pnp).as_ptr(), std::ptr::null_mut(), 0, &mut device.data) } == 0 {
+            return Err(setup_error("SetupDiOpenDeviceInfo"));
         }
-        let set = Set(set);
-        let mut dev: SP_DEVINFO_DATA = zeroed();
-        dev.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
-        if SetupDiOpenDeviceInfoW(set.0, wide(pnp).as_ptr(), std::ptr::null_mut(), 0, &mut dev) == 0 {
-            return Err(err("SetupDiOpenDeviceInfo"));
-        }
+        Ok(device)
+    }
+
+    /// Changes how the device would install, or says which call failed.
+    fn change_params(&self, change: impl FnOnce(&mut SP_DEVINSTALL_PARAMS_W)) -> Result<(), &'static str> {
         let mut params: SP_DEVINSTALL_PARAMS_W = zeroed();
         params.cbSize = std::mem::size_of::<SP_DEVINSTALL_PARAMS_W>() as u32;
-        if SetupDiGetDeviceInstallParamsW(set.0, &dev, &mut params) == 0 {
-            return Err(err("SetupDiGetDeviceInstallParams"));
+        // SAFETY: a device of this set, and a structure of ours that says its size.
+        if unsafe { SetupDiGetDeviceInstallParamsW(self.set, &self.data, &mut params) } == 0 {
+            return Err("SetupDiGetDeviceInstallParams");
         }
-        params.FlagsEx |= DI_FLAGSEX_INSTALLEDDRIVER;
-        if SetupDiSetDeviceInstallParamsW(set.0, &dev, &params) == 0 || SetupDiBuildDriverInfoList(set.0, &mut dev, SPDIT_CLASSDRIVER) == 0 {
-            return Err(err("SetupDiBuildDriverInfoList"));
-        }
+        change(&mut params);
+        // SAFETY: the same device, and what was just read, changed; a file queue put there is one that is open.
+        if unsafe { SetupDiSetDeviceInstallParamsW(self.set, &self.data, &params) } == 0 { Err("SetupDiSetDeviceInstallParams") } else { Ok(()) }
+    }
+
+    /// The files its installed driver would copy, once that driver is the only one of the set's list.
+    fn listed_targets(&mut self) -> Result<Vec<String>, String> {
         let mut info: SP_DRVINFO_DATA_V2_W = zeroed();
         info.cbSize = std::mem::size_of::<SP_DRVINFO_DATA_V2_W>() as u32;
-        if SetupDiEnumDriverInfoW(set.0, &dev, SPDIT_CLASSDRIVER, 0, &mut info) == 0 {
-            let e = err("SetupDiEnumDriverInfo");
-            SetupDiDestroyDriverInfoList(set.0, &dev, SPDIT_CLASSDRIVER);
-            return Err(e);
+        // SAFETY: a device whose driver list is built, and a structure of ours that says its size.
+        if unsafe { SetupDiEnumDriverInfoW(self.set, &self.data, SPDIT_CLASSDRIVER, 0, &mut info) } == 0 {
+            return Err(setup_error("SetupDiEnumDriverInfo"));
         }
-        let result = (|| {
-            if SetupDiSetSelectedDriverW(set.0, &mut dev, &mut info) == 0 {
-                return Err(err("SetupDiSetSelectedDriver"));
-            }
-            let queue = SetupOpenFileQueue();
-            if queue as isize == -1 {
-                return Err(err("SetupOpenFileQueue"));
-            }
-            let scanned = (|| {
-                if SetupDiGetDeviceInstallParamsW(set.0, &dev, &mut params) == 0 {
-                    return Err(err("SetupDiGetDeviceInstallParams"));
-                }
-                params.FileQueue = queue;
-                params.Flags |= DI_NOVCP;
-                if SetupDiSetDeviceInstallParamsW(set.0, &dev, &params) == 0 {
-                    return Err(err("SetupDiSetDeviceInstallParams"));
-                }
-                if SetupDiCallClassInstaller(DIF_INSTALLDEVICEFILES, set.0, &dev) == 0 {
-                    return Err(err("DIF_INSTALLDEVICEFILES"));
-                }
-                let mut list: Vec<String> = Vec::new();
-                let mut result = 0u32;
-                if SetupScanFileQueueW(queue, SPQ_SCAN_USE_CALLBACKEX, std::ptr::null_mut(), Some(queued), (&mut list as *mut Vec<String>).cast(), &mut result) == 0 {
-                    return Err(err("SetupScanFileQueue"));
-                }
-                Ok(list)
-            })();
-            if SetupDiGetDeviceInstallParamsW(set.0, &dev, &mut params) != 0 {
-                params.FileQueue = std::ptr::null_mut();
-                params.Flags &= !DI_NOVCP;
-                SetupDiSetDeviceInstallParamsW(set.0, &dev, &params);
-            }
-            SetupCloseFileQueue(queue);
-            scanned
-        })();
-        SetupDiDestroyDriverInfoList(set.0, &dev, SPDIT_CLASSDRIVER);
-        result
+        // SAFETY: the driver just read from the same list.
+        if unsafe { SetupDiSetSelectedDriverW(self.set, &mut self.data, &mut info) } == 0 {
+            return Err(setup_error("SetupDiSetSelectedDriver"));
+        }
+        let queue = Queue::open()?;
+        let targets = self.queued_targets(&queue);
+        // The device lets go of the queue before it is closed.
+        let _ = self.change_params(|p| {
+            p.FileQueue = std::ptr::null_mut();
+            p.Flags &= !DI_NOVCP;
+        });
+        targets
     }
+
+    fn queued_targets(&self, queue: &Queue) -> Result<Vec<String>, String> {
+        self.change_params(|p| {
+            p.FileQueue = queue.0;
+            p.Flags |= DI_NOVCP;
+        }).map_err(setup_error)?;
+        // SAFETY: a device of this set. With a queue of the caller's, its files are only noted there.
+        if unsafe { SetupDiCallClassInstaller(DIF_INSTALLDEVICEFILES, self.set, &self.data) } == 0 {
+            return Err(setup_error("DIF_INSTALLDEVICEFILES"));
+        }
+        let mut list: Vec<String> = Vec::new();
+        let mut result = 0u32;
+        // SAFETY: an open queue; `queued` gets `list`, which nothing else uses until the scan is over.
+        if unsafe { SetupScanFileQueueW(queue.0, SPQ_SCAN_USE_CALLBACKEX, std::ptr::null_mut(), Some(queued), (&raw mut list).cast(), &mut result) } == 0 {
+            return Err(setup_error("SetupScanFileQueue"));
+        }
+        Ok(list)
+    }
+}
+
+/// A list of files to copy, which GpuVM only reads.
+struct Queue(*mut core::ffi::c_void);
+
+impl Queue {
+    fn open() -> Result<Queue, String> {
+        // SAFETY: no arguments.
+        let queue = unsafe { SetupOpenFileQueue() };
+        if queue as isize == -1 { Err(setup_error("SetupOpenFileQueue")) } else { Ok(Queue(queue)) }
+    }
+}
+
+impl Drop for Queue {
+    fn drop(&mut self) {
+        // SAFETY: owned by this value and closed once.
+        unsafe { SetupCloseFileQueue(self.0) };
+    }
+}
+
+/// Every file the device's installed driver puts on this PC (target paths), from its install queue, without installing.
+pub fn driver_targets(pnp: &str) -> Result<Vec<String>, String> {
+    let mut device = Device::open(pnp)?;
+    device.change_params(|p| p.FlagsEx |= DI_FLAGSEX_INSTALLEDDRIVER).map_err(setup_error)?;
+    // SAFETY: a device of its set, open until `device` is dropped.
+    if unsafe { SetupDiBuildDriverInfoList(device.set, &mut device.data, SPDIT_CLASSDRIVER) } == 0 {
+        return Err(setup_error("SetupDiBuildDriverInfoList"));
+    }
+    let targets = device.listed_targets();
+    // SAFETY: the list built above, destroyed once.
+    unsafe { SetupDiDestroyDriverInfoList(device.set, &device.data, SPDIT_CLASSDRIVER) };
+    targets
 }
 
 /// The driver's files as GpuVM copies them: DriverStore folders, and loose files under Windows outside INF.
