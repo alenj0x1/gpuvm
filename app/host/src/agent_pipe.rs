@@ -19,7 +19,11 @@ const MAX_LINE: u64 = 24 << 20;
 
 fn handle(pipe: HANDLE) {
     let mut pid = 0;
-    unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) };
+    // Agents are told apart by their process: without it, two of them could pass for the same one.
+    if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) } == 0 {
+        log(&last_error("agent pipe: GetNamedPipeClientProcessId"));
+        return;
+    }
     let file = std::mem::ManuallyDrop::new(unsafe { File::from_raw_handle(pipe) });
     let mut out: &File = &file;
     let mut reader = BufReader::new(&*file);
