@@ -630,11 +630,13 @@ pub fn run() {
 
 mod scm {
     use super::*;
+    use std::sync::atomic::AtomicPtr;
     use windows::core::PWSTR;
     use windows::Win32::Foundation::*;
     use windows::Win32::System::Services::*;
 
-    static mut HANDLE: SERVICE_STATUS_HANDLE = SERVICE_STATUS_HANDLE(std::ptr::null_mut());
+    // Written by the service's thread and read by the control handler's.
+    static HANDLE: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
     fn status(state: SERVICE_STATUS_CURRENT_STATE, exit: u32) {
         let s = SERVICE_STATUS {
@@ -646,9 +648,9 @@ mod scm {
             dwCheckPoint: 0,
             dwWaitHint: if state == SERVICE_STOP_PENDING { 5000 } else { 0 },
         };
-        unsafe {
-            let _ = SetServiceStatus(HANDLE, &s);
-        }
+        // SAFETY: the handle Windows gave this service, never closed (null, which is refused, before that), and a
+        // structure that outlives the call.
+        let _ = unsafe { SetServiceStatus(SERVICE_STATUS_HANDLE(HANDLE.load(Ordering::SeqCst)), &s) };
     }
 
     unsafe extern "system" fn handler(ctrl: u32, _ev: u32, _data: *mut core::ffi::c_void, _ctx: *mut core::ffi::c_void) -> u32 {
@@ -670,8 +672,9 @@ mod scm {
 
     unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         let name = wide(super::NAME);
-        match RegisterServiceCtrlHandlerExW(windows::core::PCWSTR(name.as_ptr()), Some(handler), None) {
-            Ok(h) => HANDLE = h,
+        // SAFETY: a NUL-terminated name, and a handler that lives as long as the program and takes no context.
+        match unsafe { RegisterServiceCtrlHandlerExW(windows::core::PCWSTR(name.as_ptr()), Some(handler), None) } {
+            Ok(h) => HANDLE.store(h.0, Ordering::SeqCst),
             Err(_) => return,
         }
         status(SERVICE_RUNNING, 0);
