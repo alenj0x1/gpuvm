@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 
@@ -14,48 +14,79 @@ const ACCESS_DENIED_OBJECT_ACE_TYPE: u32 = 6;
 const ACCESS_DENIED_CALLBACK_ACE_TYPE: u32 = 10;
 const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u32 = 12;
 
+/// An entry of an access list.
+enum Ace {
+    /// The plain form that allows. Its SID is inside the descriptor: valid only while that lives.
+    Allow { mask: u32, inherited: bool, sid: PSID },
+    Deny,
+    /// Any other form, or one that can't be read.
+    Other,
+}
+
+/// The entries of a descriptor's access list; none without a list.
+fn aces(sd: &SecurityDescriptor) -> Vec<Ace> {
+    const DENIED: [u32; 4] = [ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE];
+    let dacl = sd.dacl();
+    // SAFETY: null, or a list inside a descriptor that is alive.
+    let count = unsafe { dacl.as_ref() }.map_or(0, |list| u32::from(list.AceCount));
+    let entry = |i| {
+        let mut ace = std::ptr::null_mut();
+        // SAFETY: the same list, which isn't null; the entry it gives is inside it.
+        if unsafe { GetAce(dacl, i, &mut ace) } == 0 {
+            return Ace::Other;
+        }
+        // SAFETY: every entry starts with this header.
+        let header = unsafe { ace.cast::<ACE_HEADER>().read() };
+        match u32::from(header.AceType) {
+            ACCESS_ALLOWED_ACE_TYPE => {
+                let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
+                // SAFETY: an entry of this kind has a mask and then a whole SID.
+                let (mask, sid) = unsafe { ((*allowed).Mask, (&raw mut (*allowed).SidStart).cast()) };
+                Ace::Allow { mask, inherited: u32::from(header.AceFlags) & INHERITED_ACE != 0, sid }
+            }
+            kind if DENIED.contains(&kind) => Ace::Deny,
+            _ => Ace::Other,
+        }
+    };
+    (0..count).map(entry).collect()
+}
+
 pub fn copy_allow_entries(from: &Path, to: &Path) -> Result<(), String> {
     let source = SecurityDescriptor::of_file(from, DACL_SECURITY_INFORMATION).map_err(|r| format!("{}: security read failed ({r})", from.display()))?;
-    let src_acl = source.dacl();
-    unsafe {
-        let mut entries: Vec<EXPLICIT_ACCESS_W> = Vec::new();
-        if !src_acl.is_null() {
-            for i in 0..(*src_acl).AceCount as u32 {
-                let mut ace = std::ptr::null_mut();
-                if GetAce(src_acl, i, &mut ace) == 0 {
-                    continue;
-                }
-                let header = &*(ace as *const ACE_HEADER);
-                if header.AceType as u32 != ACCESS_ALLOWED_ACE_TYPE || header.AceFlags as u32 & INHERITED_ACE != 0 {
-                    continue;
-                }
-                let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
-                entries.push(EXPLICIT_ACCESS_W {
-                    grfAccessPermissions: allowed.Mask,
-                    grfAccessMode: GRANT_ACCESS,
-                    grfInheritance: NO_INHERITANCE,
-                    Trustee: TRUSTEE_W {
-                        pMultipleTrustee: std::ptr::null_mut(),
-                        MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
-                        TrusteeForm: TRUSTEE_IS_SID,
-                        TrusteeType: TRUSTEE_IS_UNKNOWN,
-                        ptstrName: std::ptr::addr_of!(allowed.SidStart) as *mut u16,
-                    },
-                });
-            }
-        }
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let target = SecurityDescriptor::of_file(to, DACL_SECURITY_INFORMATION).map_err(|r| format!("{}: security read failed ({r})", to.display()))?;
-        let mut merged = Local::default();
-        let r = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), target.dacl(), merged.out());
-        if r != ERROR_SUCCESS {
-            return Err(format!("{}: entries not merged ({r})", to.display()));
-        }
-        let r = SetNamedSecurityInfoW(wide_path(to).as_ptr() as *mut u16, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), merged.as_ptr(), std::ptr::null());
-        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{}: security write failed ({r})", to.display())) }
+    let own = aces(&source).into_iter().filter_map(|ace| match ace {
+        Ace::Allow { mask, inherited: false, sid } => Some(EXPLICIT_ACCESS_W {
+            grfAccessPermissions: mask,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: NO_INHERITANCE,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: sid.cast(),
+            },
+        }),
+        _ => None,
+    });
+    let entries: Vec<EXPLICIT_ACCESS_W> = own.collect();
+    if entries.is_empty() {
+        return Ok(());
     }
+    let target = SecurityDescriptor::of_file(to, DACL_SECURITY_INFORMATION).map_err(|r| format!("{}: security read failed ({r})", to.display()))?;
+    let mut merged = Local::default();
+    // SAFETY: entries whose SIDs are inside `source`, and a list inside `target` (or null), all alive; the new list is
+    // allocated for `merged` to free.
+    let r = unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), target.dacl(), merged.out()) };
+    if r != ERROR_SUCCESS {
+        return Err(format!("{}: entries not merged ({r})", to.display()));
+    }
+    let path = wide_path(to);
+    // SAFETY: a NUL-terminated path, which the call only reads, and the list just made (with entries, so not a null, which
+    // would let everyone in).
+    let r = unsafe {
+        SetNamedSecurityInfoW(path.as_ptr().cast_mut(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), merged.as_ptr(), std::ptr::null())
+    };
+    if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{}: security write failed ({r})", to.display())) }
 }
 
 const ADMIN_SIDS: &[&str] = &["S-1-5-32-544", "S-1-5-18"];
@@ -75,34 +106,17 @@ fn root_acl_ok(path: &Path) -> bool {
 // An entry that can't be read, or that allows something in a form other than the plain one (with a condition, or for one
 // kind of object), counts as one that lets others in: GpuVM never writes those.
 fn only_admins_write(sd: &SecurityDescriptor) -> bool {
-    const DENIED: [u32; 4] = [ACCESS_DENIED_ACE_TYPE, ACCESS_DENIED_OBJECT_ACE_TYPE, ACCESS_DENIED_CALLBACK_ACE_TYPE, ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE];
-    let dacl = sd.dacl();
     let (mut control, mut revision) = (0u16, 0u32);
     // SAFETY: a descriptor that is alive and two numbers of ours; on failure `control` stays 0, which isn't protected.
     unsafe { GetSecurityDescriptorControl(sd.as_ptr(), &mut control, &mut revision) };
-    if !admins_own(sd) || control & SE_DACL_PROTECTED == 0 || dacl.is_null() {
+    if !admins_own(sd) || control & SE_DACL_PROTECTED == 0 || sd.dacl().is_null() {
         return false;
     }
-    // SAFETY: a list inside a descriptor that is alive.
-    let count = unsafe { (*dacl).AceCount } as u32;
-    (0..count).all(|i| {
-        let mut ace = std::ptr::null_mut();
-        // SAFETY: the same list; the entry it gives is inside it.
-        if unsafe { GetAce(dacl, i, &mut ace) } == 0 {
-            return false;
-        }
-        // SAFETY: every entry starts with this header.
-        let kind = unsafe { (*ace.cast::<ACE_HEADER>()).AceType } as u32;
-        if DENIED.contains(&kind) {
-            return true;
-        }
-        if kind != ACCESS_ALLOWED_ACE_TYPE {
-            return false;
-        }
-        let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
-        // SAFETY: an entry of this kind has a mask and then a whole SID.
-        let (mask, sid) = unsafe { ((*allowed).Mask, sid_text((&raw const (*allowed).SidStart).cast_mut().cast())) };
-        mask & WRITE_RIGHTS == 0 || sid.is_ok_and(|sid| ADMIN_SIDS.contains(&sid.as_str()))
+    aces(sd).into_iter().all(|ace| match ace {
+        // SAFETY: a SID inside `sd`, which is alive.
+        Ace::Allow { mask, sid, .. } => mask & WRITE_RIGHTS == 0 || unsafe { sid_text(sid) }.is_ok_and(|sid| ADMIN_SIDS.contains(&sid.as_str())),
+        Ace::Deny => true,
+        Ace::Other => false,
     })
 }
 
@@ -129,11 +143,12 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 fn create_protected(path: &Path) -> Result<bool, String> {
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
     let sd = SecurityDescriptor::from_sddl(ROOT_SDDL).map_err(|e| failed("SDDL", &e))?;
+    // SAFETY: a NUL-terminated path and attributes whose descriptor is alive.
     if unsafe { CreateDirectoryW(wide_path(path).as_ptr(), sd.attributes().as_ptr()) } != 0 {
         return Ok(true);
     }
     match last_code() {
-        183 => Ok(false),
+        ERROR_ALREADY_EXISTS => Ok(false),
         code => Err(format!("{}: Windows error {code}", path.display())),
     }
 }
@@ -190,10 +205,7 @@ fn is_dir_entry(meta: &std::fs::Metadata) -> bool {
 
 // The link itself, never what it points to.
 fn remove_link(path: &Path, dir: bool) -> std::io::Result<()> {
-    use windows_sys::Win32::Storage::FileSystem::{DeleteFileW, RemoveDirectoryW};
-    let p = wide_path(path);
-    let ok = unsafe { if dir { RemoveDirectoryW(p.as_ptr()) } else { DeleteFileW(p.as_ptr()) } };
-    if ok != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if dir { std::fs::remove_dir(path) } else { std::fs::remove_file(path) }
 }
 
 fn privileges() {
@@ -279,6 +291,29 @@ pub fn init_root(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_made_again_keeps_only_the_old_one_s_own_allow_entries() {
+        let dir = std::env::temp_dir().join(format!("gpuvm-allow-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("open")).unwrap();
+        let (old, new) = (dir.join("open").join("old"), dir.join("new"));
+        std::fs::write(&old, "").unwrap();
+        std::fs::write(&new, "").unwrap();
+        let me = crate::win::own_sid().unwrap();
+        let give = |path: &Path, sddl: &str, how| SecurityDescriptor::from_sddl(sddl).unwrap().apply_to(path, DACL_SECURITY_INFORMATION | how).unwrap();
+        give(&dir.join("open"), &format!("D:P(A;OICI;FA;;;{me})(A;OICI;FR;;;WD)"), PROTECTED_DACL_SECURITY_INFORMATION);
+        give(&old, "D:(D;;FW;;;BG)(A;;FR;;;S-1-5-83-1-1-2-3-4)", UNPROTECTED_DACL_SECURITY_INFORMATION);
+        give(&new, &format!("D:P(A;;FA;;;{me})"), PROTECTED_DACL_SECURITY_INFORMATION);
+        let inherited = |sd| aces(sd).iter().any(|a| matches!(a, Ace::Allow { inherited: true, .. }));
+        assert!(inherited(&SecurityDescriptor::of_file(&old, DACL_SECURITY_INFORMATION).unwrap()));
+        copy_allow_entries(&old, &new).unwrap();
+        let read = SecurityDescriptor::of_file(&new, DACL_SECURITY_INFORMATION).unwrap();
+        // SAFETY: SIDs inside a descriptor that is alive.
+        let mut now: Vec<String> = aces(&read).into_iter().map(|a| match a { Ace::Allow { sid, .. } => unsafe { sid_text(sid) }.unwrap(), _ => "other".into() }).collect();
+        now.sort();
+        assert_eq!(now, [me, "S-1-5-83-1-1-2-3-4".to_string()], "neither what it inherited nor what it denied");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn elevated() -> bool {
         std::process::Command::new("net").arg("session").output().is_ok_and(|o| o.status.success())
