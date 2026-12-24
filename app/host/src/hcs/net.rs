@@ -13,7 +13,7 @@ use std::net::Ipv4Addr;
 use serde_json::{json, Value};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
-use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_TABLE2};
+use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2};
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows_sys::Win32::System::Com::CoCreateGuid;
 
@@ -335,6 +335,7 @@ fn reset_slot(s: &Slot, subnet: [u8; 3], routes: &[(Ipv4Addr, u8, u32)]) -> Resu
         return Err(format!("another host network now overlaps {}.0/24", subnet_text(subnet)));
     }
     wfp::filter_interface(luid, index, wfp::Kind::Isolated)?;
+    // SAFETY: plain values.
     let rc = unsafe { FlushIpNetTable2(AF_INET, index) };
     if rc != ERROR_SUCCESS {
         return Err(format!("forget {alias}'s neighbours failed ({rc})"));
@@ -407,19 +408,20 @@ const MAX_FREE_SLOTS: usize = 4;
 /// The host's IPv4 routes narrower than default-like ones (on-link networks, host routes, a split-tunnel VPN's
 /// networks): destination, prefix length and interface index.
 fn routes() -> Vec<(Ipv4Addr, u8, u32)> {
-    let mut out = Vec::new();
     let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
-    if unsafe { GetIpForwardTable2(AF_INET, &mut table) } == 0 {
-        unsafe {
-            for r in std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) {
-                let len = r.DestinationPrefix.PrefixLength;
-                if !super::relay::default_like(len) {
-                    out.push((Ipv4Addr::from(u32::from_be(r.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr)), len, r.InterfaceIndex));
-                }
-            }
-            FreeMibTable(table.cast());
-        }
+    // SAFETY: a pointer of ours for the table it allocates, freed below.
+    if unsafe { GetIpForwardTable2(AF_INET, &mut table) } != ERROR_SUCCESS {
+        return Vec::new();
     }
+    // SAFETY: a filled table holds as many rows as it counts, one after another, alive until it is freed below.
+    let rows: &[MIB_IPFORWARD_ROW2] = unsafe { std::slice::from_raw_parts((&raw const (*table).Table).cast(), (*table).NumEntries as usize) };
+    let out = rows
+        .iter()
+        .map(|r| (super::tables::ipv4(&r.DestinationPrefix.Prefix), r.DestinationPrefix.PrefixLength, r.InterfaceIndex))
+        .filter(|(_, len, _)| !super::relay::default_like(*len))
+        .collect();
+    // SAFETY: allocated by the call above and freed once; `out` holds copies.
+    unsafe { FreeMibTable(table.cast()) };
     out
 }
 

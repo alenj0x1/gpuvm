@@ -23,7 +23,7 @@ use windows_sys::Win32::Foundation::{
 };
 
 use super::wfp::Kind;
-use crate::win::zeroed;
+use crate::win::{file_info, text_of, wide};
 
 /// The calls a test can make fail, and that the call log names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -349,12 +349,8 @@ pub type FileId = (u32, u64);
 
 /// The volume and file index of an existing file: what stays the same when it is moved or its folder renamed.
 fn file_id(p: &Path) -> Option<FileId> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-    let f = std::fs::File::open(p).ok()?;
-    let mut info: BY_HANDLE_FILE_INFORMATION = zeroed();
-    (unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) } != 0)
-        .then(|| (info.dwVolumeSerialNumber, ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
+    let info = file_info(&std::fs::File::open(p).ok()?).ok()?;
+    Some((info.dwVolumeSerialNumber, ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64))
 }
 
 /// Every file under the fake's folder by its id, where it is now.
@@ -383,33 +379,27 @@ fn hresult_from_win32(code: u32) -> HRESULT {
     (0x8007_0000 | (code & 0xFFFF)) as HRESULT
 }
 
+/// A text given to one of the fake's functions: null or NUL-terminated, as Windows' own ask.
 fn read_wide(p: PCWSTR) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    unsafe {
-        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
-    }
+    // SAFETY: what whoever calls the fake promises.
+    unsafe { text_of(p) }
 }
 
 /// A string the caller frees with LocalFree, as HCS and HCN hand them out.
 fn local_wide(s: &str) -> PWSTR {
     use windows_sys::Win32::System::Memory::{LocalAlloc, LMEM_FIXED};
-    let w: Vec<u16> = s.encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        let p = LocalAlloc(LMEM_FIXED, w.len() * 2) as *mut u16;
-        assert!(!p.is_null(), "LocalAlloc");
-        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-        p
-    }
+    let w = wide(s);
+    // SAFETY: plain values.
+    let p = unsafe { LocalAlloc(LMEM_FIXED, w.len() * 2) } as *mut u16;
+    assert!(!p.is_null(), "LocalAlloc");
+    // SAFETY: a new block with room for the text.
+    unsafe { p.copy_from_nonoverlapping(w.as_ptr(), w.len()) };
+    p
 }
 
 fn guid_text(g: *const GUID) -> String {
-    if g.is_null() {
-        return String::new();
-    }
-    super::net::guid_string(unsafe { &*g })
+    // SAFETY: null or an id that outlives the call, as whoever calls the fake promises.
+    unsafe { g.as_ref() }.map(super::net::guid_string).unwrap_or_default()
 }
 
 fn runtime_id(id: &str) -> String {
@@ -521,6 +511,7 @@ fn set_record(record: *mut PWSTR, hr: HRESULT, what: &str) {
     if record.is_null() {
         return;
     }
+    // SAFETY: a pointer for the text, as whoever calls the fake promises; not null (checked above).
     unsafe { *record = if hr < 0 { local_wide(&json!({ "Error": format!("{what} (fake)"), "ErrorCode": hr }).to_string()) } else { std::ptr::null_mut() } };
 }
 

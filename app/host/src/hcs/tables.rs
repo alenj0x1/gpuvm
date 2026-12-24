@@ -47,7 +47,7 @@ pub struct Interface {
     pub alias: String,
 }
 
-fn ipv4(a: &SOCKADDR_INET) -> Ipv4Addr {
+pub(super) fn ipv4(a: &SOCKADDR_INET) -> Ipv4Addr {
     // SAFETY: every member of the union is plain numbers, valid whatever it holds.
     Ipv4Addr::from(u32::from_be(unsafe { a.Ipv4.sin_addr.S_un.S_addr }))
 }
