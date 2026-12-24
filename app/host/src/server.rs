@@ -349,12 +349,8 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         }
         AssignProcessToJobObject(job(), pi.hProcess);
         ResumeThread(pi.hThread);
-        CloseHandle(pi.hThread);
-        let stdin = File::from_raw_handle(in_w.0);
-        let stdout = BufReader::new(File::from_raw_handle(out_r.0));
-        std::mem::forget(in_w);
-        std::mem::forget(out_r);
-        Ok(Worker { process: Handle(pi.hProcess), stdin, stdout })
+        drop(Handle(pi.hThread));
+        Ok(Worker { process: Handle(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) })
     }
 }
 

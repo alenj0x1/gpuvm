@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Ioctl::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
-use crate::win::{wide, wide_path, Handle};
+use crate::win::{create_file, volume_names, wide, wide_path, Handle};
 
 pub const GPT_EFI: GUID = GUID::from_u128(0xc12a7328_f81f_11d2_ba4b_00a0c93ec93b);
 pub const GPT_MSR: GUID = GUID::from_u128(0xe3c9e316_0b5c_4db8_817d_f92df00215ae);
@@ -28,13 +28,8 @@ fn new_guid() -> GUID {
 }
 
 fn open_disk(number: u32) -> Result<Handle, String> {
-    let h = unsafe {
-        CreateFileW(wide(&format!(r"\\.\PhysicalDrive{number}")).as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open disk {number}: {}", std::io::Error::last_os_error()));
-    }
-    Ok(Handle(h))
+    create_file(format!(r"\\.\PhysicalDrive{number}"), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0)
+        .map_err(|e| format!("open disk {number}: {e}"))
 }
 
 fn ioctl<I, O>(h: &Handle, code: u32, input: Option<&I>, output: Option<&mut O>, what: &str) -> Result<(), String> {
@@ -112,30 +107,15 @@ pub fn set_partition_type(number: u32, start: i64, kind: GUID) -> Result<(), Str
 // Volumes (\\?\Volume{...}\) on a disk with the byte offset where each starts, largest first.
 pub fn volumes(number: u32) -> Vec<(String, i64, i64)> {
     let mut out = Vec::new();
-    let mut name = [0u16; 64];
-    unsafe {
-        let find = FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32);
-        if find == INVALID_HANDLE_VALUE {
-            return out;
+    for vol in volume_names() {
+        let Ok(h) = create_file(vol.trim_end_matches('\\'), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0) else { continue };
+        let mut extents: VOLUME_DISK_EXTENTS = unsafe { std::mem::zeroed() };
+        if ioctl::<(), _>(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None, Some(&mut extents), "extents").is_ok()
+            && extents.NumberOfDiskExtents >= 1
+            && extents.Extents[0].DiskNumber == number
+        {
+            out.push((vol, extents.Extents[0].StartingOffset, extents.Extents[0].ExtentLength));
         }
-        loop {
-            let vol = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]);
-            let h = CreateFileW(wide(vol.trim_end_matches('\\')).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
-            if h != INVALID_HANDLE_VALUE {
-                let h = Handle(h);
-                let mut extents: VOLUME_DISK_EXTENTS = std::mem::zeroed();
-                if ioctl::<(), _>(&h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, None, Some(&mut extents), "extents").is_ok()
-                    && extents.NumberOfDiskExtents >= 1
-                    && extents.Extents[0].DiskNumber == number
-                {
-                    out.push((vol, extents.Extents[0].StartingOffset, extents.Extents[0].ExtentLength));
-                }
-            }
-            if FindNextVolumeW(find, name.as_mut_ptr(), name.len() as u32) == 0 {
-                break;
-            }
-        }
-        FindVolumeClose(find);
     }
     out.sort_by(|a, b| b.2.cmp(&a.2));
     out
@@ -309,11 +289,8 @@ pub fn grow_to_max(number: u32, volume: &str) -> Result<(), String> {
     let req = DISK_GROW_PARTITION { PartitionNumber: part, BytesToGrow: grow };
     ioctl::<_, ()>(&disk, IOCTL_DISK_GROW_PARTITION, Some(&req), None, "grow the partition")?;
     ioctl::<(), ()>(&disk, IOCTL_DISK_UPDATE_PROPERTIES, None, None, "refresh the disk")?;
-    let h = unsafe { CreateFileW(wide(volume.trim_end_matches('\\')).as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open the volume: {}", std::io::Error::last_os_error()));
-    }
-    let h = Handle(h);
+    let h = create_file(volume.trim_end_matches('\\'), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0)
+        .map_err(|e| format!("open the volume: {e}"))?;
     let sectors: i64 = (length + grow) / 512;
     ioctl::<_, ()>(&h, FSCTL_EXTEND_VOLUME, Some(&sectors), None, "extend the volume")
 }
@@ -390,32 +367,12 @@ pub fn attach_iso(path: &Path) -> Result<Iso, String> {
 
 // The volume of a CD device (\Device\CdRom1), by asking each volume which device it is.
 fn cd_volume(device: &str) -> Option<String> {
-    let mut name = [0u16; 64];
-    let mut found = None;
-    unsafe {
-        let find = FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32);
-        if find == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        loop {
-            let vol = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]);
-            let short = vol.trim_start_matches(r"\\?\").trim_end_matches('\\');
-            let mut target = [0u16; 260];
-            let n = QueryDosDeviceW(wide(short).as_ptr(), target.as_mut_ptr(), target.len() as u32) as usize;
-            if n > 0 {
-                let t = String::from_utf16_lossy(&target[..target.iter().position(|&c| c == 0).unwrap_or(0)]).to_uppercase();
-                if t == device {
-                    found = Some(vol);
-                    break;
-                }
-            }
-            if FindNextVolumeW(find, name.as_mut_ptr(), name.len() as u32) == 0 {
-                break;
-            }
-        }
-        FindVolumeClose(find);
-    }
-    found
+    volume_names().into_iter().find(|vol| {
+        let short = vol.trim_start_matches(r"\\?\").trim_end_matches('\\');
+        let mut target = [0u16; 260];
+        let n = unsafe { QueryDosDeviceW(wide(short).as_ptr(), target.as_mut_ptr(), target.len() as u32) };
+        n > 0 && String::from_utf16_lossy(&target[..target.iter().position(|&c| c == 0).unwrap_or(0)]).to_uppercase() == device
+    })
 }
 
 pub fn is_link(path: &Path) -> bool {

@@ -7,13 +7,15 @@
 //! a shared guest's connections to the host's other addresses before these layers see them; `refresh_hairpin` refuses
 //! those by address.
 
+use std::marker::PhantomData;
+
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Networking::WinSock::AF_INET;
 
-use crate::win::{failed, last_error, wide, SecurityDescriptor};
+use crate::win::{failed, last_error, wide, Handle, SecurityDescriptor};
 
 /// GpuVM's sublayer: the highest weight a sublayer can have, and hard blocks (the action right cleared), so a permit
 /// another provider adds (a VPN client, for example) does not override them; the viewer's sublayer (viewer_net.rs)
@@ -34,7 +36,8 @@ const FWP_E_FILTER_NOT_FOUND: u32 = 0x8032_0003;
 
 /// One process at a time makes, filters or removes isolated networks (each `gpuvm-host hcs start` is its own
 /// process): two starts could otherwise pick the same subnet, or the startup sweep remove a new network's filters.
-pub struct HostLock(HANDLE);
+/// Windows lets only the thread that took it release it, so it can't be sent to another.
+pub struct HostLock(Handle, PhantomData<*const ()>);
 
 /// SYSTEM and Administrators only.
 const LOCK_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
@@ -49,27 +52,21 @@ impl HostLock {
         // the worker only read access, and asking for every right failed. Both get full access, and only the rights
         // waiting and releasing need are asked for.
         let sd = SecurityDescriptor::from_sddl(LOCK_SDDL).map_err(|e| failed("the isolated networks' lock", &e))?;
-        let h = unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) };
-        if h.is_null() {
+        let h = Handle(unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) });
+        if h.0.is_null() {
             return Err(last_error("couldn't create the isolated networks' lock"));
         }
         // WAIT_OBJECT_0 or WAIT_ABANDONED (a holder that died): either way this process holds it now.
-        match unsafe { WaitForSingleObject(h, 120_000) } {
-            0 | 0x80 => Ok(HostLock(h)),
-            _ => {
-                unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
-                Err("another start kept the isolated networks busy for two minutes".into())
-            }
+        match unsafe { WaitForSingleObject(h.0, 120_000) } {
+            0 | 0x80 => Ok(HostLock(h, PhantomData)),
+            _ => Err("another start kept the isolated networks busy for two minutes".into()),
         }
     }
 }
 
 impl Drop for HostLock {
     fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
-        }
+        unsafe { windows_sys::Win32::System::Threading::ReleaseMutex(self.0.0) };
     }
 }
 
@@ -946,19 +943,15 @@ mod tests {
         use windows_sys::Win32::System::Threading::{CreateMutexExW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
         let name = wide(&format!(r"Global\GpuVMLab088Lock{}", std::process::id()));
         let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GRGX;;;BA)").unwrap();
-        let first = unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) };
-        assert!(!first.is_null(), "{}", crate::win::last_error("create"));
+        let first = Handle(unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) });
+        assert!(!first.0.is_null(), "{}", crate::win::last_error("create"));
         let old = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         println!("old way: {}", if old.is_null() { crate::win::last_error("open") } else { "opened".into() });
-        let new = unsafe { CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, LOCK_ACCESS) };
-        assert!(!new.is_null(), "{}", crate::win::last_error("open with the lock's rights"));
-        assert_eq!(unsafe { WaitForSingleObject(new, 1000) }, 0);
-        assert_ne!(unsafe { ReleaseMutex(new) }, 0);
+        let new = Handle(unsafe { CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, LOCK_ACCESS) });
+        assert!(!new.0.is_null(), "{}", crate::win::last_error("open with the lock's rights"));
+        assert_eq!(unsafe { WaitForSingleObject(new.0, 1000) }, 0);
+        assert_ne!(unsafe { ReleaseMutex(new.0) }, 0);
         assert!(old.is_null(), "the earlier way is refused");
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(new);
-            windows_sys::Win32::Foundation::CloseHandle(first);
-        }
     }
 
     fn gpuvm(luid: u64, index: u32) -> (u64, u32, String, Kind) {

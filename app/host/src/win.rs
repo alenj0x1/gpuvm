@@ -1,4 +1,6 @@
+use std::fs::File;
 use std::io;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::*;
@@ -7,9 +9,11 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::RemoteDesktop::*;
 use windows_sys::Win32::System::Threading::*;
 
+mod files;
 mod memory;
 mod security;
 
+pub use files::{create_file, delete_on_close, file_info, final_path, volume_names};
 pub use memory::{text_of, Local, LocalText};
 pub use security::{sid_text, SecurityDescriptor};
 
@@ -24,7 +28,12 @@ pub fn wide_path(p: &Path) -> Vec<u16> {
 
 /// The code of this thread's last Windows error. Dropping a handle or any other call in between can change it.
 pub fn last_code() -> u32 {
-    io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
+    code_of(&io::Error::last_os_error())
+}
+
+/// Windows' code of an error; 0 when it didn't come from Windows.
+pub fn code_of(e: &io::Error) -> u32 {
+    e.raw_os_error().unwrap_or(0) as u32
 }
 
 pub fn last_error(what: &str) -> String {
@@ -33,7 +42,7 @@ pub fn last_error(what: &str) -> String {
 
 /// `last_error`, for an error read before something else could change it.
 pub fn failed(what: &str, e: &io::Error) -> String {
-    format!("{what} failed (error {})", e.raw_os_error().unwrap_or(0) as u32)
+    format!("{what} failed (error {})", code_of(e))
 }
 
 /// A kernel handle, closed when dropped.
@@ -51,10 +60,29 @@ impl Drop for Handle {
     }
 }
 
-pub fn open_process(pid: u32) -> Result<Handle, String> {
+impl AsRawHandle for Handle {
+    fn as_raw_handle(&self) -> RawHandle {
+        self.0
+    }
+}
+
+impl From<Handle> for File {
+    fn from(h: Handle) -> File {
+        let h = std::mem::ManuallyDrop::new(h);
+        // SAFETY: the handle was `h`'s alone, and `h` no longer closes it: the file does.
+        unsafe { File::from_raw_handle(h.0) }
+    }
+}
+
+/// OpenProcess with exactly these rights and a handle no child process inherits.
+pub fn open_process_for(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Handle> {
     // SAFETY: plain values; the handle is owned by Handle from here on.
-    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if h.is_null() { Err(last_error("OpenProcess")) } else { Ok(Handle(h)) }
+    let h = unsafe { OpenProcess(access, 0, pid) };
+    if h.is_null() { Err(io::Error::last_os_error()) } else { Ok(Handle(h)) }
+}
+
+pub fn open_process(pid: u32) -> Result<Handle, String> {
+    open_process_for(pid, PROCESS_QUERY_LIMITED_INFORMATION).map_err(|e| failed("OpenProcess", &e))
 }
 
 pub fn process_image(process: HANDLE) -> Result<PathBuf, String> {
@@ -313,26 +341,12 @@ pub fn check_access(path: &str, kind: PathAccess) -> Result<(), String> {
         PathAccess::ListFolder => (FILE_LIST_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS),
         PathAccess::WriteFolder => (FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS),
     };
-    // SAFETY: a NUL-terminated path and no optional structures; the handle is owned by Handle once it is valid.
-    let h = unsafe {
-        CreateFileW(wide(path).as_ptr(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(),
-            OPEN_EXISTING, flags, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(match last_code() {
-            ERROR_ACCESS_DENIED => format!("Your user has no access to {path}."),
-            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => format!("{path} doesn't exist."),
-            code => format!("{path} couldn't be opened (error {code})."),
-        });
-    }
-    let h = Handle(h);
-    let mut buf = [0u16; 1024];
-    // SAFETY: an open handle and a buffer valid for the length given.
-    let len = unsafe { GetFinalPathNameByHandleW(h.0, buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED) } as usize;
-    if len == 0 || len >= buf.len() {
-        return Err(last_error("GetFinalPathNameByHandleW"));
-    }
-    let real = String::from_utf16_lossy(&buf[..len]);
+    let h = create_file(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, flags).map_err(|e| match code_of(&e) {
+        ERROR_ACCESS_DENIED => format!("Your user has no access to {path}."),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => format!("{path} doesn't exist."),
+        code => format!("{path} couldn't be opened (error {code})."),
+    })?;
+    let real = final_path(&h).map_err(|e| failed("GetFinalPathNameByHandleW", &e))?;
     let real = real.strip_prefix(r"\\?\").unwrap_or(&real);
     if !same_place(real, &long_path(path)) {
         return Err(format!("{path} goes through a link to another folder; choose the real location."));
@@ -367,6 +381,14 @@ mod tests {
         // SAFETY: plain values.
         unsafe { SetLastError(0) };
         assert_eq!(last_error("x"), "x failed (error 0)");
+    }
+
+    #[test]
+    fn a_process_is_opened_by_its_id_or_says_why_not() {
+        let own = open_process(std::process::id()).unwrap();
+        assert!(process_image(own.0).unwrap().is_absolute());
+        assert_eq!(open_process(0).err().unwrap(), "OpenProcess failed (error 87)");
+        assert_eq!(code_of(&open_process_for(0, PROCESS_SYNCHRONIZE).err().unwrap()), ERROR_INVALID_PARAMETER);
     }
 
     #[test]

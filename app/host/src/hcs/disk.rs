@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Ioctl::*;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use super::platform::{CloseHandle, GetVirtualDiskInformation, OpenVirtualDisk};
-use crate::win::{wide, wide_path};
+use crate::win::{create_file, volume_names, wide, wide_path};
 
 const VENDOR_MICROSOFT: GUID = GUID::from_u128(0xec984aec_a0f9_47e9_901f_71415a66345b);
 
@@ -429,35 +429,12 @@ fn disk_number(physical: &str) -> Option<u32> {
 }
 
 fn volumes_on_disk(number: u32) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut name = [0u16; 64];
-    unsafe {
-        let find = FindFirstVolumeW(name.as_mut_ptr(), name.len() as u32);
-        if find == INVALID_HANDLE_VALUE {
-            return out;
-        }
-        loop {
-            let vol = String::from_utf16_lossy(&name[..name.iter().position(|&c| c == 0).unwrap_or(0)]);
-            if volume_disk(&vol) == Some(number) {
-                out.push(vol);
-            }
-            if FindNextVolumeW(find, name.as_mut_ptr(), name.len() as u32) == 0 {
-                break;
-            }
-        }
-        FindVolumeClose(find);
-    }
-    out
+    volume_names().into_iter().filter(|v| volume_disk(v) == Some(number)).collect()
 }
 
 fn volume_disk(volume: &str) -> Option<u32> {
-    let device = wide(volume.trim_end_matches('\\'));
+    let h = create_file(volume.trim_end_matches('\\'), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0).ok()?;
     unsafe {
-        let h = CreateFileW(device.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
-        if h == INVALID_HANDLE_VALUE {
-            return None;
-        }
-        let h = Handle(h);
         let mut extents: VOLUME_DISK_EXTENTS = std::mem::zeroed();
         let mut returned = 0u32;
         let ok = DeviceIoControl(h.0, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, std::ptr::null(), 0,

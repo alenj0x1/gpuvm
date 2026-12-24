@@ -4,13 +4,12 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
-use windows_sys::Win32::Foundation::{CloseHandle, UNICODE_STRING};
+use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, UNICODE_STRING};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-use crate::win::wide;
+use crate::win::{open_process, text_of, wide, Handle};
 
 pub struct Process {
     pub pid: u32,
@@ -20,33 +19,28 @@ pub struct Process {
 pub fn list() -> Vec<Process> {
     let mut out = Vec::new();
     unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snap.is_null() || snap as isize == -1 {
+        let snap = Handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        if snap.0.is_null() || snap.0 == INVALID_HANDLE_VALUE {
             return out;
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = Process32FirstW(snap, &mut e);
+        let mut ok = Process32FirstW(snap.0, &mut e);
         while ok != 0 {
             let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
             out.push(Process { pid: e.th32ProcessID, name: String::from_utf16_lossy(&e.szExeFile[..end]) });
-            ok = Process32NextW(snap, &mut e);
+            ok = Process32NextW(snap.0, &mut e);
         }
-        CloseHandle(snap);
     }
     out
 }
 
 pub fn working_set(pid: u32) -> u64 {
+    let Ok(h) = open_process(pid) else { return 0 };
     unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return 0;
-        }
         let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
         c.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        let ok = K32GetProcessMemoryInfo(h, &mut c, c.cb);
-        CloseHandle(h);
+        let ok = K32GetProcessMemoryInfo(h.0, &mut c, c.cb);
         if ok == 0 { 0 } else { c.WorkingSetSize as u64 }
     }
 }
@@ -54,28 +48,18 @@ pub fn working_set(pid: u32) -> u64 {
 pub fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::STILL_ACTIVE;
     use windows_sys::Win32::System::Threading::GetExitCodeProcess;
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return false;
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(h, &mut code);
-        CloseHandle(h);
-        ok != 0 && code == STILL_ACTIVE as u32
-    }
+    let Ok(h) = open_process(pid) else { return false };
+    let mut code = 0u32;
+    let ok = unsafe { GetExitCodeProcess(h.0, &mut code) };
+    ok != 0 && code == STILL_ACTIVE as u32
 }
 
 pub fn command_line(pid: u32) -> Option<String> {
+    let h = open_process(pid).ok()?;
     unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if h.is_null() {
-            return None;
-        }
         let mut buf = vec![0u64; 4096];
         let mut len = 0u32;
-        let status = NtQueryInformationProcess(h, ProcessCommandLineInformation, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, &mut len);
-        CloseHandle(h);
+        let status = NtQueryInformationProcess(h.0, ProcessCommandLineInformation, buf.as_mut_ptr() as *mut _, (buf.len() * 8) as u32, &mut len);
         if status != 0 {
             return None;
         }
@@ -130,11 +114,7 @@ pub fn gpu_by_process() -> HashMap<u32, f64> {
             if item.FmtValue.CStatus != 0 || item.szName.is_null() {
                 continue;
             }
-            let mut n = 0;
-            while *item.szName.add(n) != 0 {
-                n += 1;
-            }
-            let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.szName, n));
+            let name = text_of(item.szName);
             let Some(pid) = name.strip_prefix("pid_").and_then(|r| r.split('_').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };
             let total = usage.entry(pid).or_insert(0.0);
             *total = f64::min(100.0, *total + item.FmtValue.Anonymous.doubleValue);

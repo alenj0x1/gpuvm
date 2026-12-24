@@ -11,19 +11,15 @@ use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INF
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use crate::win::{wide, Handle, SecurityDescriptor};
+use crate::win::{create_file, delete_on_close, file_info, Handle, SecurityDescriptor};
 
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 
-fn attributes(h: HANDLE) -> Result<u32, String> {
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(h, &mut info) } == 0 {
-        return Err(format!("read attributes: {}", std::io::Error::last_os_error()));
-    }
-    Ok(info.dwFileAttributes)
+fn attributes(h: &Handle) -> Result<u32, String> {
+    file_info(h).map(|info| info.dwFileAttributes).map_err(|e| format!("read attributes: {e}"))
 }
 
-fn is_link(h: HANDLE) -> Result<bool, String> {
+fn is_link(h: &Handle) -> Result<bool, String> {
     Ok(attributes(h)? & FILE_ATTRIBUTE_REPARSE_POINT != 0)
 }
 
@@ -138,7 +134,7 @@ fn open_child_w(parent: &Handle, w: &[u16], how: Open, secure: bool, sd: Option<
         Open::DeleteFile | Open::Move => 0,
     };
     let h = nt_open(parent, w, access, share, disposition, kind, sd)?;
-    if is_link(h.0)? {
+    if is_link(&h)? {
         return Err(format!("{name} is a link; GpuVM won't write through it"));
     }
     Ok(h)
@@ -155,17 +151,15 @@ fn plain_parts(relative: &Path) -> Result<Vec<String>, String> {
     Ok(parts)
 }
 
+/// Opens an existing file or folder by its path on this PC.
+fn open_path(path: &Path, access: u32, share: u32, flags: u32) -> Result<Handle, String> {
+    create_file(&*path.to_string_lossy(), access, share, OPEN_EXISTING, flags).map_err(|e| format!("open {}: {e}", path.display()))
+}
+
 fn open_root(root: &Path) -> Result<Handle, String> {
-    let root_w = wide(&root.to_string_lossy());
-    let h = unsafe {
-        CreateFileW(root_w.as_ptr(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open {}: {}", root.display(), std::io::Error::last_os_error()));
-    }
-    let h = Handle(h);
-    if is_link(h.0)? {
+    let h = open_path(root, FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)?;
+    if is_link(&h)? {
         return Err(format!("{} is a link", root.display()));
     }
     Ok(h)
@@ -320,12 +314,7 @@ fn open_existing(root: &Path, relative: &Path) -> Result<Option<Handle>, String>
 
 /// An existing file under `root` opened to read it as a stream (large files: hashes), never through a link.
 pub fn open_file(root: &Path, relative: &Path) -> Result<Option<std::fs::File>, String> {
-    use std::os::windows::io::FromRawHandle;
-    Ok(open_existing(root, relative)?.map(|h| {
-        let raw = h.0;
-        std::mem::forget(h);
-        unsafe { std::fs::File::from_raw_handle(raw) }
-    }))
+    Ok(open_existing(root, relative)?.map(std::fs::File::from))
 }
 
 /// A JSON file under `root`, read whole up to `limit` bytes; None when it isn't there.
@@ -353,7 +342,7 @@ pub fn kind(root: &Path, relative: &Path) -> Result<Option<Kind>, String> {
             Err(e) => return Err(e),
         };
     }
-    Ok(Some(if attributes(cur.0)? & FILE_ATTRIBUTE_DIRECTORY != 0 { Kind::Folder } else { Kind::File }))
+    Ok(Some(if attributes(&cur)? & FILE_ATTRIBUTE_DIRECTORY != 0 { Kind::Folder } else { Kind::File }))
 }
 
 /// Whether `relative` under `root` is a plain file; false for anything missing, a folder or a link on the way.
@@ -469,10 +458,7 @@ fn reparse_tag(h: &Handle) -> Result<u32, String> {
 }
 
 fn file_id(h: &Handle) -> Result<(u32, u32, u32), String> {
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(h.0, &mut info) } == 0 {
-        return Err(format!("read a file id: {}", std::io::Error::last_os_error()));
-    }
+    let info = file_info(h).map_err(|e| format!("read a file id: {e}"))?;
     Ok((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
 }
 
@@ -521,7 +507,7 @@ fn open_target(parent: &Handle, name: &[u16], source_attrs: u32, sd: Option<&Sec
     let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
     match nt_open(parent, name, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, FILE_NON_DIRECTORY_FILE, None) {
         Ok(h) => {
-            let attrs = attributes(h.0)?;
+            let attrs = attributes(&h)?;
             if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
                 return Err(format!("{shown} is a link; GpuVM won't write through it"));
             }
@@ -544,7 +530,7 @@ fn open_target(parent: &Handle, name: &[u16], source_attrs: u32, sd: Option<&Sec
         attrs,
     };
     let h = nt_create(parent, name, req, sd)?;
-    if is_link(h.0)? {
+    if is_link(&h)? {
         return Err(format!("{shown} is a link; GpuVM won't write through it"));
     }
     Ok(h)
@@ -560,7 +546,7 @@ fn copy_folder(from: &Handle, to: &Handle, copied: &mut Copied, progress: &mut d
             let dst = open_child_w(to, &name, Open::Folder, false, Some(&owned))?;
             copy_folder(&src, &dst, copied, progress)?;
         } else {
-            let dst = open_target(to, &name, attributes(src.0)?, Some(&owned))?;
+            let dst = open_target(to, &name, attributes(&src)?, Some(&owned))?;
             copy_data(&src, &dst, &shown, copied, progress)?;
         }
     }
@@ -598,7 +584,7 @@ pub fn delete_link(root: &Path, relative: &Path) -> Result<(), String> {
     let (folder, name) = existing_folder(root, relative)?;
     let w: Vec<u16> = name.encode_utf16().collect();
     let h = nt_open(&folder, &w, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, FILE_OPEN, 0, None)?;
-    if !is_link(h.0)? {
+    if !is_link(&h)? {
         return Err(format!("{name} is not a link"));
     }
     delete_by_handle(&h).map_err(|e| format!("delete {name}: {e}"))
@@ -607,15 +593,8 @@ pub fn delete_link(root: &Path, relative: &Path) -> Result<(), String> {
 /// Opens a folder on this PC (one the person picked) to read it. A link there (a Steam library moved with a
 /// junction) is resolved this once; everything inside is then walked by handle.
 fn open_dir_read(path: &Path) -> Result<Handle, String> {
-    let h = unsafe {
-        CreateFileW(wide(&path.to_string_lossy()).as_ptr(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open {}: {}", path.display(), std::io::Error::last_os_error()));
-    }
-    let h = Handle(h);
-    if attributes(h.0)? & FILE_ATTRIBUTE_DIRECTORY == 0 {
+    let h = open_path(path, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_BACKUP_SEMANTICS)?;
+    if attributes(&h)? & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Err(format!("{} is not a folder", path.display()));
     }
     Ok(h)
@@ -657,14 +636,8 @@ pub fn copy_tree(source: &Path, root: &Path, relative: &Path, progress: &mut dyn
 /// made as needed; the guest's side is never written through a link.
 pub fn copy_file(source: &Path, root: &Path, relative: &Path) -> Result<u64, String> {
     let parts = plain_parts(relative)?;
-    let h = unsafe {
-        CreateFileW(wide(&source.to_string_lossy()).as_ptr(), FILE_GENERIC_READ, FILE_SHARE_READ, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open {}: {}", source.display(), std::io::Error::last_os_error()));
-    }
-    let src = Handle(h);
-    let source_attrs = attributes(src.0)?;
+    let src = open_path(source, FILE_GENERIC_READ, FILE_SHARE_READ, 0)?;
+    let source_attrs = attributes(&src)?;
     if source_attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Err(format!("{} is not a file", source.display()));
     }
@@ -726,15 +699,9 @@ pub fn rename(root: &Path, from: &Path, to: &Path) -> Result<(), String> {
 
 /// Opens the root of a volume or folder only to look, refusing a link.
 fn open_root_read(root: &Path) -> Result<Handle, String> {
-    let h = unsafe {
-        CreateFileW(wide(&root.to_string_lossy()).as_ptr(), FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open {}: {}", root.display(), std::io::Error::last_os_error()));
-    }
-    let h = Handle(h);
-    if is_link(h.0)? {
+    let h = open_path(root, FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)?;
+    if is_link(&h)? {
         return Err(format!("{} is a link", root.display()));
     }
     Ok(h)
@@ -781,24 +748,14 @@ fn delete_by_handle(file: &Handle) -> Result<(), String> {
         return Ok(());
     }
     // FAT (the EFI partition) doesn't take the extended form.
-    let info =FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    if unsafe { SetFileInformationByHandle(file.0, FileDispositionInfo, (&info as *const FILE_DISPOSITION_INFO).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) } == 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+    delete_on_close(file).map_err(|e| e.to_string())
 }
 
 /// Gives an existing folder (a machine's own folder on the host) an owner and protected DACL from SDDL.
 pub fn protect_folder(path: &Path, sddl: &str) -> Result<(), String> {
-    let h = unsafe {
-        CreateFileW(wide(&path.to_string_lossy()).as_ptr(), WRITE_DAC | WRITE_OWNER | READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(format!("open {}: {}", path.display(), std::io::Error::last_os_error()));
-    }
-    let h = Handle(h);
-    if is_link(h.0)? {
+    let h = open_path(path, WRITE_DAC | WRITE_OWNER | READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)?;
+    if is_link(&h)? {
         return Err(format!("{} is a link", path.display()));
     }
     apply_sddl(&h, sddl, &path.to_string_lossy())
@@ -827,6 +784,7 @@ pub struct Held(Vec<Handle>);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win::wide;
     use std::fs;
 
     fn junction(link: &Path, target: &Path) -> bool {

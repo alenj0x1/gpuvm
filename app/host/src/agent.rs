@@ -21,7 +21,7 @@ use crate::creation::By;
 use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::hv::{self, Sock};
 use crate::server::log;
-use crate::win::{failed, wide, LocalText, SecurityDescriptor};
+use crate::win::{failed, open_process_for, wide, Handle, LocalText, SecurityDescriptor};
 use crate::wire::{self, Frame, Opener, Sealer};
 
 pub const SERVICE_ID: u128 = 0x94aca5ef_a5b6_45a9_8c15_c7724a63f3da;
@@ -152,7 +152,7 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     if h == INVALID_HANDLE_VALUE {
         return Err(crate::win::last_error("CreateFileW secret"));
     }
-    let mut file = unsafe { <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(h) };
+    let mut file = std::fs::File::from(Handle(h));
     let written = file.write_all(&protected).and_then(|_| file.sync_all());
     drop(file);
     if let Err(e) = written {
@@ -1039,40 +1039,26 @@ pub struct Ctx {
     console: bool,
 }
 
-// Holding each process handle keeps Windows from reusing its pid; ending a session doesn't make the process the person again.
-struct AgentProcess(HANDLE);
-unsafe impl Send for AgentProcess {}
-impl Drop for AgentProcess {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-}
+// Holding each process handle keeps Windows from reusing its pid; ending a session doesn't make the process the person
+// again. None for one that couldn't be opened: it stays an agent's.
+type AgentPids = HashMap<u32, Option<Handle>>;
 
-static AGENT_PIDS: OnceLock<Mutex<HashMap<u32, AgentProcess>>> = OnceLock::new();
+static AGENT_PIDS: OnceLock<Mutex<AgentPids>> = OnceLock::new();
 
-fn agent_pids() -> std::sync::MutexGuard<'static, HashMap<u32, AgentProcess>> {
+fn agent_pids() -> std::sync::MutexGuard<'static, AgentPids> {
     lock(AGENT_PIDS.get_or_init(|| Mutex::new(HashMap::new())))
 }
 
 fn mark_agent_pid(pid: u32) {
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
-    let mut map = agent_pids();
-    if map.contains_key(&pid) {
-        return;
-    }
-    let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    map.insert(pid, AgentProcess(h));
+    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+    agent_pids().entry(pid).or_insert_with(|| open_process_for(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION).ok());
 }
 
 fn is_agent_pid(pid: u32) -> bool {
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
     let mut map = agent_pids();
     let Some(p) = map.get(&pid) else { return false };
-    if p.0.is_null() {
-        return true;
-    }
+    let Some(p) = p else { return true };
     // Only a process seen to have ended (WAIT_OBJECT_0) stops being an agent's; a failed wait keeps it one.
     if unsafe { WaitForSingleObject(p.0, 0) } != 0 {
         return true;

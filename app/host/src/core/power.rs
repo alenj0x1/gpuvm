@@ -2,13 +2,14 @@
 // The mutex is global, so the service's workers wait for each other.
 
 use std::io::Write;
+use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject, MUTEX_MODIFY_STATE};
 
-use crate::win::{wide, SecurityDescriptor};
+use crate::win::{wide, Handle, SecurityDescriptor};
 
 const MUTEX: &str = r"Global\GpuVM.GpuPower";
 pub const WAIT: Duration = Duration::from_secs(300);
@@ -39,38 +40,35 @@ fn write(line: &str) {
 }
 
 // SYSTEM and Administrators only; None when it can't be had, and the transition then goes on unserialized.
-fn mutex(name: &str) -> Option<HANDLE> {
+fn mutex(name: &str) -> Option<Handle> {
     unsafe {
         let name = wide(name);
         let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
         if !h.is_null() {
-            return Some(h);
+            return Some(Handle(h));
         }
         if let Ok(sd) = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)") {
             let h = CreateMutexW(sd.attributes().as_ptr(), 0, name.as_ptr());
             if !h.is_null() {
-                return Some(h);
+                return Some(Handle(h));
             }
         }
         let h = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, name.as_ptr());
-        (!h.is_null()).then_some(h)
+        (!h.is_null()).then(|| Handle(h))
     }
 }
 
 pub struct Turn {
-    handle: Option<HANDLE>,
+    handle: Option<Handle>,
     held: bool,
+    // Windows lets only the thread that took the mutex release it.
+    _thread: PhantomData<*const ()>,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        if let Some(h) = self.handle {
-            unsafe {
-                if self.held {
-                    ReleaseMutex(h);
-                }
-                CloseHandle(h);
-            }
+        if let Some(h) = self.handle.as_ref().filter(|_| self.held) {
+            unsafe { ReleaseMutex(h.0) };
         }
     }
 }
@@ -86,9 +84,9 @@ pub fn turn_within(name: &str, wait: Duration, warn: &mut dyn FnMut(&str)) -> Tu
 }
 
 fn hold(mutex_name: &str, wait: Duration) -> Turn {
-    let Some(h) = mutex(mutex_name) else { return Turn { handle: None, held: false } };
-    let r = unsafe { WaitForSingleObject(h, wait.as_millis() as u32) };
-    Turn { handle: Some(h), held: r == WAIT_OBJECT_0 || r == WAIT_ABANDONED }
+    let handle = mutex(mutex_name);
+    let r = handle.as_ref().map(|h| unsafe { WaitForSingleObject(h.0, wait.as_millis() as u32) });
+    Turn { handle, held: matches!(r, Some(WAIT_OBJECT_0 | WAIT_ABANDONED)), _thread: PhantomData }
 }
 
 /// One power-off of a machine at a time, across the service's workers: turning off a disposable machine and its

@@ -2,21 +2,16 @@
 // swapped for a link after the check can't redirect anything, since all later work goes through the handle.
 
 use std::fs::File;
-use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 
-use crate::win::wide;
+use crate::win::{self, wide};
 
-fn final_path(h: HANDLE) -> Result<String, u32> {
-    let mut buf = vec![0u16; 1024];
-    let n = unsafe { GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
-    if n == 0 || n >= buf.len() {
-        return Err(unsafe { GetLastError() });
-    }
-    let p = String::from_utf16_lossy(&buf[..n]);
+// As the user writes it, without the \\?\ in front.
+fn real_path(file: &File) -> std::io::Result<String> {
+    let p = win::final_path(file)?;
     Ok(if let Some(rest) = p.strip_prefix(r"\\?\UNC\") { format!(r"\\{rest}") } else { p.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(p) })
 }
 
@@ -41,11 +36,6 @@ fn error_text(code: u32, path: &str) -> String {
     }
 }
 
-fn mark_delete(h: HANDLE) {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    unsafe { SetFileInformationByHandle(h, FileDispositionInfo, (&info as *const FILE_DISPOSITION_INFO).cast(), 1) };
-}
-
 fn open(path: &str, create: bool) -> Result<File, String> {
     let expected = long_path(path);
     let (access, share, disposition, flags) = if create {
@@ -53,26 +43,16 @@ fn open(path: &str, create: bool) -> Result<File, String> {
     } else {
         (GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT)
     };
-    let h = unsafe { CreateFileW(wide(&expected).as_ptr(), access, share, std::ptr::null(), disposition, flags, std::ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(error_text(unsafe { GetLastError() }, path));
+    let file = File::from(win::create_file(&expected, access, share, disposition, flags).map_err(|e| error_text(win::code_of(&e), path))?);
+    let refused = match real_path(&file) {
+        Ok(real) if real.trim_end_matches('\\').eq_ignore_ascii_case(expected.trim_end_matches('\\')) => return Ok(file),
+        Ok(_) => format!("{path} goes through a link to another folder; choose the real location."),
+        Err(e) => error_text(win::code_of(&e), path),
+    };
+    if create {
+        discard(&file);
     }
-    let file = unsafe { File::from_raw_handle(h as _) };
-    match final_path(h) {
-        Ok(real) if real.trim_end_matches('\\').eq_ignore_ascii_case(expected.trim_end_matches('\\')) => Ok(file),
-        Ok(_) => {
-            if create {
-                mark_delete(h);
-            }
-            Err(format!("{path} goes through a link to another folder; choose the real location."))
-        }
-        Err(code) => {
-            if create {
-                mark_delete(h);
-            }
-            Err(error_text(code, path))
-        }
-    }
+    Err(refused)
 }
 
 // A new file (never an existing one, never through a link), that can be thrown away by its handle.
@@ -86,8 +66,7 @@ pub fn open_read(path: &str) -> Result<File, String> {
 
 // Deletes a file made with create_new once its handle closes.
 pub fn discard(file: &File) {
-    use std::os::windows::io::AsRawHandle;
-    mark_delete(file.as_raw_handle() as HANDLE);
+    let _ = win::delete_on_close(file);
 }
 
 #[cfg(test)]

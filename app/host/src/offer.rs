@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io::Write;
-use std::os::windows::io::FromRawHandle;
 
 use serde_json::Value;
 use windows_sys::Win32::Foundation::*;
@@ -13,7 +12,7 @@ use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
 
 use crate::agent::{self, CmdError, Ctx, OfferJob};
 use crate::server::log;
-use crate::win::{check_access, last_error, wide, Handle, PathAccess};
+use crate::win::{check_access, code_of, create_file, delete_on_close, failed, file_info, last_code, last_error, wide, Handle, PathAccess};
 
 // Runs as the pipe's client until dropped. If going back fails the service stops rather than keep their identity.
 struct AsClient;
@@ -54,8 +53,11 @@ fn downloads_of_client() -> Result<String, String> {
 }
 
 fn make_dir(path: &str) -> Result<(), String> {
-    if unsafe { CreateDirectoryW(wide(path).as_ptr(), std::ptr::null()) } == 0 && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
-        return Err(format!("{path} couldn't be created (error {}).", unsafe { GetLastError() }));
+    if unsafe { CreateDirectoryW(wide(path).as_ptr(), std::ptr::null()) } == 0 {
+        match last_code() {
+            ERROR_ALREADY_EXISTS => {}
+            code => return Err(format!("{path} couldn't be created (error {code}).")),
+        }
     }
     // No links: the folder must be where it says (a junction planted there would send the file elsewhere).
     check_access(path, PathAccess::WriteFolder)
@@ -69,16 +71,12 @@ fn create_new(dir: &str, file_name: &str) -> Result<(String, Handle), String> {
     for n in 1..1000 {
         let name = if n == 1 { file_name.to_string() } else { format!("{stem} ({n}){ext}") };
         let path = format!("{dir}\\{name}");
-        let h = unsafe {
-            CreateFileW(wide(&path).as_ptr(), GENERIC_WRITE | DELETE, 0, std::ptr::null(), CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut())
-        };
-        if h != INVALID_HANDLE_VALUE {
-            return Ok((path, Handle(h)));
-        }
-        match unsafe { GetLastError() } {
-            ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => continue,
-            code => return Err(format!("{path} couldn't be created (error {code}).")),
+        match create_file(&path, GENERIC_WRITE | DELETE, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT) {
+            Ok(h) => return Ok((path, h)),
+            Err(e) => match code_of(&e) {
+                ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => continue,
+                code => return Err(format!("{path} couldn't be created (error {code}).")),
+            },
         }
     }
     Err("Too many files with that name already.".into())
@@ -86,21 +84,10 @@ fn create_new(dir: &str, file_name: &str) -> Result<(String, Handle), String> {
 
 fn mark_downloaded(path: &str, machine: &str) -> Result<(), String> {
     let stream = format!("{path}:Zone.Identifier");
-    let h = unsafe {
-        CreateFileW(wide(&stream).as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(last_error("CreateFileW Zone.Identifier"));
-    }
-    let mut f = unsafe { File::from_raw_handle(h) };
+    let mut f = File::from(create_file(&stream, GENERIC_WRITE, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL).map_err(|e| failed("CreateFileW Zone.Identifier", &e))?);
     // The machine's name only as text: it isn't a URL anyone can open.
     let host: String = machine.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     f.write_all(format!("[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=gpuvm://{host}/\r\n").as_bytes()).map_err(|e| e.to_string())
-}
-
-fn delete_on_close(h: &Handle) {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    unsafe { SetFileInformationByHandle(h.0, FileDispositionInfo, &info as *const _ as *const _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) };
 }
 
 // Bounded by size and time: a guest that trickles bytes can't keep an approved copy open for ever.
@@ -112,9 +99,6 @@ pub(crate) fn too_slow(elapsed: std::time::Duration, offset: u64) -> bool {
     let allowed = (GRACE_SECS + offset / MIN_RATE).min(MAX_SECS);
     elapsed.as_secs() > allowed
 }
-
-struct Owned(Handle);
-unsafe impl Send for Owned {}
 
 fn prepare(job: &OfferJob, ctx: &Ctx) -> Result<(String, Handle), String> {
     #[cfg(test)]
@@ -139,20 +123,16 @@ fn prepare_in(downloads: &str, job: &OfferJob) -> Result<(String, Handle), Strin
         unsafe { DeleteFileW(wide(&path).as_ptr()) };
         return Err(e);
     }
-    let h = unsafe {
-        CreateFileW(wide(&path).as_ptr(), GENERIC_WRITE | DELETE, 0, std::ptr::null(), OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut())
+    let handle = match create_file(&path, GENERIC_WRITE | DELETE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT) {
+        Ok(h) => h,
+        Err(e) => {
+            unsafe { DeleteFileW(wide(&path).as_ptr()) };
+            return Err(failed("CreateFileW", &e));
+        }
     };
-    if h == INVALID_HANDLE_VALUE {
-        let e = last_error("CreateFileW");
-        unsafe { DeleteFileW(wide(&path).as_ptr()) };
-        return Err(e);
-    }
-    let handle = Handle(h);
     // Still the file just made, not a link put there meanwhile.
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(handle.0, &mut info) } == 0 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        delete_on_close(&handle);
+    if !file_info(&handle).is_ok_and(|info| info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0) {
+        let _ = delete_on_close(&handle);
         return Err("The new file was replaced while it was being made.".into());
     }
     Ok((path, handle))
@@ -165,10 +145,9 @@ fn fill(job: &OfferJob, handle: &Handle) -> Result<u64, String> {
         if DuplicateHandle(me, handle.0, me, &mut d, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
             return Err(last_error("DuplicateHandle"));
         }
-        d
+        Handle(d)
     };
-    let mut file = unsafe { File::from_raw_handle(dup) };
-    copy(&mut |offset, length| job.read(offset, length), &mut file, job.size)
+    copy(&mut |offset, length| job.read(offset, length), &mut File::from(dup), job.size)
 }
 
 const CHANGED: &str = "The file changed after it was approved, so it wasn't saved.";
@@ -217,17 +196,16 @@ pub fn resolve(id: &str, accept: bool, ctx: &Ctx) -> Result<Value, CmdError> {
         }
     };
     let shown = agent::finish_offer(id, "copying", Some(path.clone()), None);
-    let (id, owned) = (id.to_string(), Owned(handle));
+    let id = id.to_string();
     std::thread::spawn(move || {
-        let owned = owned;
-        match fill(&job, &owned.0) {
+        match fill(&job, &handle) {
             Ok(_) => {
-                drop(owned);
+                drop(handle);
                 agent::finish_offer(&id, "accepted", Some(path), None);
             }
             Err(e) => {
-                delete_on_close(&owned.0);
-                drop(owned);
+                let _ = delete_on_close(&handle);
+                drop(handle);
                 log(&format!("agent: offer {id} failed: {e}"));
                 agent::finish_offer(&id, "failed", None, Some(e));
             }

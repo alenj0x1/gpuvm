@@ -1003,13 +1003,9 @@ fn stop_wipe() -> Reply {
         }
     };
     if let Some(pid) = pid {
-        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-        unsafe {
-            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if !h.is_null() {
-                TerminateProcess(h, 1);
-                windows_sys::Win32::Foundation::CloseHandle(h);
-            }
+        use windows_sys::Win32::System::Threading::{TerminateProcess, PROCESS_TERMINATE};
+        if let Ok(h) = crate::win::open_process_for(pid, PROCESS_TERMINATE) {
+            unsafe { TerminateProcess(h.0, 1) };
         }
     }
     Ok(vec![wipe_status()])
@@ -1063,27 +1059,9 @@ fn open_file(path: &Path, write: bool) -> Result<std::fs::File, String> {
 }
 
 fn plain_file(file: &std::fs::File, expected: &Path) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_NAME_NORMALIZED};
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
-        return false;
-    }
-    let mut buf = vec![0u16; 1024];
-    let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED) } as usize;
-    if n == 0 || n >= buf.len() {
-        return false;
-    }
-    let real = String::from_utf16_lossy(&buf[..n]).to_lowercase();
+    let (Ok(info), Ok(real)) = (crate::win::file_info(file), crate::win::final_path(file)) else { return false };
     let want = format!("\\\\?\\{}", expected.to_string_lossy()).to_lowercase();
-    info.dwFileAttributes & (0x400 | 0x10) == 0 && info.nNumberOfLinks == 1 && real == want
-}
-
-fn delete_by_handle(file: &std::fs::File) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO};
-    let mut d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    unsafe { SetFileInformationByHandle(file.as_raw_handle() as _, FileDispositionInfo, &mut d as *mut _ as _, std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) };
+    info.dwFileAttributes & (0x400 | 0x10) == 0 && info.nNumberOfLinks == 1 && real.to_lowercase() == want
 }
 
 fn open_vault_folder(root: &Path, args: &Value) -> Result<(String, PathBuf), Fail> {
@@ -1111,7 +1089,7 @@ fn save_capture(root: &Path, args: &Value, pipe: HANDLE) -> Reply {
     let (name, dir) = match target {
         Ok(t) => t,
         Err(e) => {
-            delete_by_handle(&src);
+            let _ = crate::win::delete_on_close(&src);
             return Err(e);
         }
     };
@@ -1141,7 +1119,7 @@ fn save_capture(root: &Path, args: &Value, pipe: HANDLE) -> Reply {
     drop(out);
     match copied {
         Ok(bytes) => {
-            delete_by_handle(&src);
+            let _ = crate::win::delete_on_close(&src);
             touch(&name);
             Ok(vec![json!({ "name": name, "file": path.file_name().map(|n| n.to_string_lossy().into_owned()), "bytes": bytes })])
         }

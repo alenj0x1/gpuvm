@@ -8,7 +8,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::Storage::Vhd::*;
 
-use crate::win::{failed, wide, wide_path, Handle, SecurityDescriptor};
+use crate::win::{create_file, failed, wide, wide_path, Handle, SecurityDescriptor};
 
 /// SYSTEM, Administrators and `NT VIRTUAL MACHINE\Virtual Machines` (S-1-5-83-0): without the last one HCS can't use
 /// files on the volume (labs/083). Standard users can't open the disk device at all.
@@ -110,12 +110,7 @@ pub fn mounted_volume(folder: &Path) -> Option<String> {
 
 /// Whether a volume (`\\?\Volume{...}\`) is present on this PC now, locked or not.
 pub fn volume_exists(volume: &str) -> bool {
-    let h = unsafe { CreateFileW(wide(volume.trim_end_matches('\\')).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
-    if h == INVALID_HANDLE_VALUE {
-        return false;
-    }
-    drop(Handle(h));
-    true
+    create_file(volume.trim_end_matches('\\'), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0).is_ok()
 }
 
 pub fn mount(folder: &Path, volume: &str) -> Result<(), String> {

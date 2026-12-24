@@ -10,7 +10,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::IO::*;
 
-use crate::win::{wide, wide_path, Handle};
+use crate::win::{create_file, open_process_for, wide, Handle};
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -100,10 +100,8 @@ pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
             if GetQueuedCompletionStatus(port.0, &mut message, &mut key, &mut data, 250) == 0 || message != 6 {
                 continue;
             }
-            let child = OpenProcess(PROCESS_SET_INFORMATION, 0, data as usize as u32);
-            if !child.is_null() {
-                lower(child);
-                CloseHandle(child);
+            if let Ok(child) = open_process_for(data as usize as u32, PROCESS_SET_INFORMATION) {
+                lower(child.0);
             }
         }
         let mut code = 0u32;
@@ -131,17 +129,9 @@ fn copy_unbuffered(source: &Path, dest: &Path) -> Result<(f64, f64, u32), String
     let (mut rate, max_rate, min_rate, slow_ms, step_rate) = (200.0f64, 400.0f64, 25.0f64, 40.0f64, 10.0f64);
     let mut backoffs = 0u32;
     let total = Instant::now();
+    let src = create_file(source, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN).map_err(|e| e.to_string())?;
+    let dst = create_file(dest, GENERIC_WRITE, 0, CREATE_NEW, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH).map_err(|e| e.to_string())?;
     unsafe {
-        let src = CreateFileW(wide_path(source).as_ptr(), GENERIC_READ, FILE_SHARE_READ, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, std::ptr::null_mut());
-        if src == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let src = Handle(src);
-        let dst = CreateFileW(wide_path(dest).as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), CREATE_NEW, FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH, std::ptr::null_mut());
-        if dst == INVALID_HANDLE_VALUE {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        let dst = Handle(dst);
         let buffer = windows_sys::Win32::System::Memory::VirtualAlloc(std::ptr::null(), CHUNK, 0x3000, 0x04) as *mut u8;
         if buffer.is_null() {
             return Err("out of memory".into());
@@ -181,6 +171,8 @@ fn copy_unbuffered(source: &Path, dest: &Path) -> Result<(f64, f64, u32), String
         windows_sys::Win32::System::Memory::VirtualFree(buffer.cast(), 0, 0x8000);
         result?;
     }
+    // Closed before the file is opened again to give it its exact length.
+    drop((src, dst));
     if length % 4096 != 0 {
         let f = std::fs::OpenOptions::new().write(true).open(dest).map_err(|e| e.to_string())?;
         f.set_len(length).map_err(|e| e.to_string())?;

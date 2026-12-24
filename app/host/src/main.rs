@@ -34,7 +34,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::System::Services::*;
 
-use win::{failed, last_error, wide, SecurityDescriptor};
+use win::{failed, last_error, open_process_for, wide, SecurityDescriptor};
 
 const SERVICE: &str = "GpuVM";
 
@@ -201,15 +201,11 @@ fn stop_and_wait(svc: &ScHandle) {
 }
 
 fn end_process(pid: u32) {
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
-    let process = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
-    if process.is_null() {
-        return;
-    }
+    use windows_sys::Win32::System::Threading::{TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+    let Ok(process) = open_process_for(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE) else { return };
     unsafe {
-        TerminateProcess(process, 1);
-        WaitForSingleObject(process, 10_000);
-        CloseHandle(process);
+        TerminateProcess(process.0, 1);
+        WaitForSingleObject(process.0, 10_000);
     }
 }
 
