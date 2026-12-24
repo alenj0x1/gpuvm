@@ -1,8 +1,10 @@
+mod window;
+
 use crate::fault::Fault;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -45,16 +47,16 @@ struct Viewer {
     write: Mutex<()>,
     hwnd: AtomicIsize,
     embed: bool,
-    visible: std::sync::atomic::AtomicBool,
-    revealed: std::sync::atomic::AtomicBool,
-    first_frame: std::sync::atomic::AtomicBool,
-    full_now: std::sync::atomic::AtomicBool,
+    visible: AtomicBool,
+    revealed: AtomicBool,
+    first_frame: AtomicBool,
+    full_now: AtomicBool,
     last_toggle: Mutex<Option<Instant>>,
     last_drag: Mutex<Option<Instant>>,
     full_screen: bool,
-    replaced: std::sync::atomic::AtomicBool,
+    replaced: AtomicBool,
     // Set once the app is done with its end (the process gone, its state and listeners told).
-    ended: std::sync::atomic::AtomicBool,
+    ended: AtomicBool,
     // Where the PC's pointer stays while this window is in front (screen pixels: x, y, width, height).
     fence: Mutex<Option<[i32; 4]>>,
     // What the machine asks of the controllers' motors.
@@ -81,7 +83,7 @@ fn content_rect(app: &AppHandle) -> Option<(isize, i32, i32, i32, i32)> {
 }
 
 static FOLLOW: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
-static FOLLOWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static FOLLOWING: AtomicBool = AtomicBool::new(false);
 
 pub fn follow_main(app: &AppHandle) {
     let Some((_, x, y, w, h)) = content_rect(app) else { return };
@@ -108,7 +110,7 @@ pub fn follow_main(app: &AppHandle) {
 /// An owner set through GWLP_HWNDPARENT doesn't keep the viewer above the app when the app comes forward: a picture in
 /// the window is put back over it, with the pieces it owns over the picture.
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
-static GUARDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GUARDING: AtomicBool = AtomicBool::new(false);
 
 pub fn raise_embedded(app: &AppHandle) {
     use tauri::Manager;
@@ -475,7 +477,7 @@ fn open_second(app: &AppHandle, vm: &str, launch: &Value, sandbox: &str, exe: &s
         old.replaced.store(true, Ordering::Relaxed);
         old.child.kill();
     }
-    open_window(app.clone(), vm.to_string(), sandbox, exe.to_path_buf(), arguments, false, true, identity, Some(&data)).map(|_| ())
+    window::open_beside(app, window::Start { vm, sandbox, exe, arguments, identity, embed: false, full_screen: true }, &data)
 }
 
 fn viewers() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer>>>> {
@@ -483,8 +485,8 @@ fn viewers() -> std::sync::MutexGuard<'static, Option<HashMap<String, Arc<Viewer
 }
 
 static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
-static PICTURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static MAIN_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PICTURE: AtomicBool = AtomicBool::new(false);
+static MAIN_HIDDEN: AtomicBool = AtomicBool::new(false);
 static MAIN_WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
 // The VMs share this PC's GPU: animations behind the stream, or in a window nobody can see, slow the stream.
@@ -829,302 +831,6 @@ fn viewer_identity(vm: &str) -> Result<Vec<u8>, Fault> {
     Ok(json!({ "cert": identity["cert"], "key": identity["key"] }).to_string().into_bytes())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn open_blocking(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, arguments: Vec<String>, embed: bool, full_screen: bool, identity: &[u8]) -> Result<u32, String> {
-    open_window(app, vm, sandbox, exe, arguments, embed, full_screen, identity, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn open_window(app: AppHandle, vm: String, sandbox: &str, exe: PathBuf, arguments: Vec<String>, embed: bool, full_screen: bool, identity: &[u8], second: Option<&std::path::Path>) -> Result<u32, String> {
-    let pipe_name = format!(r"\\.\pipe\gpuvm-viewer-{}", random_hex(16)?);
-    let token = random_hex(32)?;
-    // This user, and only through this machine's sandbox; the Low label lets the sandboxed viewer open it.
-    let sddl = format!("D:P(A;;GA;;;{})(A;;GA;;;{})S:(ML;;NW;;;LW)", current_user_sid()?, crate::lowbox::package_sid(sandbox)?);
-    let mut sd = std::ptr::null_mut();
-    // SAFETY: valid NUL-terminated SDDL; the descriptor is freed after the pipe is created.
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(&sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-        return Err("Couldn't prepare the connection with the viewer.".into());
-    }
-    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-    // SAFETY: valid name and attributes; the handle is owned by Pipe from here on.
-    let handle = unsafe {
-        CreateNamedPipeW(wide(&pipe_name).as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &sa)
-    };
-    // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
-    unsafe { LocalFree(sd) };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err("Couldn't prepare the connection with the viewer.".into());
-    }
-    let pipe = Pipe(handle);
-
-    const TOKEN_VAR: &str = "GPUVM_VIEWER_TOKEN";
-    let _ = APP.set(app.clone());
-    crate::lowbox::remove_legacy_identity();
-    let mut keys = crate::lowbox::ChildPipe::new(true)?;
-    if !keys.write_all(identity) {
-        return Err("Couldn't prepare the viewer's identity.".into());
-    }
-    keys.close_ours();
-    let mut all = arguments.clone();
-    all.extend(["--gpuvm-pipe".into(), pipe_name.clone(), "--gpuvm-token-env".into(), TOKEN_VAR.into(), "--gpuvm-identity-in".into(), keys.child_value()]);
-    let data = second.map(|d| d.to_string_lossy().into_owned());
-    let mut env = vec![(TOKEN_VAR, token.as_str())];
-    if let Some(d) = &data {
-        env.push(("GPUVM_VIEWER_DATA", d.as_str()));
-    }
-    let child = crate::lowbox::spawn_low(sandbox, &exe, &all, &env, &[keys.child]);
-    drop(keys);
-    let child = child?;
-    let pid = child.pid;
-
-    let refuse = |message: &str| -> Result<u32, String> {
-        child.kill();
-        Err(message.to_string())
-    };
-    if !wait_connect(pipe.0, child.handle(), Duration::from_secs(20)) {
-        // Say how a viewer that ended before connecting failed (0xC0000142: a DLL or the console failed at Low or in its job).
-        if let Some(code) = child.exit_code() {
-            eprintln!("viewer {vm}: ended before connecting, exit code {code:#010x}");
-            return refuse(&format!("The viewer closed as it started (code {code:#010x})."));
-        }
-        return refuse("The viewer didn't respond.");
-    }
-    let mut client = 0u32;
-    // SAFETY: connected pipe handle.
-    if unsafe { GetNamedPipeClientProcessId(pipe.0, &mut client) } == 0 || client != pid {
-        return refuse("Another program tried to connect instead of the viewer.");
-    }
-    let mut pending = Vec::new();
-    let hello = read_line(pipe.0, &mut pending, Some(Duration::from_secs(10)))
-        .and_then(|l| serde_json::from_slice::<Value>(&l).ok())
-        .unwrap_or(Value::Null);
-    if hello["type"] != "hello" || !same_token(hello["token"].as_str().unwrap_or(""), &token) {
-        return refuse("The viewer didn't identify itself.");
-    }
-    drop(token);
-
-    let viewer = Arc::new(Viewer { pipe, child, sandbox: sandbox.to_string(), raise_until: Mutex::new(None), write: Mutex::new(()), hwnd: AtomicIsize::new(0), embed, visible: std::sync::atomic::AtomicBool::new(!embed), revealed: std::sync::atomic::AtomicBool::new(!embed), first_frame: std::sync::atomic::AtomicBool::new(false), full_now: std::sync::atomic::AtomicBool::new(false), last_toggle: Mutex::new(None), last_drag: Mutex::new(None), full_screen, replaced: std::sync::atomic::AtomicBool::new(false), ended: std::sync::atomic::AtomicBool::new(false), fence: Mutex::new(None), rumble: Mutex::default() });
-    if second.is_some() {
-        seconds().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
-        std::thread::spawn(move || {
-            // The second screen only shows the machine: what it says goes nowhere, and it ends with the main window.
-            while let Some(line) = read_line(viewer.pipe.0, &mut pending, None) {
-                let Ok(msg) = serde_json::from_slice::<Value>(&line) else { continue };
-                if msg["type"] == "window" {
-                    let hwnd = msg["hwnd"].as_f64().unwrap_or(0.0) as isize;
-                    let own = window_of(hwnd, viewer.child.pid);
-                    viewer.hwnd.store(if own { hwnd } else { 0 }, Ordering::Relaxed);
-                    // At Low integrity it can't come in front of the other monitor's windows by itself.
-                    if own && msg["fullScreen"] == true {
-                        raise_without_focus(hwnd, false);
-                    }
-                }
-                // Full screen on its monitor, taking the mouse, once it has a picture.
-                if msg["type"] == "first-frame" && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                    send_raw(&viewer, &for_picture(json!({ "type": "reveal", "fullscreen": true }), viewer.child.pid));
-                    let late = viewer.clone();
-                    std::thread::spawn(move || {
-                        for wait in [300, 700, 1500] {
-                            std::thread::sleep(Duration::from_millis(wait));
-                            let hwnd = late.hwnd.load(Ordering::Relaxed);
-                            if hwnd != 0 && window_of(hwnd, late.child.pid) {
-                                raise_without_focus(hwnd, false);
-                            }
-                        }
-                    });
-                }
-            }
-            let mut all = seconds();
-            if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
-                all.as_mut().map(|v| v.remove(&vm));
-            }
-            drop(all);
-            // Closed from its own window (Ctrl+Alt+Shift+Q): the machine's picture closes as a whole.
-            if !viewer.replaced.load(Ordering::Relaxed) {
-                if let Some(main) = viewers().as_ref().and_then(|v| v.get(&vm).cloned()) {
-                    send_raw(&main, &json!({ "type": "quit" }));
-                }
-            }
-        });
-        return Ok(pid);
-    }
-    viewers().get_or_insert_with(HashMap::new).insert(vm.clone(), viewer.clone());
-    crate::dropzone::watch(&app);
-    crate::gamepad::start(&app);
-    let _ = app.emit("viewer", json!({ "vm": vm, "msg": { "type": "opened", "pid": pid } }));
-    send_raw(&viewer, &crate::capture::setup_message());
-
-    std::thread::spawn(move || {
-        while let Some(line) = read_line(viewer.pipe.0, &mut pending, None) {
-            let Ok(mut msg) = serde_json::from_slice::<Value>(&line) else { continue };
-            let kind = msg["type"].as_str().unwrap_or("").to_string();
-            if !FROM_VIEWER.contains(&kind.as_str()) || kind == "hello" {
-                continue;
-            }
-            if viewer.replaced.load(Ordering::Relaxed) {
-                continue;
-            }
-            if kind == "window" {
-                let hwnd = msg["hwnd"].as_f64().unwrap_or(0.0) as isize;
-                // Only a window of the viewer's own process: another program's handle would put GpuVM's panel and focus there.
-                viewer.hwnd.store(if window_of(hwnd, viewer.child.pid) { hwnd } else { 0 }, Ordering::Relaxed);
-                let full = msg["fullScreen"].as_bool().unwrap_or(false);
-                viewer.full_now.store(full, Ordering::Relaxed);
-                // At Low integrity the viewer can't come in front of this app: raised once, only right after the app asked for the picture.
-                let shown = viewer.hwnd.load(Ordering::Relaxed);
-                if full && shown != 0 && viewer.visible.load(Ordering::Relaxed) && take_raise(&viewer) {
-                    bring_forward(shown, viewer.child.pid);
-                }
-                keep_below_app(&app, &viewer);
-                // Out of full screen inside the window: at Low integrity it can't go above the app by itself.
-                if !full && viewer.embed && viewer.visible.load(Ordering::Relaxed) {
-                    let app = app.clone();
-                    // On the main thread, which owns GpuVM's windows: moved from another thread, each move waits on it.
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(300));
-                        let a = app.clone();
-                        let _ = app.run_on_main_thread(move || raise_embedded(&a));
-                        guard_embedded(app);
-                    });
-                }
-                if let Some(o) = msg.as_object_mut() {
-                    o.remove("hwnd");
-                }
-            }
-            if kind == "ended" {
-                to_second(&vm, &json!({ "type": "quit" }));
-            }
-            if kind == "pointer-fence" {
-                *viewer.fence.lock().unwrap_or_else(|e| e.into_inner()) = fence_of(&msg);
-                start_fence();
-                continue;
-            }
-            if kind == "rumble" {
-                if let Some((slot, motors)) = crate::gamepad::rumble_of(&msg) {
-                    viewer.rumble.lock().unwrap_or_else(|e| e.into_inner()).ask(slot, motors, Instant::now());
-                }
-                continue;
-            }
-            if kind == "drag" {
-                let mut last = viewer.last_drag.lock().unwrap_or_else(|e| e.into_inner());
-                if !last.is_some_and(|t| t.elapsed() < PANEL_GAP) && viewer.visible.load(Ordering::Relaxed) {
-                    *last = Some(Instant::now());
-                    crate::dropzone::on_drag(&app, &vm);
-                }
-                continue;
-            }
-            if kind == "input" {
-                crate::agent::on_input(&app, &vm);
-                continue;
-            }
-            if kind == "recording" {
-                crate::capture::on_recording(&vm, msg["on"].as_bool().unwrap_or(false));
-            }
-            if kind == "capture" {
-                crate::capture::on_file(&app, &vm, &msg);
-                continue;
-            }
-            if matches!(kind.as_str(), "panel" | "home") {
-                let mut last = viewer.last_toggle.lock().unwrap_or_else(|e| e.into_inner());
-                if last.is_some_and(|t| t.elapsed() < PANEL_GAP) {
-                    continue;
-                }
-                *last = Some(Instant::now());
-            }
-            let _ = app.emit("viewer", json!({ "vm": vm, "msg": msg }));
-            crate::overlay::on_viewer(&app, &vm, &msg);
-            crate::agent::on_viewer(&app, &vm, &msg);
-            crate::status::on_viewer(&app, &vm, &msg);
-            crate::live::on_viewer(&app, &vm, &msg);
-            let sent_home = viewer.revealed.load(Ordering::Relaxed) && !viewer.visible.load(Ordering::Relaxed);
-            if kind == "first-frame" && !background(&vm) && !sent_home {
-                publish_state(&vm, "picture");
-            }
-            if kind == "first-frame" && background(&vm) && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                viewer.visible.store(false, Ordering::Relaxed);
-                send_raw(&viewer, &json!({ "type": "hide" }));
-                announce_cover();
-            }
-            if kind == "first-frame" && !viewer.replaced.load(Ordering::Relaxed) {
-                let second = PENDING_SECOND.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|p| p.remove(&vm));
-                if let Some((launch, sandbox, exe, identity)) = second {
-                    let (app, vm) = (app.clone(), vm.clone());
-                    std::thread::spawn(move || {
-                        if let Err(e) = open_second(&app, &vm, &launch, &sandbox, &exe, &identity) {
-                            eprintln!("viewer {vm}: second screen: {e}");
-                        }
-                    });
-                }
-            }
-            if kind == "first-frame" && viewer.embed && !viewer.first_frame.swap(true, Ordering::AcqRel) {
-                let (late, app) = (viewer.clone(), app.clone());
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(2000));
-                    if !late.revealed.load(Ordering::Relaxed) {
-                        reveal(&app, &late);
-                    }
-                });
-            }
-            if matches!(kind.as_str(), "connected" | "first-frame") {
-                keep_below_app(&app, &viewer);
-            }
-            if kind == "connected" {
-                let (app, viewer) = (app.clone(), viewer.clone());
-                std::thread::spawn(move || {
-                    for _ in 0..60 {
-                        std::thread::sleep(Duration::from_millis(100));
-                        if viewer.visible.load(Ordering::Relaxed) || !viewer.child.running() {
-                            break;
-                        }
-                        keep_below_app(&app, &viewer);
-                    }
-                });
-            }
-            if kind == "connected" && !viewer.replaced.load(Ordering::Relaxed) {
-                if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|w| w.get(&vm)) {
-                    let _ = waiter.send(msg.clone());
-                }
-            }
-            if matches!(kind.as_str(), "first-frame" | "error" | "app-running" | "stage-failed" | "ended") && !viewer.replaced.load(Ordering::Relaxed) {
-                if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.remove(&vm)) {
-                    let _ = waiter.send(msg.clone());
-                }
-            }
-        }
-        if viewer.replaced.load(Ordering::Relaxed) {
-            let mut all = viewers();
-            if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
-                all.as_mut().map(|v| v.remove(&vm));
-            }
-            viewer.ended.store(true, Ordering::Release);
-            return;
-        }
-        set_background(&vm, false);
-        to_second(&vm, &json!({ "type": "quit" }));
-        let mut all = viewers();
-        if all.as_ref().and_then(|v| v.get(&vm)).is_some_and(|v| Arc::ptr_eq(v, &viewer)) {
-            all.as_mut().map(|v| v.remove(&vm));
-        }
-        let none_left = all.as_ref().is_none_or(|v| v.is_empty());
-        drop(all);
-        if none_left {
-            crate::clipboard::clear();
-        }
-        announce_cover();
-        crate::capture::on_recording(&vm, false);
-        write_state(&vm, "closed", closes);
-        let closed = json!({ "type": "closed" });
-        if let Some(waiter) = WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|w| w.remove(&vm)) {
-            let _ = waiter.send(closed.clone());
-        }
-        let _ = app.emit("viewer", json!({ "vm": vm, "msg": closed }));
-        crate::overlay::on_viewer(&app, &vm, &closed);
-        viewer.ended.store(true, Ordering::Release);
-    });
-    Ok(pid)
-}
-
 pub fn launch_in(data: &Value) -> Option<Value> {
     let items: Vec<&Value> = match data {
         Value::Array(a) => a.iter().collect(),
@@ -1287,6 +993,7 @@ fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, Fa
         }
     };
     let (sandbox, identity) = identity;
+    let start = |arguments| window::Start { vm, sandbox: &sandbox, exe: &exe, arguments, identity: &identity, embed, full_screen };
     {
         let mut pending = PENDING_SECOND.lock().unwrap_or_else(|e| e.into_inner());
         let pending = pending.get_or_insert_with(HashMap::new);
@@ -1296,7 +1003,7 @@ fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, Fa
             pending.remove(vm);
         }
     }
-    if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), arguments.clone(), embed, full_screen, &identity) {
+    if let Err(e) = window::open(app, start(arguments.clone())) {
         WAITERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|w| w.remove(vm));
         return Err(e.into());
     }
@@ -1334,7 +1041,7 @@ fn open_and_watch(app: &AppHandle, vm: &str, launch: &Value) -> Result<Value, Fa
                 crate::capture::on_recording(vm, false);
                 crate::agent::viewer_replaced(vm);
                 let args = with_embed(app, arguments.clone());
-                if let Err(e) = open_blocking(app.clone(), vm.to_string(), &sandbox, exe.clone(), args, embed, full_screen, &identity) {
+                if let Err(e) = window::open(app, start(args)) {
                     break json!({ "type": "not-started", "message": e });
                 }
             }
