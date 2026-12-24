@@ -2,6 +2,7 @@
 // edition with BitLocker and takes the lab lock (C:\GpuVM\.lab-lock). Run with:
 //   cargo test --release -- --ignored lock_live --nocapture --test-threads=1
 
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -67,28 +68,27 @@ fn can_write(dir: &Path) -> bool {
 
 // A named pipe whose client is this very process, for the commands that act as the pipe's client.
 struct SelfPipe {
-    _client: Handle,
-    server: Handle,
+    _client: std::fs::File,
+    server: std::fs::File,
 }
 
 impl SelfPipe {
     fn new() -> SelfPipe {
         use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
-        use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, OPEN_EXISTING, PIPE_ACCESS_DUPLEX};
-        use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
+        use std::io::{Read, Write};
+        use windows_sys::Win32::Storage::FileSystem::{OPEN_EXISTING, PIPE_ACCESS_DUPLEX};
+        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE, PIPE_WAIT};
         let name = format!(r"\\.\pipe\gpuvm-lock-live-{}", crate::win::random_hex());
-        unsafe {
-            let server = Handle::own(CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 512, 512, 0, std::ptr::null()));
-            assert_ne!(server.raw(), INVALID_HANDLE_VALUE);
-            let client = create_file(&name, GENERIC_READ | GENERIC_WRITE, 0, OPEN_EXISTING, 0).unwrap();
-            ConnectNamedPipe(server.raw(), std::ptr::null_mut());
-            // The server may impersonate its client only after reading from the pipe.
-            let mut n = 0u32;
-            let mut b = [1u8];
-            assert_ne!(WriteFile(client.raw(), b.as_ptr(), 1, &mut n, std::ptr::null_mut()), 0);
-            assert_ne!(ReadFile(server.raw(), b.as_mut_ptr(), 1, &mut n, std::ptr::null_mut()), 0);
-            SelfPipe { _client: client, server }
-        }
+        // SAFETY: a NUL-terminated name and plain values; owned by Handle from here on.
+        let server = unsafe { Handle::own(CreateNamedPipeW(wide(&name).as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 512, 512, 0, std::ptr::null())) };
+        assert_ne!(server.raw(), INVALID_HANDLE_VALUE);
+        // A client that opens the pipe is connected, with no need to wait for it.
+        let mut client = std::fs::File::from(create_file(&name, GENERIC_READ | GENERIC_WRITE, 0, OPEN_EXISTING, 0).unwrap());
+        let mut server = std::fs::File::from(server);
+        // The server may impersonate its client only after reading from the pipe.
+        client.write_all(&[1]).unwrap();
+        server.read_exact(&mut [0]).unwrap();
+        SelfPipe { _client: client, server }
     }
 }
 
@@ -113,14 +113,14 @@ fn lock_live_capture_export_and_the_session_lock() {
     std::fs::create_dir_all(&dest).unwrap();
     let pipe = SelfPipe::new();
     let args = json!({ "Name": name, "File": file, "Destination": dest.to_string_lossy() });
-    let done = export_capture(root, &args, pipe.server.raw()).unwrap();
+    let done = export_capture(root, &args, pipe.server.as_raw_handle()).unwrap();
     assert_eq!(done[0]["bytes"], png.len() as u64);
     assert_eq!(std::fs::read(dest.join(file)).unwrap(), png);
     let zone = std::fs::read_to_string(format!("{}:Zone.Identifier", dest.join(file).display())).unwrap();
     assert!(zone.contains("ZoneId=3"), "{zone}");
-    assert_eq!(export_capture(root, &args, pipe.server.raw()).unwrap_err().code, "failed", "an export never overwrites a file");
+    assert_eq!(export_capture(root, &args, pipe.server.as_raw_handle()).unwrap_err().code, "failed", "an export never overwrites a file");
     for bad in [json!({ "Name": name, "File": "..\\x.png", "Destination": dest.to_string_lossy() }), json!({ "Name": name, "File": file, "Destination": "\\\\server\\share" })] {
-        assert_eq!(export_capture(root, &bad, pipe.server.raw()).unwrap_err().code, "bad_request", "{bad}");
+        assert_eq!(export_capture(root, &bad, pipe.server.as_raw_handle()).unwrap_err().code, "bad_request", "{bad}");
     }
 
     // Windows locking (the service's session notification) locks every open vault.
@@ -130,7 +130,7 @@ fn lock_live_capture_export_and_the_session_lock() {
     println!("session lock: {} ms", t.elapsed().as_millis());
     assert!(outside::is_locked(root, name));
     assert_eq!(list_captures(root, &json!({ "Name": name })).unwrap_err().code, "locked");
-    assert_eq!(export_capture(root, &args, pipe.server.raw()).unwrap_err().code, "locked");
+    assert_eq!(export_capture(root, &args, pipe.server.as_raw_handle()).unwrap_err().code, "locked");
 }
 
 #[test]

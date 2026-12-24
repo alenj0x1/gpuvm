@@ -44,12 +44,12 @@ pub fn write(path: &Path, data: &Value) -> Result<(), String> {
         drop(f);
         let mut tries = 0;
         loop {
-            let ok = unsafe {
-                if path.exists() {
-                    ReplaceFileW(wide_path(path).as_ptr(), wide_path(&tmp).as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null())
-                } else {
-                    MoveFileExW(wide_path(&tmp).as_ptr(), wide_path(path).as_ptr(), MOVEFILE_REPLACE_EXISTING)
-                }
+            let ok = if path.exists() {
+                // SAFETY: two NUL-terminated paths, no backup and nothing in the reserved places.
+                unsafe { ReplaceFileW(wide_path(path).as_ptr(), wide_path(&tmp).as_ptr(), std::ptr::null(), 0, std::ptr::null(), std::ptr::null()) }
+            } else {
+                // SAFETY: two NUL-terminated paths.
+                unsafe { MoveFileExW(wide_path(&tmp).as_ptr(), wide_path(path).as_ptr(), MOVEFILE_REPLACE_EXISTING) }
             };
             if ok != 0 {
                 return Ok(());

@@ -63,23 +63,27 @@ pub fn crc32(initial: u32, data: &[u8]) -> u32 {
     !c
 }
 
+/// A SHA-256 as it is fed, its handle closed when dropped.
 pub struct Sha256(BCRYPT_HASH_HANDLE);
 
 impl Sha256 {
     pub fn new() -> Self {
         let mut h: BCRYPT_HASH_HANDLE = std::ptr::null_mut();
+        // SAFETY: Windows' own algorithm, a handle of ours to fill and no memory nor secret given.
         let status = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0) };
         assert!(status == 0, "BCryptCreateHash failed: {status:#x}");
         Sha256(h)
     }
     pub fn update(&mut self, data: &[u8]) {
         for part in data.chunks(1 << 30) {
+            // SAFETY: an open hash and a slice with its length, which fits in 32 bits.
             let status = unsafe { BCryptHashData(self.0, part.as_ptr(), part.len() as u32, 0) };
             assert!(status == 0, "BCryptHashData failed: {status:#x}");
         }
     }
     pub fn hex(self) -> String {
         let mut out = [0u8; 32];
+        // SAFETY: an open hash, finished once since `self` ends here, and room for its 32 bytes.
         let status = unsafe { BCryptFinishHash(self.0, out.as_mut_ptr(), 32, 0) };
         assert!(status == 0, "BCryptFinishHash failed: {status:#x}");
         crate::wire::hex(&out)
@@ -88,6 +92,7 @@ impl Sha256 {
 
 impl Drop for Sha256 {
     fn drop(&mut self) {
+        // SAFETY: made by `new`, owned by this value and closed once.
         unsafe { BCryptDestroyHash(self.0) };
     }
 }
@@ -122,9 +127,9 @@ pub struct Writer<W: Write + Seek> {
 
 // DOS date and time of now, in local time, as ZIP entries carry them.
 fn dos_now() -> (u16, u16) {
-    let mut st = zeroed();
+    let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
+    // SAFETY: a structure of ours to fill.
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st) };
-    let st: windows_sys::Win32::Foundation::SYSTEMTIME = st;
     let time = (st.wHour << 11) | (st.wMinute << 5) | (st.wSecond / 2);
     let date = ((st.wYear.saturating_sub(1980)) << 9) | (st.wMonth << 5) | st.wDay;
     (time, date)

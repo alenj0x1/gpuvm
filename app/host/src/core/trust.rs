@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::Security::WinTrust::*;
 
@@ -42,60 +42,72 @@ fn check(path: &Path, revocation: u32, chain_ok: &impl Fn(HANDLE) -> bool) -> Re
     data.fdwRevocationChecks = revocation;
     data.dwProvFlags = WTD_REVOCATION_CHECK_CHAIN;
     data.dwUnionChoice = WTD_CHOICE_FILE;
-    data.Anonymous.pFile = &mut info;
+    data.Anonymous.pFile = &raw mut info;
     data.dwStateAction = WTD_STATEACTION_VERIFY;
     let mut action = GENERIC_VERIFY_V2;
-    let status = unsafe { WinVerifyTrust(-1isize as _, &mut action, (&mut data as *mut WINTRUST_DATA).cast()) };
+    // SAFETY: no window, and structures that say their size and outlive both calls, as does the path one points at.
+    let status = unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast()) };
     let subject = if status == 0 && chain_ok(data.hWVTStateData) { signer_subject(data.hWVTStateData) } else { None };
     data.dwStateAction = WTD_STATEACTION_CLOSE;
-    unsafe { WinVerifyTrust(-1isize as _, &mut action, (&mut data as *mut WINTRUST_DATA).cast()) };
+    // SAFETY: the same structures, to close once the state the call above opened, whatever it answered.
+    unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action, (&raw mut data).cast()) };
     if status == 0 { Ok(subject) } else { Err(status) }
+}
+
+// Who signed the file WinVerifyTrust has just checked, inside its state: valid until that is closed.
+fn signer(state: HANDLE) -> Option<*const CRYPT_PROVIDER_SGNR> {
+    // SAFETY: the state of a verification that isn't closed yet.
+    let provider = unsafe { WTHelperProvDataFromStateData(state) };
+    if provider.is_null() {
+        return None;
+    }
+    // SAFETY: that state's data; the first signer, not one that countersigned it.
+    let signer = unsafe { WTHelperGetProvSignerFromChain(provider, 0, 0, 0) };
+    (!signer.is_null()).then_some(signer.cast_const())
 }
 
 // The signer's chain ends at a Microsoft root (2011's product root included), checked by Windows' own policy.
 fn microsoft_root(state: HANDLE) -> bool {
-    unsafe {
-        let provider = WTHelperProvDataFromStateData(state);
-        if provider.is_null() {
-            return false;
-        }
-        let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
-        if signer.is_null() || (*signer).pChainContext.is_null() {
-            return false;
-        }
-        let mut para: CERT_CHAIN_POLICY_PARA = zeroed();
-        para.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32;
-        para.dwFlags = MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG;
-        let mut status: CERT_CHAIN_POLICY_STATUS = zeroed();
-        status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
-        CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, (*signer).pChainContext, &para, &mut status) != 0 && status.dwError == 0
+    let Some(signer) = signer(state) else { return false };
+    // SAFETY: a signer of the state, still open.
+    let chain = unsafe { (*signer).pChainContext };
+    if chain.is_null() {
+        return false;
     }
+    let mut para: CERT_CHAIN_POLICY_PARA = zeroed();
+    para.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_PARA>() as u32;
+    para.dwFlags = MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG;
+    let mut status: CERT_CHAIN_POLICY_STATUS = zeroed();
+    status.cbSize = std::mem::size_of::<CERT_CHAIN_POLICY_STATUS>() as u32;
+    // SAFETY: that signer's chain and two structures of ours that say their size.
+    let checked = unsafe { CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_MICROSOFT_ROOT, chain, &para, &mut status) } != 0;
+    checked && status.dwError == 0
 }
 
 fn signer_subject(state: HANDLE) -> Option<String> {
-    unsafe {
-        let provider = WTHelperProvDataFromStateData(state);
-        if provider.is_null() {
+    let signer = signer(state)?;
+    // SAFETY: a signer of the state, still open: as many certificates as it counts, its own first.
+    let cert = unsafe {
+        if (*signer).csCertChain == 0 || (*signer).pasCertChain.is_null() {
             return None;
         }
-        let signer = WTHelperGetProvSignerFromChain(provider, 0, 0, 0);
-        if signer.is_null() || (*signer).csCertChain == 0 || (*signer).pasCertChain.is_null() {
-            return None;
-        }
-        let cert = (*(*signer).pasCertChain).pCert;
-        if cert.is_null() {
-            return None;
-        }
-        let name = &mut (*(*cert).pCertInfo).Subject;
-        let flags = CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG;
-        let n = CertNameToStrW(X509_ASN_ENCODING, name, flags, std::ptr::null_mut(), 0);
-        if n <= 1 {
-            return None;
-        }
-        let mut buf = vec![0u16; n as usize];
-        CertNameToStrW(X509_ASN_ENCODING, name, flags, buf.as_mut_ptr(), n);
-        Some(String::from_utf16_lossy(&buf[..n as usize - 1]))
+        (*(*signer).pasCertChain).pCert
+    };
+    if cert.is_null() {
+        return None;
     }
+    // SAFETY: a certificate always has its information, which lives as long as it does.
+    let name = unsafe { &raw const (*(*cert).pCertInfo).Subject };
+    let flags = CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG;
+    // SAFETY: that name; without a buffer it only says the characters it needs, the NUL included.
+    let n = unsafe { CertNameToStrW(X509_ASN_ENCODING, name, flags, std::ptr::null_mut(), 0) };
+    if n <= 1 {
+        return None;
+    }
+    let mut buf = vec![0u16; n as usize];
+    // SAFETY: the same name and a buffer valid for the length given.
+    unsafe { CertNameToStrW(X509_ASN_ENCODING, name, flags, buf.as_mut_ptr(), n) };
+    Some(String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
 /// Test-MicrosoftSignature: valid, and signed by Microsoft exactly (the whole subject, not a prefix).
