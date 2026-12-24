@@ -302,10 +302,8 @@ fn vm_sid(runtime_id: &str) -> Option<String> {
 }
 
 fn icacls(file: &Path, args: &[&str]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    let ok = std::process::Command::new(crate::core::paths::system_exe("icacls.exe")).arg(file).args(args).arg("/Q")
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
-        .creation_flags(0x0800_0000).status().is_ok_and(|s| s.success());
+    let mut icacls = std::process::Command::new(crate::core::paths::system_exe("icacls.exe"));
+    let ok = crate::win::program::status(icacls.arg(file).args(args).arg("/Q")).is_ok_and(|s| s.success());
     if ok { Ok(()) } else { Err(format!("icacls {args:?} on {} failed", file.display())) }
 }
 

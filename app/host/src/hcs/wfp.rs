@@ -7,15 +7,14 @@
 //! a shared guest's connections to the host's other addresses before these layers see them; `refresh_hairpin` refuses
 //! those by address.
 
-use std::marker::PhantomData;
-
 use windows_sys::core::GUID;
 use windows_sys::Win32::NetworkManagement::IpHelper::{ConvertInterfaceAliasToLuid, ConvertInterfaceLuidToIndex};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
 use super::engine::{guid_u128, Engine};
 use super::tables;
-use crate::win::{code_of, create_file_for, failed, wide, zeroed, Handle, SecurityDescriptor};
+use crate::core::filelock::FileLock;
+use crate::win::{failed, wide, zeroed};
 
 /// GpuVM's sublayer: the highest weight a sublayer can have, and hard blocks (the action right cleared), so a permit
 /// another provider adds (a VPN client, for example) does not override them; the viewer's sublayer (viewer_net.rs)
@@ -33,63 +32,15 @@ const MAX_RULES: u16 = 16;
 
 /// One process at a time makes, filters or removes isolated networks (each `gpuvm-host hcs start` is its own
 /// process): two starts could otherwise pick the same subnet, or the startup sweep remove a new network's filters.
-/// It is a file of GpuVM's protected folder, open by one process at a time: a mutex's name can be taken first by any
-/// program of this PC, which then keeps every isolated machine from starting. Windows closes it when its process ends.
 /// The thread that holds it can take it again.
-pub struct HostLock(PhantomData<*const ()>);
-
-/// SYSTEM and Administrators only.
-const LOCK_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
-
-thread_local! {
-    /// How many `HostLock`s this thread has, and the open file while there is any.
-    static HELD: std::cell::RefCell<(usize, Option<Handle>)> = const { std::cell::RefCell::new((0, None)) };
-}
+pub struct HostLock(#[allow(dead_code)] FileLock);
 
 impl HostLock {
     pub fn take() -> Result<HostLock, String> {
-        HostLock::take_at(&crate::core::paths::data_root().join("isolated-networks.lock"), LOCK_SDDL, std::time::Duration::from_secs(120))
-    }
-
-    fn take_at(file: &std::path::Path, sddl: &str, wait: std::time::Duration) -> Result<HostLock, String> {
-        HELD.with_borrow_mut(|(count, held)| {
-            if held.is_none() {
-                *held = Some(open_lock(file, sddl, wait)?);
-            }
-            *count += 1;
-            Ok(HostLock(PhantomData))
-        })
-    }
-}
-
-impl Drop for HostLock {
-    fn drop(&mut self) {
-        HELD.with_borrow_mut(|(count, held)| {
-            *count -= 1;
-            if *count == 0 {
-                *held = None;
-            }
-        });
-    }
-}
-
-fn open_lock(file: &std::path::Path, sddl: &str, wait: std::time::Duration) -> Result<Handle, String> {
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_WRITE};
-    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE, OPEN_ALWAYS};
-    let what = "couldn't create the isolated networks' lock";
-    let sd = SecurityDescriptor::from_sddl(sddl).map_err(|e| failed(what, &e))?;
-    let deadline = std::time::Instant::now() + wait;
-    loop {
-        match create_file_for(&sd, file, GENERIC_WRITE | DELETE, 0, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE) {
-            Ok(h) => return Ok(h),
-            // Another process has it, or just let go of it and Windows is still deleting it.
-            Err(e) if matches!(code_of(&e), ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err("another start kept the isolated networks busy for two minutes".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(e) => return Err(failed(what, &e)),
+        match FileLock::take("isolated-networks.lock", std::time::Duration::from_secs(120)) {
+            Ok(Some(lock)) => Ok(HostLock(lock)),
+            Ok(None) => Err("another start kept the isolated networks busy for two minutes".into()),
+            Err(e) => Err(failed("couldn't create the isolated networks' lock", &e)),
         }
     }
 }
@@ -838,34 +789,6 @@ mod tests {
             drop(undone);
             assert_eq!(result, Ok(()), "{kind:?}");
         }
-    }
-
-    #[test]
-    fn the_lock_is_one_thread_s_at_a_time_and_that_thread_can_take_it_again() {
-        use std::time::Duration;
-        let dir = std::env::temp_dir().join(format!("gpuvm-host-lock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("lock");
-        // One left behind by a power cut holds nothing.
-        std::fs::write(&file, b"").unwrap();
-        let sddl = format!("D:P(A;;FA;;;{})", crate::win::own_sid().unwrap());
-        let take = |wait| HostLock::take_at(&file, &sddl, Duration::from_millis(wait));
-        let others = |wait| std::thread::scope(|s| s.spawn(|| take(wait).map(drop)).join().unwrap());
-
-        let first = take(0).unwrap();
-        let again = take(0).unwrap();
-        assert!(others(50).unwrap_err().contains("busy"));
-        drop(again);
-        assert!(others(50).is_err(), "still held by the first");
-        std::thread::scope(|s| {
-            let waiting = s.spawn(|| take(5000).map(drop));
-            std::thread::sleep(Duration::from_millis(100));
-            drop(first);
-            waiting.join().unwrap().unwrap();
-        });
-        assert!(!file.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(take(0).err().unwrap().contains("lock failed"), "without its folder it says why");
     }
 
     fn gpuvm(luid: u64, index: u32) -> (u64, u32, String, Kind) {

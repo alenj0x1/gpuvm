@@ -22,7 +22,7 @@ use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::core::secure::{dpapi_protect, dpapi_unprotect};
 use crate::hv::{self, Sock};
 use crate::server::log;
-use crate::win::{failed, open_process_for, wide, AsClient, Handle, SecurityDescriptor};
+use crate::win::{create_file_for, failed, open_process_for, wide, AsClient, Handle, SecurityDescriptor};
 use crate::wire::{self, Frame, Opener, Sealer};
 
 pub const SERVICE_ID: u128 = 0x94aca5ef_a5b6_45a9_8c15_c7724a63f3da;
@@ -138,15 +138,7 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     let sd = SecurityDescriptor::from_sddl("O:SYD:P(A;;FA;;;SY)").map_err(|e| failed("SDDL", &e))?;
     let temp = dir.join("secret.new");
     let _ = std::fs::remove_file(&temp);
-    // SAFETY: a NUL-terminated path, and attributes that live through the call.
-    let h = unsafe {
-        CreateFileW(crate::win::wide_path(&temp).as_ptr(), GENERIC_WRITE, 0, sd.attributes().as_ptr(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return Err(crate::win::last_error("CreateFileW secret"));
-    }
-    // SAFETY: just opened, and nobody else closes it.
-    let mut file = std::fs::File::from(unsafe { Handle::own(h) });
+    let mut file = std::fs::File::from(create_file_for(&sd, &temp, GENERIC_WRITE, 0, CREATE_NEW, FILE_ATTRIBUTE_NORMAL).map_err(|e| failed("CreateFileW secret", &e))?);
     let written = file.write_all(&protected).and_then(|_| file.sync_all());
     drop(file);
     if let Err(e) = written {

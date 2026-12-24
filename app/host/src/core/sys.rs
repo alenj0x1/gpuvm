@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
 
-use crate::win::{wide, zeroed};
+use crate::win::{machine_text, wide, zeroed};
 
 pub struct Memory {
     pub total: u64,
@@ -224,12 +224,7 @@ pub fn service_exists(name: &str) -> bool {
 }
 
 fn registry_sz(key: &str, value: &str) -> Option<String> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let mut buf = [0u16; 64];
-    let mut size = (buf.len() * 2) as u32;
-    // SAFETY: NUL-terminated names and a buffer of ours with its size in bytes.
-    let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, wide(key).as_ptr(), wide(value).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
-    (rc == 0).then(|| text(&buf[..(size as usize / 2).min(buf.len())]).trim().to_string())
+    machine_text(key, value, windows_sys::Win32::System::Registry::RRF_RT_REG_SZ).map(|v| v.trim().to_string())
 }
 
 /// Windows' build, its update revision (UBR, as in 19045.7846) and whether it is Windows Server.

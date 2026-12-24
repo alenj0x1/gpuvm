@@ -14,6 +14,7 @@ mod files;
 pub mod http;
 mod memory;
 mod pipe;
+pub mod program;
 mod registry;
 mod security;
 

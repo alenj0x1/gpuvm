@@ -4,6 +4,8 @@
 use std::path::Path;
 use std::process::Command;
 
+use crate::win::program;
+
 use serde_json::{json, Value};
 
 use super::transfer::gpu_choice;
@@ -168,13 +170,9 @@ fn system32(exe: &str) -> std::path::PathBuf {
 }
 
 fn run_dism() -> Result<i32, String> {
-    let status = Command::new(system32("dism.exe"))
-        .args(["/online", "/enable-feature", "/featurename:VirtualMachinePlatform", "/all", "/norestart", "/quiet"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| e.to_string())?;
+    let mut dism = Command::new(system32("dism.exe"));
+    dism.args(["/online", "/enable-feature", "/featurename:VirtualMachinePlatform", "/all", "/norestart", "/quiet"]);
+    let status = program::status(&mut dism).map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(-1))
 }
 
@@ -205,9 +203,7 @@ fn restart_pending() -> bool {
 }
 
 fn run_shutdown() -> Result<i32, String> {
-    use std::process::Stdio;
-    // The worker's stdin and stdout are the service's request and event pipes: a child never inherits them.
-    let status = Command::new(system32("shutdown.exe")).args(["/r", "/t", "5"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e| e.to_string())?;
+    let status = program::status(Command::new(system32("shutdown.exe")).args(["/r", "/t", "5"])).map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(-1))
 }
 

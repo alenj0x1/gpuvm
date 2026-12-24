@@ -916,10 +916,10 @@ fn start_wipe(args: &Value) -> Reply {
     if slot.as_ref().is_some_and(|w| w.running) {
         return Err(fail("busy", "The free space is already being wiped."));
     }
-    let mut child = std::process::Command::new(crate::core::paths::system_exe("cipher.exe"))
-        .arg(format!("/w:{drive}\\"))
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
-        .spawn().map_err(|e| fail("failed", format!("cipher couldn't start: {e}")))?;
+    let mut cipher = std::process::Command::new(crate::core::paths::system_exe("cipher.exe"));
+    cipher.arg(format!("/w:{drive}\\"))
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let mut child = crate::win::program::start(&mut cipher).map_err(|e| fail("failed", format!("cipher couldn't start: {e}")))?;
     let started_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     *slot = Some(Wipe { drive: drive.clone(), phase: 0, pass_start_free: 0, percent: 0.0, running: true, stopped: false, error: None, started_ms, pid: Some(child.id()) });
     WIPING.store(true, Ordering::SeqCst);

@@ -311,19 +311,27 @@ mod tests {
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
                 let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-                for (i, _) in code.match_indices("Command::new(") {
-                    let statement = &code[i..code[i..].find(';').map_or(code.len(), |e| i + e)];
-                    let stdin = statement.contains(".stdin(") || statement.contains(".output()");
-                    let stdout = statement.contains(".stdout(") || statement.contains(".output()");
-                    if !(stdin && stdout) {
-                        bad.push(format!("{}: {}", path.display(), statement.lines().next().unwrap_or_default()));
+                // Only win::program starts programs: it holds them back while a worker's pipes can be inherited.
+                for (i, _) in code.match_indices("Command::new(").filter(|_| !path.ends_with("win/program.rs")) {
+                    // From where it is made to the end of its block, or to the next one.
+                    let rest = &code[i + 1..];
+                    let near = &rest[..rest.find("\n}").unwrap_or(rest.len()).min(rest.find("Command::new(").unwrap_or(rest.len()))];
+                    if !near.contains("program::") && !code[..i].lines().last().is_some_and(|l| l.contains("program::")) {
+                        bad.push(format!("{}: {}", path.display(), rest.lines().next().unwrap_or_default()));
+                    }
+                }
+                for (i, _) in code.match_indices("program::start(&mut ") {
+                    let name = code[i + "program::start(&mut ".len()..].split(')').next().unwrap_or_default();
+                    let made = code[..i].rfind(&format!("let mut {name} = ")).map_or("", |at| &code[at..i]);
+                    if !(made.contains(".stdin(") && made.contains(".stdout(")) {
+                        bad.push(format!("{}: {name} without its own stdin and stdout", path.display()));
                     }
                 }
             }
         }
         let mut bad = Vec::new();
         check(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
-        assert!(bad.is_empty(), "children that inherit stdin or stdout: {bad:#?}");
+        assert!(bad.is_empty(), "programs started without win::program, or with this process's stdin or stdout: {bad:#?}");
     }
 
     #[test]

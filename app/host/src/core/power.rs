@@ -1,17 +1,12 @@
 // One GPU machine changes power at a time: overlapping transitions on one GPU hung a guest into a 0x9F blue screen.
-// The mutex is global, so the service's workers wait for each other.
+// The service's workers wait for each other with a lock file.
 
 use std::io::Write;
-use std::marker::PhantomData;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject, MUTEX_MODIFY_STATE};
+use super::filelock::FileLock;
 
-use crate::win::{wide, Handle, SecurityDescriptor};
-
-const MUTEX: &str = r"Global\GpuVM.GpuPower";
+const GPU: &str = "gpu-power.lock";
 pub const WAIT: Duration = Duration::from_secs(300);
 pub const UP: Duration = Duration::from_secs(90);
 const OFF_WAIT: Duration = Duration::from_secs(120);
@@ -39,80 +34,61 @@ fn write(line: &str) {
     }
 }
 
-// SYSTEM and Administrators only; None when it can't be had, and the transition then goes on unserialized.
-fn mutex(name: &str) -> Option<Handle> {
-    // Opened again at the end: another worker can make it in between, for itself alone.
-    open_mutex(name).or_else(|| create_mutex(name)).or_else(|| open_mutex(name))
-}
-
-fn open_mutex(name: &str) -> Option<Handle> {
-    // SAFETY: a NUL-terminated name; Handle owns the handle, or the null of a failure.
-    let h = unsafe { Handle::own(OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, 0, wide(name).as_ptr())) };
-    (!h.raw().is_null()).then_some(h)
-}
-
-fn create_mutex(name: &str) -> Option<Handle> {
-    let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)").ok()?;
-    // SAFETY: attributes that live through the call and a NUL-terminated name; Handle owns the handle, or the null of a failure.
-    let h = unsafe { Handle::own(CreateMutexW(sd.attributes().as_ptr(), 0, wide(name).as_ptr())) };
-    (!h.raw().is_null()).then_some(h)
-}
-
-pub struct Turn {
-    handle: Option<Handle>,
-    held: bool,
-    // Windows lets only the thread that took the mutex release it.
-    _thread: PhantomData<*const ()>,
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        if let Some(h) = self.handle.as_ref().filter(|_| self.held) {
-            // SAFETY: an open mutex this thread holds: `Turn` can't leave the thread that took it.
-            unsafe { ReleaseMutex(h.raw()) };
-        }
-    }
+pub enum Turn {
+    Held(#[allow(dead_code)] FileLock),
+    /// Somebody else still had it when the wait ran out.
+    RanOut,
+    /// It can't be had, and the transition goes on without waiting for others.
+    Missing,
 }
 
 // Waits for the GPU's power turn. `warn` hears when the wait ran out and this machine goes ahead anyway.
 pub fn turn(name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
-    turn_on(MUTEX, WAIT, name, warn)
+    turn_on(FileLock::take, GPU, WAIT, name, warn)
 }
 
 /// The same, waiting at most `wait` (a lock before the PC sleeps can't wait minutes).
 pub fn turn_within(name: &str, wait: Duration, warn: &mut dyn FnMut(&str)) -> Turn {
-    turn_on(MUTEX, wait.min(WAIT), name, warn)
+    turn_on(FileLock::take, GPU, wait.min(WAIT), name, warn)
 }
 
-fn hold(mutex_name: &str, wait: Duration) -> Turn {
-    let handle = mutex(mutex_name);
-    // SAFETY: an open mutex, alive through the wait.
-    let r = handle.as_ref().map(|h| unsafe { WaitForSingleObject(h.raw(), wait.as_millis() as u32) });
-    Turn { handle, held: matches!(r, Some(WAIT_OBJECT_0 | WAIT_ABANDONED)), _thread: PhantomData }
+type Take = fn(&str, Duration) -> std::io::Result<Option<FileLock>>;
+
+fn hold(take: Take, lock: &str, wait: Duration, name: &str) -> Turn {
+    match take(lock, wait) {
+        Ok(Some(held)) => Turn::Held(held),
+        Ok(None) => Turn::RanOut,
+        Err(e) => {
+            log(name, &format!("changes power without waiting for others: {lock}: {e}"));
+            Turn::Missing
+        }
+    }
+}
+
+// Not with the id itself: an old machine's carries its name, which a power cut would leave in the file's.
+fn off_lock(system_id: &str) -> String {
+    let id = system_id.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    format!("power-off-{id:016x}.lock")
 }
 
 /// One power-off of a machine at a time, across the service's workers: turning off a disposable machine and its
 /// deletion once it is off otherwise both tear down what it held.
 pub fn off_turn(system_id: &str, name: &str) -> Turn {
-    let turn = hold(&format!(r"Global\GpuVM.PowerOff.{system_id}"), OFF_WAIT);
-    if turn.handle.is_some() && !turn.held {
+    let turn = hold(FileLock::take, &off_lock(system_id), OFF_WAIT, name);
+    if matches!(turn, Turn::RanOut) {
         log(name, &format!("turns off after waiting {} s for another power-off of it", OFF_WAIT.as_secs()));
     }
     turn
 }
 
-fn turn_on(mutex_name: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
+fn turn_on(take: Take, lock: &str, wait: Duration, name: &str, warn: &mut dyn FnMut(&str)) -> Turn {
     let start = Instant::now();
-    let turn = hold(mutex_name, wait);
-    if turn.handle.is_none() {
-        return turn;
-    }
-    let held = turn.held;
+    let turn = hold(take, lock, wait, name);
     let waited = start.elapsed().as_secs();
     if waited >= 5 {
         log(name, &format!("waited {waited} s for another GPU machine's power change"));
     }
-    if !held {
+    if matches!(turn, Turn::RanOut) {
         log(name, &format!("went ahead after waiting {} s for another GPU machine's power change", wait.as_secs()));
         warn(&format!("Another machine on the GPU kept changing power for {} s; '{name}' goes ahead anyway.", wait.as_secs()));
     }
@@ -124,11 +100,16 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn held_elsewhere(mutex_name: String, for_how_long: Duration) -> std::thread::JoinHandle<()> {
+    // In the person's own temporary folder, with permissions the tests' process has.
+    fn take(lock: &str, wait: Duration) -> std::io::Result<Option<FileLock>> {
+        FileLock::take_at(&std::env::temp_dir().join(lock), &format!("D:P(A;;FA;;;{})", crate::win::own_sid().unwrap()), wait)
+    }
+
+    fn held_elsewhere(lock: String, for_how_long: Duration) -> std::thread::JoinHandle<()> {
         let (tx, rx) = mpsc::channel();
         let t = std::thread::spawn(move || {
-            let turn = turn_on(&mutex_name, WAIT, "first", &mut |_| {});
-            assert!(turn.held);
+            let turn = turn_on(take, &lock, WAIT, "first", &mut |_| {});
+            assert!(matches!(turn, Turn::Held(_)));
             tx.send(()).unwrap();
             std::thread::sleep(for_how_long);
         });
@@ -144,25 +125,32 @@ mod tests {
 
     #[test]
     fn a_second_machine_waits_while_another_holds_the_turn() {
-        let name = format!(r"Local\GpuVM.PowerTest.{}.wait", std::process::id());
+        let name = format!("gpuvm-power-test-{}-wait.lock", std::process::id());
         let first = held_elsewhere(name.clone(), Duration::from_millis(400));
         let start = Instant::now();
         let mut warned = Vec::new();
-        let turn = turn_on(&name, WAIT, "second", &mut |w| warned.push(w.to_string()));
-        assert!(turn.held && warned.is_empty());
+        let turn = turn_on(take, &name, WAIT, "second", &mut |w| warned.push(w.to_string()));
+        assert!(matches!(turn, Turn::Held(_)) && warned.is_empty());
         assert!(start.elapsed() >= Duration::from_millis(300), "it waited {:?}", start.elapsed());
         first.join().unwrap();
     }
 
     #[test]
     fn a_machine_goes_ahead_with_a_warning_when_the_wait_runs_out() {
-        let name = format!(r"Local\GpuVM.PowerTest.{}.timeout", std::process::id());
+        let name = format!("gpuvm-power-test-{}-timeout.lock", std::process::id());
         let first = held_elsewhere(name.clone(), Duration::from_millis(1500));
         let mut warned = Vec::new();
-        let turn = turn_on(&name, Duration::from_millis(200), "second", &mut |w| warned.push(w.to_string()));
-        assert!(!turn.held);
+        let turn = turn_on(take, &name, Duration::from_millis(200), "second", &mut |w| warned.push(w.to_string()));
+        assert!(matches!(turn, Turn::RanOut));
         assert!(warned.len() == 1 && warned[0].contains("'second' goes ahead anyway"), "{warned:?}");
         drop(turn);
         first.join().unwrap();
+    }
+
+    #[test]
+    fn a_power_off_s_lock_never_carries_the_machine_s_name() {
+        assert_eq!(off_lock("gpuvm-Taxes"), off_lock("gpuvm-taxes"));
+        assert_ne!(off_lock("gpuvm-taxes"), off_lock("gpuvm-taxis"));
+        assert!(!off_lock("gpuvm-taxes").contains("taxes"));
     }
 }

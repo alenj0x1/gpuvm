@@ -292,7 +292,6 @@ fn user_environment(token: &Handle) -> Result<Vec<(String, String)>, String> {
 
 static JOB: OnceLock<Handle> = OnceLock::new();
 // Inheritable handles exist only while one worker is being created, so no worker inherits another's pipes.
-static SPAWN: Mutex<()> = Mutex::new(());
 
 // The job that ends every worker when the service does. Without it (the log says why) a worker can outlive the service.
 fn job() -> HANDLE {
@@ -324,7 +323,7 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
     secure_data()?;
     let temp = crate::core::paths::private_temp()?;
     let mut env = write_block(&worker_environment(user_environment(token)?, |k| std::env::var(k).ok().filter(|v| !v.is_empty()), &temp));
-    let _guard = SPAWN.lock().unwrap();
+    let _guard = crate::win::program::starting();
     let pipe = || std::io::pipe().map_err(|e| failed("CreatePipe", &e));
     let ((their_stdin, stdin), (stdout, their_stdout)) = (pipe()?, pipe()?);
     let nul = create_file("NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, 0).map_err(|e| failed("NUL", &e))?;

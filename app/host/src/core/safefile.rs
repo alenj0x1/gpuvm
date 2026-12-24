@@ -40,7 +40,7 @@ fn open(path: &str, create: bool) -> Result<File, String> {
     };
     let file = File::from(win::create_file(&expected, access, share, disposition, flags).map_err(|e| error_text(win::code_of(&e), path))?);
     let refused = match real_path(&file) {
-        Ok(real) if real.trim_end_matches('\\').eq_ignore_ascii_case(expected.trim_end_matches('\\')) => return Ok(file),
+        Ok(real) if real.trim_end_matches('\\').to_lowercase() == expected.trim_end_matches('\\').to_lowercase() => return Ok(file),
         Ok(_) => format!("{path} goes through a link to another folder; choose the real location."),
         Err(e) => error_text(win::code_of(&e), path),
     };
@@ -84,6 +84,8 @@ mod tests {
         let through = dir.join("link").join("b.gpuvm").to_string_lossy().into_owned();
         assert!(create_new(&through).unwrap_err().contains("goes through a link"));
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing left behind the link");
+        std::fs::write(dir.join("Año.gpuvm"), b"").unwrap();
+        assert!(open_read(&dir.join("AÑO.GPUVM").to_string_lossy()).is_ok(), "the same file, however its letters are written");
         let missing = dir.join("none.gpuvm").to_string_lossy().into_owned();
         assert_eq!(open_read(&missing).unwrap_err(), format!("{missing} doesn't exist."));
         let _ = std::fs::remove_dir_all(&dir);

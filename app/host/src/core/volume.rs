@@ -189,19 +189,16 @@ pub fn volume_at(number: u32, start: i64, wait: Duration) -> Result<String, Stri
 // has a mount point, so the volume gets one of its own for the moment.
 pub fn format(volume: &str, fs: &str, label: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::windows::process::CommandExt;
     let mount = FolderMount::new(volume)?;
-    let mut child = std::process::Command::new(super::paths::system_exe("format.com"))
-        .arg(&mount.path)
+    let mut format = std::process::Command::new(super::paths::system_exe("format.com"));
+    format.arg(&mount.path)
         .arg(format!("/FS:{fs}"))
         .arg("/Q")
         .arg(format!("/V:{label}"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .creation_flags(0x0800_0000)
-        .spawn()
-        .map_err(|e| format!("Couldn't start format: {e}"))?;
+        .stderr(std::process::Stdio::piped());
+    let mut child = crate::win::program::start(&mut format).map_err(|e| format!("Couldn't start format: {e}"))?;
     if let Some(mut input) = child.stdin.take() {
         let _ = input.write_all(b"Y\r\n");
     }

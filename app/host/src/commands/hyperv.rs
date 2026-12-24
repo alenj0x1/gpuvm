@@ -3,7 +3,7 @@
 // PowerShell (only here: nothing else in GpuVM uses Hyper-V).
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{json, Value};
 
@@ -14,7 +14,6 @@ use crate::core::{broker, json as js, paths, state};
 use crate::hcs::machine;
 use crate::worker::{only, Args, Ctx};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const LEGACY_MACHINE: &str = r#"$vm = try {
     @(Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_ComputerSystem -Filter "Caption='Virtual Machine'" -ErrorAction Stop |
@@ -77,17 +76,12 @@ pub(crate) fn windows_powershell(script: &str) -> Result<String, String> {
     let modules = &env.iter().find(|(k, _)| k == "PSModulePath").map(|(_, v)| v.clone()).unwrap_or_default();
     let script = format!("$env:PSModulePath = '{modules}'\n{script}");
     let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    use std::os::windows::process::CommandExt;
-    let out = Command::new(exe)
-        .env_clear()
+    let mut shell = Command::new(exe);
+    shell.env_clear()
         .envs(env)
         .current_dir(paths::system32())
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &crate::wire::base64(&utf16)])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Windows PowerShell didn't start: {e}"))?;
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &crate::wire::base64(&utf16)]);
+    let out = crate::win::program::output(&mut shell).map_err(|e| format!("Windows PowerShell didn't start: {e}"))?;
     Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or_default().to_string())
 }
 

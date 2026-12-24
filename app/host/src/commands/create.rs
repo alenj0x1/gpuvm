@@ -267,10 +267,9 @@ fn build_base(path: &Path, image_file: &str, index: u32, ctx: &mut Ctx) -> Resul
         let efi = volume::LetterMount::new(&efi_vol)?;
         std::fs::create_dir_all(Path::new(&efi.root).join(r"EFI\Microsoft\Boot")).map_err(|e| format!("Couldn't prepare the boot volume: {e}"))?;
         let bcdboot = |offline: bool| {
-            use std::os::windows::process::CommandExt;
-            std::process::Command::new(paths::system_exe("bcdboot.exe"))
-                .arg(os.path.join("Windows")).arg("/s").arg(efi.root.trim_end_matches('\\')).args(["/f", "UEFI"]).args(offline.then_some("/offline"))
-                .stdin(std::process::Stdio::null()).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())
+            let mut bcdboot = std::process::Command::new(paths::system_exe("bcdboot.exe"));
+            bcdboot.arg(os.path.join("Windows")).arg("/s").arg(efi.root.trim_end_matches('\\')).args(["/f", "UEFI"]).args(offline.then_some("/offline"));
+            crate::win::program::output(&mut bcdboot).map_err(|e| e.to_string())
         };
         let mut out = bcdboot(true)?;
         if out.status.code() == Some(87) {
