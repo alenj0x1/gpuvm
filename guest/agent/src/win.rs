@@ -5,10 +5,11 @@ use std::fs::File;
 use std::mem::{size_of, size_of_val, ManuallyDrop};
 use std::os::windows::io::FromRawHandle;
 
-use windows::core::{Result, BOOL, PWSTR};
+use windows::core::{Error, Result, BOOL, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::JobObjects::AssignProcessToJobObject;
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSFreeMemory, WTSQuerySessionInformationW, WTS_CURRENT_SERVER_HANDLE, WTS_INFO_CLASS};
 use windows::Win32::System::StationsAndDesktops::{GetUserObjectInformationW, UOI_NAME};
@@ -77,6 +78,16 @@ impl From<Owned> for File {
 pub fn open_process(pid: u32) -> Option<Owned> {
     // SAFETY: plain values; the handle is owned from here on.
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|h| Owned::own(h)) }.ok()
+}
+
+/// Puts a process made suspended in a job and lets it run, by its first thread. It is ended if either fails.
+pub fn run_in_job(process: &Owned, thread: &Owned, job: &Owned) -> Result<()> {
+    // SAFETY: plain values; the handles are open while their owners live.
+    let run = || unsafe {
+        AssignProcessToJobObject(job.raw(), process.raw())?;
+        if ResumeThread(thread.raw()) == u32::MAX { Err(Error::from_thread()) } else { Ok(()) }
+    };
+    run().inspect_err(|_| process.terminate())
 }
 
 /// What makes a handle inheritable, with the default security.
@@ -277,6 +288,23 @@ mod tests {
         let si = stdio.startup_info();
         assert_eq!((si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError), (r.raw(), w.raw(), w.raw()));
         assert!(!si.lpAttributeList.is_invalid());
+    }
+
+    #[test]
+    fn a_suspended_process_that_can_t_be_let_run_is_ended() {
+        use std::os::windows::io::{AsHandle, IntoRawHandle};
+        use std::os::windows::process::CommandExt;
+        // SAFETY: a new job, for this test alone.
+        let job = unsafe { Owned::own(windows::Win32::System::JobObjects::CreateJobObjectW(None, windows::core::PCWSTR::null()).unwrap()) };
+        // SAFETY: a null, which stands for a job or a thread that isn't there.
+        let none = unsafe { Owned::own(HANDLE::default()) };
+        for job in [&none, &job] {
+            let mut child = std::process::Command::new("cmd.exe").args(["/c", "exit 7"]).creation_flags(CREATE_SUSPENDED.0).spawn().unwrap();
+            // SAFETY: a copy of the process's handle, for this value to close.
+            let process = unsafe { Owned::own(HANDLE(child.as_handle().try_clone_to_owned().unwrap().into_raw_handle())) };
+            assert!(run_in_job(&process, &none, job).is_err());
+            assert_eq!(child.wait().unwrap().code(), Some(1), "ended, not left suspended");
+        }
     }
 
     #[test]

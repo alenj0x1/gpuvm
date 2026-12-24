@@ -1,6 +1,6 @@
 use crate::token::*;
 use crate::util::wide;
-use crate::win::{inheritable, inheritable_pipe, ChildStdio, Owned};
+use crate::win::{inheritable, inheritable_pipe, run_in_job, ChildStdio, Owned};
 use std::fs::File;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -83,13 +83,16 @@ fn helper_job() -> Result<Owned, String> {
     let mut lim = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
     // SAFETY: the structure this class takes, with its size.
-    let _ = unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const lim).cast(), std::mem::size_of_val(&lim) as u32) };
+    unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const lim).cast(), std::mem::size_of_val(&lim) as u32) }
+        .map_err(|e| format!("job limits {e}"))?;
     Ok(job)
 }
 
 pub fn launch(exe: &std::path::Path, session: u32) -> Result<Helper, String> {
     let tok = user_token(session)?;
     let user = token_user(&tok).0;
+    // before the process: nothing that can fail comes between creating it, suspended, and putting it in the job
+    let job = helper_job()?;
     let pipe = || inheritable_pipe(1 << 20).map_err(|e| format!("CreatePipe {e}"));
     let (child_in, to_helper) = pipe()?;
     let (from_helper, child_out) = pipe()?;
@@ -135,14 +138,6 @@ pub fn launch(exe: &std::path::Path, session: u32) -> Result<Helper, String> {
     .map_err(|e| format!("CreateProcessAsUser {e}"))?;
     // SAFETY: the two handles of the process just created, for this caller to close.
     let (process, thread) = unsafe { (Owned::own(pi.hProcess), Owned::own(pi.hThread)) };
-
-    let job = helper_job()?;
-    // SAFETY: plain values: the job and the process are open.
-    if let Err(e) = unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } {
-        process.terminate();
-        return Err(format!("job assign {e}"));
-    }
-    // SAFETY: plain values: the thread is open.
-    unsafe { ResumeThread(thread.raw()) };
+    run_in_job(&process, &thread, &job).map_err(|e| format!("job assign {e}"))?;
     Ok(Helper { pid: pi.dwProcessId, session, user, process: process.into(), job, to_helper: to_helper.into(), from_helper: from_helper.into() })
 }
