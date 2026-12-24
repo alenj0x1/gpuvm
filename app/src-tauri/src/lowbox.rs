@@ -64,7 +64,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// # Safety
 /// `p` points at UTF-16 text that ends in a NUL and doesn't change during the call.
-unsafe fn from_wide(p: *const u16) -> String {
+pub unsafe fn from_wide(p: *const u16) -> String {
     // SAFETY: reads up to the NUL the caller promises.
     let len = (0..).take_while(|&i| unsafe { *p.add(i) } != 0).count();
     // SAFETY: the same text, up to its NUL.
@@ -449,6 +449,17 @@ impl Drop for Attributes<'_> {
     }
 }
 
+fn own_token(access: u32) -> Option<Handle> {
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: this process, whose handle isn't closed, and a pointer of ours for the token.
+    (unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut own) } != 0).then_some(Handle(own))
+}
+
+/// The SID of the user this process runs as.
+pub fn current_user() -> Option<String> {
+    token_user(own_token(TOKEN_QUERY)?.0)
+}
+
 fn token_user(token: HANDLE) -> Option<String> {
     use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_USER};
     let mut buf = vec![0usize; 64];
@@ -533,12 +544,7 @@ pub fn spawn_low(sandbox: &str, exe: &Path, args: &[String], env: &[(&str, &str)
     let package = package(checked(sandbox)?)?;
     let data = viewer_data(sandbox).ok_or("The viewer's sandbox for this machine isn't ready: open the machine from GpuVM's window.")?;
     let temp = data.join("Temp");
-    let mut own: HANDLE = std::ptr::null_mut();
-    // SAFETY: this process, whose handle isn't closed, and a pointer of ours for the token.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY, &mut own) } == 0 {
-        return Err(fail());
-    }
-    let own = Handle(own);
+    let own = own_token(TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY).ok_or_else(fail)?;
     let low = low_token(&own).ok_or_else(fail)?;
 
     let block = environment(env, &temp.to_string_lossy(), &data.to_string_lossy());

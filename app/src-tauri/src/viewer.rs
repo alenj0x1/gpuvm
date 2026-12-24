@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, LocalFree, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
-use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
-use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForMultipleObjects, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, WaitForSingleObject};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 const MAX_LINE: usize = 16 * 1024;
@@ -31,6 +31,7 @@ const TO_VIEWER: &[&str] = &["inset", "capture", "fullscreen", "stats", "quit", 
 struct Pipe(HANDLE);
 // SAFETY: a pipe handle can be used from any thread; reads and writes are overlapped, each with its own event.
 unsafe impl Send for Pipe {}
+// SAFETY: as above: two threads at once only make two operations at once, which Windows allows on such a handle.
 unsafe impl Sync for Pipe {}
 impl Drop for Pipe {
     fn drop(&mut self) {
@@ -123,15 +124,15 @@ pub fn raise_embedded(app: &AppHandle) {
             continue;
         }
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, SetWindowPos, GW_HWNDPREV, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
-        // SAFETY: a window of the viewer's own process (checked above) moved right above this app's main window; posted
-        // to the viewer's thread (ASYNCWINDOWPOS), so a busy viewer never holds this one.
-        unsafe {
-            let above = GetWindow(main.0 as _, GW_HWNDPREV);
-            // Already right above the main window: left there, under whatever the person brought over both.
-            if above as isize != hwnd {
-                let after = if above.is_null() { HWND_TOP } else { above };
-                SetWindowPos(hwnd as _, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-            }
+        // SAFETY: reads what is above this app's main window.
+        let above = unsafe { GetWindow(main.0 as _, GW_HWNDPREV) };
+        // Already right above the main window: left there, under whatever the person brought over both.
+        if above as isize != hwnd {
+            let after = if above.is_null() { HWND_TOP } else { above };
+            // Posted to the viewer's thread (ASYNCWINDOWPOS), so a busy viewer never holds this one.
+            // SAFETY: a window of the viewer's own process (checked above), only moved in the order; Windows refuses an
+            // `after` that is gone by now.
+            unsafe { SetWindowPos(hwnd as _, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
         }
         for label in [crate::status::LABEL, "agent-dock", "agent-live", crate::overlay::LABEL] {
             if let Some(w) = app.get_webview_window(label).filter(|w| w.is_visible().unwrap_or(false)) {
@@ -345,7 +346,7 @@ fn may_take_keyboard(viewer_pid: u32) -> bool {
 // HWND_TOP is ignored for a program that isn't in front; the topmost round trip isn't.
 pub(crate) fn raise_without_focus(hwnd: isize, restore: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNA, SW_SHOWNOACTIVATE};
-    // SAFETY: plain Win32 calls on a window handle this app holds.
+    // SAFETY: numbers and a window handle, which Windows checks on every call; nothing here points to memory.
     unsafe {
         if restore {
             ShowWindow(hwnd as _, if IsIconic(hwnd as _) != 0 { SW_SHOWNOACTIVATE } else { SW_SHOWNA });
@@ -387,7 +388,7 @@ fn allow_foreground(pid: u32) {
     if !may_take_keyboard(pid) {
         return;
     }
-    // SAFETY: plain Win32 call with a process id.
+    // SAFETY: declared as Windows has it; it only takes a process id.
     unsafe { AllowSetForegroundWindow(pid) };
 }
 
@@ -532,9 +533,10 @@ pub fn watch_main(app: &AppHandle) {
     }
     let _ = APP.set(app.clone());
     let Some(main) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
-    // SAFETY: an out-of-context hook owned by this thread, the main thread, which pumps messages for the app's
-    // lifetime; the callback only wakes the watcher. Narrow ranges: every click elsewhere starts a capture event.
+    // Narrow ranges: every click elsewhere starts a capture event.
     for (min, max) in [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND)] {
+        // SAFETY: declared as Windows has it. The callback is always there and only wakes the watcher; out of context, it
+        // runs on this thread, the main one, which receives messages for the app's whole life.
         unsafe { SetWinEventHook(min, max, std::ptr::null_mut(), Some(on_window_change), 0, 0, WINEVENT_OUTOFCONTEXT) };
     }
     std::thread::spawn(move || {
@@ -582,7 +584,7 @@ unsafe extern "system" fn on_window_change(_: *mut std::ffi::c_void, _: u32, _: 
 // Why nobody can see the main window, or None when it can be seen.
 fn main_hidden(main: isize) -> Option<String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT};
-    // SAFETY: read-only Win32 calls on this app's own main window.
+    // SAFETY: questions about this app's own main window, which Windows answers with 0 once it is gone.
     unsafe {
         if IsWindow(main as _) == 0 || IsWindowVisible(main as _) == 0 {
             return Some("hidden".into());
@@ -636,14 +638,14 @@ fn covered_fraction(area: &windows_sys::Win32::Foundation::RECT, over: &[windows
 
 fn window_rect(hwnd: isize) -> Option<windows_sys::Win32::Foundation::RECT> {
     let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: read-only Win32 call; the rectangle is local.
+    // SAFETY: a rectangle of ours to fill; a window that is gone is refused.
     (unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd as _, &mut r) } != 0).then_some(r)
 }
 
 // Suspended Store apps and windows on other virtual desktops are "visible" but cloaked: nothing of them is on screen.
 fn cloaked(hwnd: isize) -> bool {
     let mut cloaked = 0u32;
-    // SAFETY: read-only DWM query into a local.
+    // SAFETY: this attribute is a 4-byte number, and `cloaked` is one; when it can't be told, 0 stays.
     unsafe { windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(hwnd as _, windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4) };
     cloaked != 0
 }
@@ -652,7 +654,8 @@ fn cloaked(hwnd: isize) -> bool {
 // rectangle, until `found` says so.
 fn walk_above(main: isize, mut found: impl FnMut(u32, u32, &windows_sys::Win32::Foundation::RECT) -> bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_HWNDPREV};
-    // SAFETY: read-only Win32 calls on window handles.
+    // SAFETY: questions about window handles, which Windows checks: one that goes away meanwhile ends the walk. `pid` is ours
+    // to fill.
     unsafe {
         let mut h = GetWindow(main as _, GW_HWNDPREV);
         let mut steps = 0;
@@ -689,30 +692,7 @@ pub(crate) fn random_hex(bytes: usize) -> Result<String, String> {
 }
 
 fn current_user_sid() -> Result<String, String> {
-    // SAFETY: standard token query; buffers are sized from the first call and freed below.
-    unsafe {
-        let mut token: HANDLE = std::ptr::null_mut();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-            return Err("Couldn't read the current user.".into());
-        }
-        let mut size = 0u32;
-        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut size);
-        let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(2)];
-        let ok = GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), size, &mut size);
-        CloseHandle(token);
-        if ok == 0 {
-            return Err("Couldn't read the current user.".into());
-        }
-        let user = &*(buffer.as_ptr() as *const TOKEN_USER);
-        let mut text: *mut u16 = std::ptr::null_mut();
-        if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
-            return Err("Couldn't read the current user.".into());
-        }
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-        LocalFree(text.cast());
-        Ok(sid)
-    }
+    crate::lowbox::current_user().ok_or_else(|| "Couldn't read the current user.".into())
 }
 
 pub fn viewer_path() -> Option<PathBuf> {
@@ -731,59 +711,70 @@ pub fn viewer_path() -> Option<PathBuf> {
     None
 }
 
-fn overlapped_io(pipe: HANDLE, write: Option<&[u8]>, read: Option<&mut [u8]>, timeout: Option<Duration>) -> Result<usize, ()> {
-    // SAFETY: the OVERLAPPED, its event and the buffer live until the operation completes or is cancelled and waited for.
-    unsafe {
-        let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-        if event.is_null() {
-            return Err(());
-        }
-        let mut ov: OVERLAPPED = std::mem::zeroed();
-        ov.hEvent = event;
-        let started = match (write, read) {
-            (Some(data), _) => WriteFile(pipe, data.as_ptr(), data.len() as u32, std::ptr::null_mut(), &mut ov),
-            (None, Some(buf)) => ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, std::ptr::null_mut(), &mut ov),
-            _ => 0,
-        };
-        if started == 0 && GetLastError() != ERROR_IO_PENDING {
-            CloseHandle(event);
-            return Err(());
-        }
-        if let Some(t) = timeout {
-            if WaitForSingleObject(event, t.as_millis() as u32) != WAIT_OBJECT_0 {
-                CancelIoEx(pipe, &ov);
-            }
-        }
-        let mut done = 0u32;
-        let ok = GetOverlappedResult(pipe, &ov, &mut done, 1);
-        CloseHandle(event);
-        if ok == 0 { Err(()) } else { Ok(done as usize) }
+struct Event(HANDLE);
+
+impl Event {
+    fn new() -> Option<Event> {
+        // SAFETY: no attributes and no name; the handle is closed on drop.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        (!event.is_null()).then_some(Event(event))
     }
 }
 
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: made in new(), closed once.
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Waits for an operation on `pipe` that has begun with `ov`, cancelled if `in_time` says it took too long. When it
+/// returns, Windows is done with `ov` and with the operation's buffer.
+fn finish(pipe: HANDLE, ov: &OVERLAPPED, in_time: bool) -> Option<usize> {
+    if !in_time {
+        // SAFETY: an operation of this pipe, still in progress or just done (then there is nothing to cancel).
+        unsafe { CancelIoEx(pipe, ov) };
+    }
+    let mut done = 0u32;
+    // SAFETY: the same operation, waited for until it ends, cancelled or not.
+    (unsafe { GetOverlappedResult(pipe, ov, &mut done, 1) } != 0).then_some(done as usize)
+}
+
+fn overlapped_io(pipe: HANDLE, write: Option<&[u8]>, read: Option<&mut [u8]>, timeout: Option<Duration>) -> Result<usize, ()> {
+    let event = Event::new().ok_or(())?;
+    let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+    let started = match (write, read) {
+        // SAFETY: a buffer of the length given; it, `ov` and its event stay where they are until finish() returns.
+        (Some(data), _) => unsafe { WriteFile(pipe, data.as_ptr(), data.len() as u32, std::ptr::null_mut(), &mut ov) },
+        // SAFETY: as above, and nobody else has the buffer meanwhile.
+        (None, Some(buf)) => unsafe { ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, std::ptr::null_mut(), &mut ov) },
+        _ => return Err(()),
+    };
+    // SAFETY: a call without arguments, right after the one that failed.
+    if started == 0 && unsafe { GetLastError() } != ERROR_IO_PENDING {
+        return Err(());
+    }
+    // SAFETY: the event, open until the end of this function.
+    let in_time = timeout.is_none_or(|t| unsafe { WaitForSingleObject(event.0, t.as_millis() as u32) } == WAIT_OBJECT_0);
+    finish(pipe, &ov, in_time).ok_or(())
+}
+
 fn wait_connect(pipe: HANDLE, process: HANDLE, timeout: Duration) -> bool {
-    // SAFETY: as in overlapped_io.
-    unsafe {
-        let event = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-        let mut ov: OVERLAPPED = std::mem::zeroed();
-        ov.hEvent = event;
-        let connected = if ConnectNamedPipe(pipe, &mut ov) != 0 {
-            true
-        } else {
-            match GetLastError() {
-                ERROR_PIPE_CONNECTED => true,
-                ERROR_IO_PENDING => {
-                    if WaitForMultipleObjects(2, [event, process].as_ptr(), 0, timeout.as_millis() as u32) != WAIT_OBJECT_0 {
-                        CancelIoEx(pipe, &ov);
-                    }
-                    let mut done = 0u32;
-                    GetOverlappedResult(pipe, &ov, &mut done, 1) != 0
-                }
-                _ => false,
-            }
-        };
-        CloseHandle(event);
-        connected
+    let Some(event) = Event::new() else { return false };
+    let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+    // SAFETY: `ov` and its event stay where they are until finish() returns, or the call ended at once.
+    if unsafe { ConnectNamedPipe(pipe, &mut ov) } != 0 {
+        return true;
+    }
+    // SAFETY: a call without arguments, right after the one that failed.
+    match unsafe { GetLastError() } {
+        ERROR_PIPE_CONNECTED => true,
+        ERROR_IO_PENDING => {
+            // SAFETY: two handles, as many as said, both open during the call.
+            let first = unsafe { WaitForMultipleObjects(2, [event.0, process].as_ptr(), 0, timeout.as_millis() as u32) };
+            finish(pipe, &ov, first == WAIT_OBJECT_0).is_some()
+        }
+        _ => false,
     }
 }
 
@@ -1153,7 +1144,7 @@ fn start_fence() {
                     Some([x, y, w, h]) => {
                         let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
                         if !same(&now, &r) {
-                            // SAFETY: valid rectangle.
+                            // SAFETY: a rectangle of ours, read during the call.
                             unsafe { ClipCursor(&r) };
                         }
                         ours = Some(r);
@@ -1250,13 +1241,12 @@ pub fn picture_at_cursor() -> Option<String> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
     let mut p = POINT { x: 0, y: 0 };
-    // SAFETY: plain queries on the pointer and the window under it.
-    let root = unsafe {
-        if GetCursorPos(&mut p) == 0 {
-            return None;
-        }
-        GetAncestor(WindowFromPoint(p), GA_ROOT) as isize
-    };
+    // SAFETY: a point of ours to fill.
+    if unsafe { GetCursorPos(&mut p) } == 0 {
+        return None;
+    }
+    // SAFETY: questions about the window under it, null when there is none.
+    let root = unsafe { GetAncestor(WindowFromPoint(p), GA_ROOT) } as isize;
     if root == 0 {
         return None;
     }
@@ -1385,7 +1375,8 @@ async fn leave(app: &AppHandle, vm: &str, keep: bool) -> Result<(), String> {
                 use tauri::Manager;
                 let Some(main) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize) else { return };
                 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE};
-                // SAFETY: plain Win32 calls on this app's own main window, from the thread that owns it.
+                // SAFETY: this app's own main window, from the thread that owns it, and window handles Windows checks; `pid` is ours
+                // to fill.
                 unsafe {
                     if picture != 0 && IsWindow(picture as _) != 0 && IsWindowVisible(picture as _) != 0 {
                         return;

@@ -71,16 +71,13 @@ pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
-    // SAFETY: on success the shell allocates a NUL-terminated string that is freed with CoTaskMemFree.
-    unsafe {
-        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) != 0 || raw.is_null() {
-            return None;
-        }
-        let len = (0..).take_while(|&i| *raw.add(i) != 0).count();
-        let path = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
-        CoTaskMemFree(raw as _);
-        Some(PathBuf::from(path))
-    }
+    // SAFETY: a folder's id, no user in particular, and a pointer of ours for the text.
+    let found = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) } == 0 && !raw.is_null();
+    // SAFETY: the text the shell just made, which ends in a NUL.
+    let path = found.then(|| PathBuf::from(unsafe { crate::lowbox::from_wide(raw) }));
+    // SAFETY: that text, copied above, or null, freed once: ours whether the call worked or not.
+    unsafe { CoTaskMemFree(raw.cast()) };
+    path
 }
 
 fn default_folder(video: bool) -> Option<PathBuf> {
@@ -117,9 +114,15 @@ fn parse_name(name: &str) -> Option<(&'static str, String, &'static str)> {
     Some((kind, shown, ext))
 }
 
+fn info_of(file: &std::fs::File) -> Option<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: an open file, and a structure of ours to fill.
+    (unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0).then_some(info)
+}
+
 fn final_path(file: &std::fs::File) -> Option<String> {
     let mut buf = vec![0u16; 1024];
-    // SAFETY: valid handle and buffer of the given length.
+    // SAFETY: an open file, and a buffer of the length given, in characters.
     let n = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED) } as usize;
     if n == 0 || n >= buf.len() {
         return None;
@@ -145,11 +148,7 @@ fn take(vm: &str, name: &str) -> Result<(PathBuf, &'static str), String> {
     // A junction anywhere on the way (the viewer can replace its own folders) would show up as another path.
     let expected = format!("\\\\?\\{}", source.to_string_lossy()).to_lowercase();
     let mut file = open_no_follow(&source).map_err(|_| "open")?;
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: valid handle and out struct.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
-        return Err("open".into());
-    }
+    let info = info_of(&file).ok_or("open")?;
     let size = ((info.nFileSizeHigh as u64) << 32) | info.nFileSizeLow as u64;
     let real = final_path(&file).ok_or("open")?;
     if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | 0x10) != 0 || info.nNumberOfLinks != 1 || real != expected {
@@ -382,11 +381,7 @@ fn remove_link(path: &Path) -> bool {
 fn recover_one(source: &Path, name: &str, base: &Path) -> Result<PathBuf, &'static str> {
     let expected = format!("\\\\?\\{}", source.to_string_lossy()).to_lowercase();
     let mut file = open_no_follow(source).map_err(|_| "open")?;
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: valid handle and out struct.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
-        return Err("open");
-    }
+    let info = info_of(&file).ok_or("open")?;
     if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | 0x10) != 0 {
         return Err("link");
     }
