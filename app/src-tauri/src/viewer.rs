@@ -1141,9 +1141,13 @@ fn start_fence() {
                     all.values().find(|v| front != 0 && v.hwnd.load(Ordering::Relaxed) == front && v.visible.load(Ordering::Relaxed) && window_of(front, v.child.pid))
                         .and_then(|v| *v.fence.lock().unwrap_or_else(|e| e.into_inner()))
                 });
-                let mut now: RECT = unsafe { std::mem::zeroed() };
-                // SAFETY: valid out pointer.
-                unsafe { GetClipCursor(&mut now) };
+                let mut now = RECT::default();
+                // SAFETY: a rectangle of ours to fill.
+                if unsafe { GetClipCursor(&mut now) } == 0 {
+                    // Another desktop is in front (a permission question): taken for "someone else's clip", ours would
+                    // never be let go. Asked again in a moment.
+                    continue;
+                }
                 let same = |a: &RECT, b: &RECT| a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
                 match want {
                     Some([x, y, w, h]) => {
