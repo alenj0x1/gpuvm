@@ -12,7 +12,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::IO::*;
 
-use crate::win::{create_file, open_process_for, wide, zeroed, Handle};
+use crate::win::{create_file, last_error, open_process_for, wide, zeroed, Handle};
 
 #[link(name = "ntdll")]
 extern "system" {
@@ -21,14 +21,14 @@ extern "system" {
 
 // I/O priority Low and memory priority Low: its reads and writes wait behind everyone else's, and the pages it leaves
 // in memory are the first ones Windows reuses.
-fn lower(process: HANDLE) {
+fn lower(process: &Handle) {
     const PROCESS_IO_PRIORITY: u32 = 33;
     let io: u32 = 1;
     let memory = MEMORY_PRIORITY_INFORMATION { MemoryPriority: MEMORY_PRIORITY_LOW };
-    unsafe {
-        NtSetInformationProcess(process, PROCESS_IO_PRIORITY, (&io as *const u32).cast(), 4);
-        SetProcessInformation(process, ProcessMemoryPriority, (&memory as *const MEMORY_PRIORITY_INFORMATION).cast(), std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32);
-    }
+    // SAFETY: this class takes a u32 of ours, with its size. If it's refused the process only runs at a higher priority.
+    unsafe { NtSetInformationProcess(process.raw(), PROCESS_IO_PRIORITY, (&raw const io).cast(), 4) };
+    // SAFETY: the structure of this class, with its size; the same if it's refused.
+    unsafe { SetProcessInformation(process.raw(), ProcessMemoryPriority, (&raw const memory).cast(), std::mem::size_of::<MEMORY_PRIORITY_INFORMATION>() as u32) };
 }
 
 // ConvertTo-CommandLineArgument.
@@ -56,70 +56,100 @@ pub fn quote(v: &str) -> String {
     out
 }
 
+// A job that keeps everything started in it at idle priority and ends it when the job closes, and the port where it tells
+// what starts.
+fn idle_job() -> Result<(Handle, Handle), String> {
+    // SAFETY: no attributes and no name; owned by Handle from here on.
+    let job = unsafe { Handle::own(CreateJobObjectW(std::ptr::null(), std::ptr::null())) };
+    if job.raw().is_null() {
+        return Err(last_error("CreateJobObject"));
+    }
+    let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    limit.BasicLimitInformation.PriorityClass = IDLE_PRIORITY_CLASS;
+    // SAFETY: an open job, and the structure of this class with its size.
+    if unsafe { SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&raw const limit).cast(), std::mem::size_of_val(&limit) as u32) } == 0 {
+        return Err(last_error("SetInformationJobObject"));
+    }
+    // SAFETY: a new port, of no file; owned by Handle from here on.
+    let port = unsafe { Handle::own(CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1)) };
+    if port.raw().is_null() {
+        return Err(last_error("CreateIoCompletionPort"));
+    }
+    let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: job.raw(), CompletionPort: port.raw() };
+    // SAFETY: an open job, and the structure of this class with its size; the job keeps its own reference to the port.
+    if unsafe { SetInformationJobObject(job.raw(), JobObjectAssociateCompletionPortInformation, (&raw const link).cast(), std::mem::size_of_val(&link) as u32) } == 0 {
+        return Err(last_error("SetInformationJobObject"));
+    }
+    Ok((job, port))
+}
+
+// The id of the next process that starts in the job; None after a moment without one, or at anything else it tells.
+fn next_started(port: &Handle) -> Option<u32> {
+    const JOB_OBJECT_MSG_NEW_PROCESS: u32 = 6;
+    let (mut message, mut key, mut data) = (0u32, 0usize, std::ptr::null_mut());
+    // SAFETY: an open port and three places of ours to fill.
+    let told = unsafe { GetQueuedCompletionStatus(port.raw(), &mut message, &mut key, &mut data, 250) } != 0;
+    // A job sends the id where a file would send a pointer.
+    (told && message == JOB_OBJECT_MSG_NEW_PROCESS).then_some(data as usize as u32)
+}
+
+// Whether a process belongs to the job; one whose id was reused after it ended doesn't.
+fn in_job(process: &Handle, job: &Handle) -> bool {
+    let mut inside = 0;
+    // SAFETY: two open handles and a flag of ours to fill.
+    unsafe { IsProcessInJob(process.raw(), job.raw(), &mut inside) != 0 && inside != 0 }
+}
+
+// Ends a process that couldn't be put to work, and gives the error of the call that has just failed.
+fn abandon(process: &Handle, what: &str) -> String {
+    let error = last_error(what);
+    // SAFETY: an open process that we started.
+    unsafe { TerminateProcess(process.raw(), 1) };
+    error
+}
+
 // Invoke-LowPriority: runs the program to the end, with no window, and returns its exit code.
 pub fn run(program: &str, args: &[&str]) -> Result<u32, String> {
     let line: Vec<String> = std::iter::once(program).chain(args.iter().copied()).map(quote).collect();
     let mut cmd = wide(&line.join(" "));
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        if job.is_null() {
-            return Err(crate::win::last_error("CreateJobObject"));
-        }
-        let job = Handle::own(job);
-        let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = zeroed();
-        limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PRIORITY_CLASS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        limit.BasicLimitInformation.PriorityClass = IDLE_PRIORITY_CLASS;
-        if SetInformationJobObject(job.raw(), JobObjectExtendedLimitInformation, (&limit as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == 0 {
-            return Err(crate::win::last_error("SetInformationJobObject"));
-        }
-        let port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, std::ptr::null_mut(), 0, 1);
-        if port.is_null() {
-            return Err(crate::win::last_error("CreateIoCompletionPort"));
-        }
-        let port = Handle::own(port);
-        let link = JOBOBJECT_ASSOCIATE_COMPLETION_PORT { CompletionKey: job.raw(), CompletionPort: port.raw() };
-        if SetInformationJobObject(job.raw(), JobObjectAssociateCompletionPortInformation, (&link as *const JOBOBJECT_ASSOCIATE_COMPLETION_PORT).cast(), std::mem::size_of::<JOBOBJECT_ASSOCIATE_COMPLETION_PORT>() as u32) == 0 {
-            return Err(crate::win::last_error("SetInformationJobObject"));
-        }
-        let mut si: STARTUPINFOW = zeroed();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
-        if CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_SUSPENDED | CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS,
-            std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 {
-            return Err(format!("Couldn't start {program}: {}", std::io::Error::last_os_error()));
-        }
-        let (process, thread) = (Handle::own(pi.hProcess), Handle::own(pi.hThread));
-        // Assigned before it runs a single instruction, so nothing it starts can escape the job.
-        if AssignProcessToJobObject(job.raw(), process.raw()) == 0 {
-            let e = crate::win::last_error("AssignProcessToJobObject");
-            TerminateProcess(process.raw(), 1);
-            return Err(e);
-        }
-        lower(process.raw());
-        if ResumeThread(thread.raw()) == u32::MAX {
-            let e = crate::win::last_error("ResumeThread");
-            TerminateProcess(process.raw(), 1);
-            return Err(e);
-        }
-        while WaitForSingleObject(process.raw(), 0) != WAIT_OBJECT_0 {
-            let (mut message, mut key, mut data) = (0u32, 0usize, std::ptr::null_mut());
-            if GetQueuedCompletionStatus(port.raw(), &mut message, &mut key, &mut data, 250) == 0 || message != 6 {
-                continue;
-            }
-            // The process may have ended meanwhile and its id be another program's, which isn't in the job.
-            if let Ok(child) = open_process_for(data as usize as u32, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION) {
-                let mut inside = 0;
-                if IsProcessInJob(child.raw(), job.raw(), &mut inside) != 0 && inside != 0 {
-                    lower(child.raw());
-                }
-            }
-        }
-        let mut code = 0u32;
-        if GetExitCodeProcess(process.raw(), &mut code) == 0 {
-            return Err(crate::win::last_error("GetExitCodeProcess"));
-        }
-        Ok(code)
+    let (job, port) = idle_job()?;
+    let mut si: STARTUPINFOW = zeroed();
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut pi = PROCESS_INFORMATION { hProcess: std::ptr::null_mut(), hThread: std::ptr::null_mut(), dwProcessId: 0, dwThreadId: 0 };
+    // SAFETY: a NUL-terminated command line of ours, which the call may write in, and structures that outlive it.
+    if unsafe {
+        CreateProcessW(std::ptr::null(), cmd.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_SUSPENDED | CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS,
+            std::ptr::null(), std::ptr::null(), &si, &mut pi)
+    } == 0
+    {
+        return Err(format!("Couldn't start {program}: {}", std::io::Error::last_os_error()));
     }
+    // SAFETY: the two handles of the process just started, which are ours to close.
+    let (process, thread) = unsafe { (Handle::own(pi.hProcess), Handle::own(pi.hThread)) };
+    // Assigned before it runs a single instruction, so nothing it starts can escape the job.
+    // SAFETY: an open job and an open process.
+    if unsafe { AssignProcessToJobObject(job.raw(), process.raw()) } == 0 {
+        return Err(abandon(&process, "AssignProcessToJobObject"));
+    }
+    lower(&process);
+    // SAFETY: the open thread of the process, suspended until now.
+    if unsafe { ResumeThread(thread.raw()) } == u32::MAX {
+        return Err(abandon(&process, "ResumeThread"));
+    }
+    // SAFETY: an open process.
+    while unsafe { WaitForSingleObject(process.raw(), 0) } != WAIT_OBJECT_0 {
+        let child = next_started(&port).and_then(|pid| open_process_for(pid, PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION).ok());
+        if let Some(child) = child.filter(|c| in_job(c, &job)) {
+            lower(&child);
+        }
+    }
+    let mut code = 0u32;
+    // SAFETY: an open process and a u32 of ours to fill.
+    if unsafe { GetExitCodeProcess(process.raw(), &mut code) } == 0 {
+        return Err(last_error("GetExitCodeProcess"));
+    }
+    Ok(code)
 }
 
 const CHUNK: usize = 4 << 20;
