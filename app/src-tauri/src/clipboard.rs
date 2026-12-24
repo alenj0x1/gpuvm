@@ -5,12 +5,12 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter};
-use windows_sys::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
-    AddClipboardFormatListener, CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -52,23 +52,30 @@ pub fn start(app: &AppHandle) {
         }
         *slot = Some(app.clone());
     }
-    std::thread::spawn(|| {
-        // SAFETY: a message-only window of this thread receiving WM_CLIPBOARDUPDATE; the loop runs for the process's life.
-        unsafe {
-            let class = wide("GpuVMClipboard");
-            let wc = WNDCLASSW { lpfnWndProc: Some(proc_), lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
-            RegisterClassW(&wc);
-            let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
-            if hwnd.is_null() || AddClipboardFormatListener(hwnd) == 0 {
-                crate::diag::log_error("clipboard", &format!("what is copied on this PC can't be seen: {}", std::io::Error::last_os_error()));
-                return;
-            }
-            let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                DispatchMessageW(&msg);
-            }
-        }
-    });
+    std::thread::spawn(listen);
+}
+
+// A window that hears of every new copy, on a thread of its own for the app's whole life.
+fn listen() {
+    let class = wide("GpuVMClipboard");
+    let wc = WNDCLASSW { lpfnWndProc: Some(proc_), lpszClassName: class.as_ptr(), ..Default::default() };
+    // SAFETY: a class with a name that ends in a NUL, copied by Windows, and a procedure that is always there.
+    unsafe { RegisterClassW(&wc) };
+    // SAFETY: the class just registered; it belongs to this thread, which receives its messages below.
+    let hwnd = unsafe {
+        CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0, HWND_MESSAGE, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+    };
+    // SAFETY: this thread's own window.
+    if hwnd.is_null() || unsafe { AddClipboardFormatListener(hwnd) } == 0 {
+        crate::diag::log_error("clipboard", &format!("what is copied on this PC can't be seen: {}", std::io::Error::last_os_error()));
+        return;
+    }
+    let mut msg = MSG::default();
+    // SAFETY: a message of ours to fill, for any window of this thread.
+    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        // SAFETY: the message just received.
+        unsafe { DispatchMessageW(&msg) };
+    }
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -80,83 +87,154 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
         }
         return 0;
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    // SAFETY: the message as Windows gave it to this procedure.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-unsafe fn private() -> bool {
-    for name in ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"] {
-        if IsClipboardFormatAvailable(RegisterClipboardFormatW(wide(name).as_ptr())) != 0 {
-            return true;
-        }
+/// The clipboard, open on this thread, which is the one that has to close it: closed on drop.
+struct Clipboard(std::marker::PhantomData<*const ()>);
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        // SAFETY: opened by this thread (the value can't go to another).
+        unsafe { CloseClipboard() };
     }
-    let history = RegisterClipboardFormatW(wide("CanIncludeInClipboardHistory").as_ptr());
-    if IsClipboardFormatAvailable(history) != 0 {
-        if let Some(bytes) = global_bytes(GetClipboardData(history)) {
-            if bytes.len() >= 4 && u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) == 0 {
-                return true;
-            }
-        }
-    }
-    false
 }
 
-unsafe fn global_bytes(h: HANDLE) -> Option<Vec<u8>> {
-    if h.is_null() {
-        return None;
-    }
-    let size = GlobalSize(h as HGLOBAL);
-    let ptr = GlobalLock(h as HGLOBAL) as *const u8;
-    if ptr.is_null() {
-        return None;
-    }
-    let out = std::slice::from_raw_parts(ptr, size).to_vec();
-    GlobalUnlock(h as HGLOBAL);
-    Some(out)
-}
-
-unsafe fn read(hwnd: HWND) -> Option<Payload> {
-    let mut opened = false;
-    for _ in 0..10 {
-        if OpenClipboard(hwnd) != 0 {
-            opened = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-    }
-    if !opened {
-        return None;
-    }
-    let payload = (|| {
-        if private() {
-            return None;
-        }
-        if IsClipboardFormatAvailable(CF_HDROP as u32) != 0 {
-            let files = files_of(GetClipboardData(CF_HDROP as u32) as HGLOBAL);
-            return (!files.is_empty()).then_some(Payload::Files(files));
-        }
-        let png = RegisterClipboardFormatW(wide("PNG").as_ptr());
-        if IsClipboardFormatAvailable(png) != 0 {
-            if let Some(bytes) = global_bytes(GetClipboardData(png)) {
-                if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() <= MAX_IMAGE {
-                    return Some(Payload::Png(bytes));
-                }
+impl Clipboard {
+    /// For a window of this thread, or none. Another program can have it open for a moment.
+    fn open(window: HWND) -> Option<Clipboard> {
+        for _ in 0..10 {
+            // SAFETY: a window handle, which Windows checks, or null.
+            if unsafe { OpenClipboard(window) } != 0 {
+                return Some(Clipboard(std::marker::PhantomData));
             }
-        }
-        if IsClipboardFormatAvailable(CF_DIB as u32) != 0 {
-            if let Some(png) = global_bytes(GetClipboardData(CF_DIB as u32)).and_then(|dib| dib_to_png(&dib)) {
-                return Some(Payload::Png(png));
-            }
-        }
-        if IsClipboardFormatAvailable(CF_UNICODETEXT as u32) != 0 {
-            let bytes = global_bytes(GetClipboardData(CF_UNICODETEXT as u32))?;
-            let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
-            let text = String::from_utf16_lossy(&units);
-            return (!text.trim().is_empty() && text.len() <= MAX_TEXT).then_some(Payload::Text(text));
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
         None
-    })();
-    CloseClipboard();
-    payload
+    }
+
+    fn has(&self, format: u32) -> bool {
+        // SAFETY: only a number, which Windows checks.
+        unsafe { IsClipboardFormatAvailable(format) != 0 }
+    }
+
+    fn bytes(&self, format: u32) -> Option<Vec<u8>> {
+        // SAFETY: null, or a block the clipboard keeps while it is open, copied before that ends. Only asked for formats
+        // that are memory.
+        unsafe { global_bytes(GetClipboardData(format)) }
+    }
+
+    fn files(&self) -> Vec<String> {
+        // SAFETY: as in bytes().
+        unsafe { files_of(GetClipboardData(CF_HDROP as u32)) }
+    }
+
+    fn empty(&self) {
+        // SAFETY: this thread has the clipboard open.
+        unsafe { EmptyClipboard() };
+    }
+
+    /// Puts a copy of `bytes` under `format`.
+    fn put(&self, format: u32, bytes: &[u8]) -> bool {
+        // SAFETY: a new block, freed below unless the clipboard takes it.
+        let block = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1)) };
+        // A null one is never passed on: it would mean the data comes later.
+        if block.is_null() {
+            return false;
+        }
+        // SAFETY: the block just made.
+        let memory = unsafe { GlobalLock(block) } as *mut u8;
+        if !memory.is_null() {
+            // SAFETY: the block, locked, has at least this length, and nothing else points into it.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory, bytes.len()) };
+            // SAFETY: locked above, once.
+            unsafe { GlobalUnlock(block) };
+            // SAFETY: a movable block, unlocked. Taken, it is Windows' and isn't touched here again.
+            if !unsafe { SetClipboardData(format, block) }.is_null() {
+                return true;
+            }
+            // SAFETY: refused, so still ours.
+            let memory = unsafe { GlobalLock(block) } as *mut u8;
+            if !memory.is_null() {
+                // SAFETY: the same block, locked, with this many bytes written above.
+                wipe(unsafe { std::slice::from_raw_parts_mut(memory, bytes.len()) });
+                // SAFETY: locked just above, once.
+                unsafe { GlobalUnlock(block) };
+            }
+        }
+        // SAFETY: still ours: the clipboard was never given it or refused it.
+        unsafe { GlobalFree(block) };
+        false
+    }
+}
+
+fn format(name: &str) -> u32 {
+    // SAFETY: a name that ends in a NUL, alive during the call.
+    unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) }
+}
+
+// Goes up with every change to the clipboard, of any program.
+fn changes() -> u32 {
+    // SAFETY: a call without arguments.
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+fn private(clipboard: &Clipboard) -> bool {
+    if ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"].iter().any(|name| clipboard.has(format(name))) {
+        return true;
+    }
+    let history = format("CanIncludeInClipboardHistory");
+    clipboard.has(history) && clipboard.bytes(history).is_some_and(|b| b.len() >= 4 && u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == 0)
+}
+
+/// # Safety
+/// `block` is null or a global block nobody frees or changes during the call.
+unsafe fn global_bytes(block: HGLOBAL) -> Option<Vec<u8>> {
+    if block.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's block.
+    let (size, memory) = unsafe { (GlobalSize(block), GlobalLock(block) as *const u8) };
+    if memory.is_null() {
+        return None;
+    }
+    // SAFETY: the block, locked, up to the size Windows says it has.
+    let bytes = unsafe { std::slice::from_raw_parts(memory, size) }.to_vec();
+    // SAFETY: locked above, once.
+    unsafe { GlobalUnlock(block) };
+    Some(bytes)
+}
+
+fn read(hwnd: HWND) -> Option<Payload> {
+    let clipboard = Clipboard::open(hwnd)?;
+    if private(&clipboard) {
+        return None;
+    }
+    if clipboard.has(CF_HDROP as u32) {
+        let files = clipboard.files();
+        return (!files.is_empty()).then_some(Payload::Files(files));
+    }
+    let png = format("PNG");
+    if clipboard.has(png) {
+        if let Some(bytes) = clipboard.bytes(png) {
+            if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() <= MAX_IMAGE {
+                return Some(Payload::Png(bytes));
+            }
+        }
+    }
+    if clipboard.has(CF_DIB as u32) {
+        if let Some(png) = clipboard.bytes(CF_DIB as u32).and_then(|dib| dib_to_png(&dib)) {
+            return Some(Payload::Png(png));
+        }
+    }
+    if clipboard.has(CF_UNICODETEXT as u32) {
+        let bytes = clipboard.bytes(CF_UNICODETEXT as u32)?;
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+        let text = String::from_utf16_lossy(&units);
+        return (!text.trim().is_empty() && text.len() <= MAX_TEXT).then_some(Payload::Text(text));
+    }
+    None
 }
 
 /// The files a CF_HDROP block lists, at most 1000.
@@ -168,7 +246,7 @@ pub(crate) unsafe fn files_of(block: HGLOBAL) -> Vec<String> {
     if !unsafe { global_bytes(block) }.is_some_and(|bytes| whole_file_list(&bytes)) {
         return Vec::new();
     }
-    let drop = block as HDROP;
+    let drop: HDROP = block;
     // SAFETY: a block whose list ends inside it, just checked; no buffer, so it only counts.
     let count = unsafe { DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0) };
     (0..count.min(1000))
@@ -351,37 +429,25 @@ pub fn clipboard_clear() {
 
 const SECRET_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
 
-unsafe fn open_clipboard() -> bool {
-    for _ in 0..10 {
-        if OpenClipboard(std::ptr::null_mut()) != 0 {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-    }
-    false
-}
-
 // After SECRET_KEPT the copy is emptied, only while the clipboard still holds exactly it: Windows counts every change
 // to the clipboard, so an unchanged count means nothing was copied since (not even the same text again).
 fn clear_secret_later(sequence: u32) {
-    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, GetClipboardSequenceNumber};
     std::thread::spawn(move || {
         std::thread::sleep(SECRET_KEPT);
-        // SAFETY: opened, emptied and closed by this thread.
-        unsafe {
-            if GetClipboardSequenceNumber() == sequence && open_clipboard() {
-                if GetClipboardSequenceNumber() == sequence {
-                    EmptyClipboard();
-                }
-                CloseClipboard();
+        if changes() != sequence {
+            return;
+        }
+        if let Some(clipboard) = Clipboard::open(std::ptr::null_mut()) {
+            if changes() == sequence {
+                clipboard.empty();
             }
         }
     });
 }
 
-fn wipe_text(text: &mut String) {
-    // SAFETY: zeros keep the string valid UTF-8.
-    for b in unsafe { text.as_bytes_mut() } {
+fn wipe(bytes: &mut [u8]) {
+    for b in bytes {
+        // SAFETY: a byte this function has for itself; volatile, so it isn't left out for a value nobody reads again.
         unsafe { std::ptr::write_volatile(b, 0) };
     }
 }
@@ -390,72 +456,28 @@ fn wipe_text(text: &mut String) {
 // and Windows keeps it out of its clipboard history and cloud clipboard; emptied after 30 s if nothing replaced it.
 #[tauri::command]
 pub fn copy_secret(mut text: String) -> Result<(), String> {
-    use windows_sys::Win32::System::DataExchange::{EmptyClipboard, GetClipboardSequenceNumber, SetClipboardData};
-    use windows_sys::Win32::Foundation::GlobalFree;
-    use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
-    unsafe fn global(bytes: &[u8]) -> HANDLE {
-        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
-        if h.is_null() {
-            return std::ptr::null_mut();
-        }
-        let p = GlobalLock(h) as *mut u8;
-        if p.is_null() {
-            GlobalFree(h);
-            return std::ptr::null_mut();
-        }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-        GlobalUnlock(h);
-        h as HANDLE
-    }
-    // A block the clipboard refused stays ours: zeroed and freed. A null block is never passed (it means delayed rendering).
-    unsafe fn put(format: u32, bytes: &[u8]) -> bool {
-        let h = global(bytes);
-        if h.is_null() {
-            return false;
-        }
-        if !SetClipboardData(format, h).is_null() {
-            return true;
-        }
-        let p = GlobalLock(h) as *mut u8;
-        if !p.is_null() {
-            for i in 0..bytes.len() {
-                std::ptr::write_volatile(p.add(i), 0);
-            }
-            GlobalUnlock(h);
-        }
-        GlobalFree(h);
-        false
-    }
     let mut units: Vec<u8> = text.encode_utf16().chain(Some(0)).flat_map(u16::to_le_bytes).collect();
-    wipe_text(&mut text);
-    // SAFETY: the clipboard is opened by this thread, filled with blocks it then owns, and closed. The markers go in
-    // first and the text last; if anything fails, the clipboard is emptied before it closes, so the text never shows
-    // up unmarked.
-    let done = unsafe {
-        if open_clipboard() {
-            EmptyClipboard();
-            let mut ok = put(RegisterClipboardFormatW(wide("ExcludeClipboardContentFromMonitorProcessing").as_ptr()), &[0]);
-            for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
-                ok = ok && put(RegisterClipboardFormatW(wide(name).as_ptr()), &0u32.to_le_bytes());
-            }
-            ok = ok && put(CF_UNICODETEXT as u32, &units);
-            if !ok {
-                EmptyClipboard();
-            }
-            CloseClipboard();
-            ok.then(|| GetClipboardSequenceNumber())
-        } else {
-            None
+    // SAFETY: zeros are valid UTF-8.
+    wipe(unsafe { text.as_bytes_mut() });
+    // The markers go in first and the text last; if anything fails, the clipboard is emptied before it closes, so the
+    // text never shows up unmarked.
+    let done = Clipboard::open(std::ptr::null_mut()).is_some_and(|clipboard| {
+        clipboard.empty();
+        let ok = clipboard.put(format("ExcludeClipboardContentFromMonitorProcessing"), &[0])
+            && ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"].iter().all(|name| clipboard.put(format(name), &0u32.to_le_bytes()))
+            && clipboard.put(CF_UNICODETEXT as u32, &units);
+        if !ok {
+            clipboard.empty();
         }
-    };
-    units.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
-    match done {
-        Some(sequence) => {
-            clear_secret_later(sequence);
-            Ok(())
-        }
-        None => Err("Couldn't copy it to the clipboard.".into()),
+        ok
+    });
+    let sequence = changes();
+    wipe(&mut units);
+    if !done {
+        return Err("Couldn't copy it to the clipboard.".into());
     }
+    clear_secret_later(sequence);
+    Ok(())
 }
 
 #[cfg(test)]
