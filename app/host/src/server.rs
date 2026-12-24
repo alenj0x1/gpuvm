@@ -285,14 +285,23 @@ static JOB: OnceLock<Handle> = OnceLock::new();
 // Inheritable handles exist only while one worker is being created, so no worker inherits another's pipes.
 static SPAWN: Mutex<()> = Mutex::new(());
 
+// The job that ends every worker when the service does. Without it (the log says why) a worker can outlive the service.
 fn job() -> HANDLE {
-    JOB.get_or_init(|| unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+    JOB.get_or_init(|| {
+        // SAFETY: no name nor attributes; the job is owned by Handle from here on.
+        let job = Handle(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
+        if job.0.is_null() {
+            log(&last_error("CreateJobObjectW"));
+            return job;
+        }
+        // SAFETY: a structure of plain numbers, valid as zeros.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as *const c_void,
-            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
-        Handle(job)
+        // SAFETY: the structure this kind of information asks for, with its size.
+        if unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), std::mem::size_of_val(&info) as u32) } == 0 {
+            log(&last_error("SetInformationJobObject"));
+        }
+        job
     })
     .0
 }
@@ -339,7 +348,9 @@ fn spawn_worker(token: &Handle) -> Result<Worker, String> {
         if ok == 0 {
             return Err(last_error("CreateProcessAsUserW"));
         }
-        AssignProcessToJobObject(job(), pi.hProcess);
+        if AssignProcessToJobObject(job(), pi.hProcess) == 0 {
+            log(&last_error("AssignProcessToJobObject"));
+        }
         ResumeThread(pi.hThread);
         drop(Handle(pi.hThread));
         Ok(Worker { process: Handle(pi.hProcess), stdin: in_w.into(), stdout: BufReader::new(out_r.into()) })
