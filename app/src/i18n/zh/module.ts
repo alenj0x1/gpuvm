@@ -672,6 +672,7 @@ export const patterns: [RegExp, string][] = [
   [/^(.+) goes through a link to another folder; choose the real location\.$/, "$1 经过指向其他文件夹的链接，请选择真实位置。"],
   [/^(.+) isn't a path on a disk of this PC\.$/, "$1 不是此电脑磁盘上的路径。"],
   [/^(.+) couldn't be opened \(error (\d+)\)\.$/, "无法打开 $1（错误 $2）。"],
+  [/^The viewer closed as it started \(code (\w+)\)\.$/, "查看器启动时关闭（代码 $1）。"],
   // Last: the specific "No existe …" messages above go first.
   [/^The VM '(.+?)' doesn't exist\.$/, "虚拟机“$1”不存在。"],
   [/^(.+) doesn't exist\.$/, "$1 不存在。"],

@@ -672,6 +672,7 @@ export const patterns: [RegExp, string][] = [
   [/^(.+) goes through a link to another folder; choose the real location\.$/, "$1 pasa por un enlace a otra carpeta; elige la ubicación real."],
   [/^(.+) isn't a path on a disk of this PC\.$/, "$1 no es una ruta de un disco de este equipo."],
   [/^(.+) couldn't be opened \(error (\d+)\)\.$/, "No se pudo abrir $1 (error $2)."],
+  [/^The viewer closed as it started \(code (\w+)\)\.$/, "El visor se cerró al iniciar (código $1)."],
   // Last: the specific "No existe …" messages above go first.
   [/^The VM '(.+?)' doesn't exist\.$/, "No existe la VM '$1'."],
   [/^(.+) doesn't exist\.$/, "No existe $1."],

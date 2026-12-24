@@ -6,6 +6,11 @@ All notable changes to GpuVM are documented here. The format follows [Keep a Cha
 
 Changes waiting for the next version sit under **Unreleased** at the top (this section only exists while there are some, and the docs site doesn't show it); `scripts/release.py` turns it into the new version.
 
+## [Unreleased]
+
+### Fixed
+- "The viewer closed as it started", shown when the viewer can't start, was always in English. It is now in Spanish and Chinese too.
+
 ## [1.7.0] - 2026-12-23
 
 ### Added
