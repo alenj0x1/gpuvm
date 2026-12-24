@@ -367,13 +367,14 @@ fn do_action(a: &Value, m: &Mapper, waited: &mut u64, id: u64) -> Result<(), Fai
             let (x, y) = m.abs(p);
             send(&[m.move_to(p), mouse(base | down, x, y, 0)])?;
             // move in steps so apps see a drag, not a jump
-            for i in 1..=12 {
+            let moved = (1..=12).try_for_each(|i| {
                 std::thread::sleep(Duration::from_millis(12));
-                let s = POINT { x: p.x + (q.x - p.x) * i / 12, y: p.y + (q.y - p.y) * i / 12 };
-                send(&[m.move_to(s)])?;
-            }
+                send(&[m.move_to(POINT { x: p.x + (q.x - p.x) * i / 12, y: p.y + (q.y - p.y) * i / 12 })])
+            });
+            // released even after a move that failed: a button left down would drag whatever comes next
             let (qx, qy) = m.abs(q);
-            send(&[mouse(base | up, qx, qy, 0)])
+            let released = send(&[mouse(base | up, qx, qy, 0)]);
+            moved.and(released)
         }
         "scroll" => {
             let p = m.point(a, "x", "y")?;
