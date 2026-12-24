@@ -3160,6 +3160,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg(feature = "fake-platform")]
     fn each_request_or_offer_that_expires_is_logged_once_without_its_machine_or_words() {
         use crate::hcs::fake_platform as fake;
         let agents = TestAgents::new();
