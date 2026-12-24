@@ -27,13 +27,13 @@ pub struct Aborter(usize);
 
 impl Aborter {
     pub fn abort(self) {
-        // SAFETY: the handle belongs to a connection that is still open (the caller holds it while it waits).
-        unsafe {
-            if cfg!(debug_assertions) {
-                windows_sys::Win32::System::Threading::TerminateProcess(self.0 as HANDLE, 1);
-            } else {
-                windows_sys::Win32::System::IO::CancelIoEx(self.0 as HANDLE, std::ptr::null());
-            }
+        if cfg!(debug_assertions) {
+            // SAFETY: the worker of a connection that is still open: query() keeps this value where it is taken from only
+            // while it holds the connection, and calls this under the same lock.
+            unsafe { windows_sys::Win32::System::Threading::TerminateProcess(self.0 as HANDLE, 1) };
+        } else {
+            // SAFETY: the pipe of a connection that is still open, as above; no OVERLAPPED means all that is waiting on it.
+            unsafe { windows_sys::Win32::System::IO::CancelIoEx(self.0 as HANDLE, std::ptr::null()) };
         }
     }
 }
@@ -178,21 +178,26 @@ fn open_pipe(while_stopping: bool) -> Option<Conn> {
     let mut handle = INVALID_HANDLE_VALUE;
     for _ in 0..3 {
         // Exactly what the pipe grants users; impersonation lets the service open request paths as this user, unelevated.
+        // SAFETY: a name that ends in a NUL; the handle is closed by `file` below.
         handle = unsafe {
             CreateFileW(name.as_ptr(), 0x0010_0083, 0, std::ptr::null(), OPEN_EXISTING,
                 SECURITY_SQOS_PRESENT | SECURITY_IMPERSONATION, std::ptr::null_mut())
         };
+        // SAFETY: a call without arguments, right after the one that failed.
         if handle != INVALID_HANDLE_VALUE || unsafe { GetLastError() } != ERROR_PIPE_BUSY {
             break;
         }
+        // SAFETY: the same name.
         unsafe { WaitNamedPipeW(name.as_ptr(), 2000) };
     }
     if handle == INVALID_HANDLE_VALUE {
         return None;
     }
+    // SAFETY: opened above and owned by nobody else: `file` closes it, once.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     // The other end must be the service itself (PID from the service manager), not a program that took the pipe's name.
     let mut server = 0;
+    // SAFETY: the pipe `file` keeps open; when it can't be told, 0 stays and is refused below.
     unsafe { GetNamedPipeServerProcessId(handle, &mut server) };
     let service = crate::service::status();
     if server == 0 || server != service.pid || !(service.state == "running" || while_stopping && service.state == "stopping") {
@@ -204,29 +209,39 @@ fn open_pipe(while_stopping: bool) -> Option<Conn> {
 }
 
 pub fn run_elevated(file: &std::path::Path, parameters: &str, cancelled: &str) -> Result<u32, String> {
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessId, WaitForSingleObject, INFINITE};
     use windows_sys::Win32::UI::Shell::*;
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
     let path: Vec<u16> = file.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
     let params: Vec<u16> = parameters.encode_utf16().chain(Some(0)).collect();
-    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
-    info.lpVerb = verb.as_ptr();
-    info.lpFile = path.as_ptr();
-    info.lpParameters = params.as_ptr();
-    info.nShow = 0;
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: verb.as_ptr(),
+        lpFile: path.as_ptr(),
+        lpParameters: params.as_ptr(),
+        nShow: 0,
+        ..Default::default()
+    };
+    // SAFETY: a structure with its size set and texts that end in a NUL, alive during the call, which doesn't return
+    // before the program starts (NOASYNC).
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: a call without arguments, right after the one that failed.
         return Err(if unsafe { GetLastError() } == ERROR_CANCELLED { cancelled.to_string() } else { "Couldn't ask for administrator permission.".into() });
     }
     let mut code = 1;
-    unsafe {
-        // The confirmation it shows may come to the front (this process passes on the right it has, if any).
-        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows_sys::Win32::System::Threading::GetProcessId(info.hProcess));
-        WaitForSingleObject(info.hProcess, INFINITE);
-        GetExitCodeProcess(info.hProcess, &mut code);
-        CloseHandle(info.hProcess);
+    if info.hProcess.is_null() {
+        return Ok(code);
     }
+    // The confirmation it shows may come to the front (this process passes on the right it has, if any).
+    // SAFETY: the program just started, whose handle is ours (NOCLOSEPROCESS) until it is closed below.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(GetProcessId(info.hProcess)) };
+    // SAFETY: the same handle.
+    unsafe { WaitForSingleObject(info.hProcess, INFINITE) };
+    // SAFETY: the same handle; if it fails, 1 stays.
+    unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
+    // SAFETY: the same handle, closed once and not used again.
+    unsafe { CloseHandle(info.hProcess) };
     Ok(code)
 }
 

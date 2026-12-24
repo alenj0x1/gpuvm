@@ -55,6 +55,7 @@ fn since_last_input() -> Duration {
     if unsafe { GetLastInputInfo(&mut info) } == 0 {
         return Duration::MAX;
     }
+    // SAFETY: a call without arguments.
     let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
     Duration::from_millis(now.wrapping_sub(info.dwTime) as u64)
 }

@@ -178,13 +178,14 @@ pub(crate) fn show_quiet(window: &tauri::WebviewWindow) {
         };
         if first {
             use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
-            // SAFETY: reads the foreground window and gives it back if this app's overlay took it.
+            // SAFETY: a call without arguments.
             let before = unsafe { GetForegroundWindow() };
             let _ = window.show();
-            unsafe {
-                if !before.is_null() && before as isize != h && GetForegroundWindow() as isize == h {
-                    SetForegroundWindow(before);
-                }
+            // Given back if this overlay took it.
+            // SAFETY: a call without arguments.
+            if !before.is_null() && before as isize != h && unsafe { GetForegroundWindow() } as isize == h {
+                // SAFETY: a window handle, which Windows checks: it may be gone by now.
+                unsafe { SetForegroundWindow(before) };
             }
         } else {
             // SAFETY: shows this app's own window without activating it.

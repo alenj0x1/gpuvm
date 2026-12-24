@@ -4,12 +4,9 @@ const TAIL_LINES: usize = 3000;
 
 fn stamp() -> (String, String) {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: fills a local SYSTEMTIME.
-    let t = unsafe {
-        let mut t = std::mem::zeroed();
-        GetLocalTime(&mut t);
-        t
-    };
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: a structure of ours to fill.
+    unsafe { GetLocalTime(&mut t) };
     (
         format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond),
         format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond),
@@ -280,8 +277,8 @@ mod tests {
         std::fs::write(&path, &log).unwrap();
         // Another handle holds the log's first half: reading it fails, so only a tail that never reads it succeeds.
         let holder = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
-        let mut overlapped = unsafe { std::mem::zeroed() };
-        // SAFETY: locks a byte range of a file this test owns; the handle outlives the call.
+        let mut overlapped = windows_sys::Win32::System::IO::OVERLAPPED::default();
+        // SAFETY: locks part of a file this test has open; it isn't an overlapped handle, so the call ends before it returns.
         let locked = unsafe { LockFileEx(holder.as_raw_handle() as _, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, (log.len() / 2) as u32, 0, &mut overlapped) };
         assert_ne!(locked, 0, "couldn't lock the log's start");
         let got = tail(&path, TAIL_LINES);

@@ -93,26 +93,22 @@ fn launch(exe: &std::path::Path, args: &str) -> Result<(), String> {
         return Err(last("CreateEnvironmentBlock"));
     }
     let env = Environment(env);
-    // SAFETY: plain structs Windows fills, with their size set.
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    let mut made: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: NUL-terminated strings, a writable command line and structs that outlive the calls. No handle is
-    // inherited, so the app never holds the agent's pipes open.
-    let ok = unsafe {
-        if elevated {
-            CreateProcessWithTokenW(token.0, 0, exe.as_ptr(), line.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, env.0, folder.as_ptr(), &startup, &mut made)
-        } else {
-            let mut create = |flags| CreateProcessW(exe.as_ptr(), line.as_mut_ptr(), null(), null(), 0, CREATE_UNICODE_ENVIRONMENT | flags,
-                env.0, folder.as_ptr(), &startup, &mut made);
-            // Out of the agent's job when it allows it: closing the agent must not close GpuVM.
-            match create(CREATE_BREAKAWAY_FROM_JOB) {
-                0 if GetLastError() == ERROR_ACCESS_DENIED => create(0),
-                done => done,
-            }
-        }
+    let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut made = PROCESS_INFORMATION::default();
+    // No handle is inherited, so the app never holds the agent's pipes open.
+    let ok = if elevated {
+        // SAFETY: a primary token, texts that end in a NUL (the command line in memory Windows may write), an environment
+        // in UTF-16, as the flag says, and structures of ours; all alive during the call.
+        unsafe { CreateProcessWithTokenW(token.0, 0, exe.as_ptr(), line.as_mut_ptr(), CREATE_UNICODE_ENVIRONMENT, env.0, folder.as_ptr(), &startup, &mut made) != 0 }
+    } else {
+        // SAFETY: as above, without a token.
+        let mut create = |flags| unsafe {
+            CreateProcessW(exe.as_ptr(), line.as_mut_ptr(), null(), null(), 0, CREATE_UNICODE_ENVIRONMENT | flags, env.0, folder.as_ptr(), &startup, &mut made) != 0
+        };
+        // Out of the agent's job when it allows it: closing the agent must not close GpuVM.
+        create(CREATE_BREAKAWAY_FROM_JOB) || std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) && create(0)
     };
-    if ok == 0 {
+    if !ok {
         return Err(last("CreateProcess"));
     }
     drop((Handle(made.hThread), Handle(made.hProcess)));
@@ -158,27 +154,27 @@ fn own_token() -> Result<Handle, String> {
 // Start menu (Windows keeps programs without them from talking to it).
 fn shell_token(shell: windows_sys::Win32::Foundation::HWND) -> Result<Handle, String> {
     let mut pid = 0;
-    // SAFETY: each handle is checked and owned by Handle; `pid`, `token` and `copy` outlive the calls.
-    unsafe {
-        GetWindowThreadProcessId(shell, &mut pid);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() {
-            return Err(last("OpenProcess"));
-        }
-        let process = Handle(process);
-        let mut token = null_mut();
-        if OpenProcessToken(process.0, TOKEN_DUPLICATE, &mut token) == 0 {
-            return Err(last("OpenProcessToken"));
-        }
-        let token = Handle(token);
-        let mut copy = null_mut();
-        if DuplicateTokenEx(token.0, TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID, null(),
-            SecurityImpersonation, TokenPrimary, &mut copy) == 0
-        {
-            return Err(last("DuplicateTokenEx"));
-        }
-        Ok(Handle(copy))
+    // SAFETY: a window handle, which Windows checks: gone, it leaves 0, which can't be opened.
+    unsafe { GetWindowThreadProcessId(shell, &mut pid) };
+    // SAFETY: only a process id; the handle is owned below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(last("OpenProcess"));
     }
+    let process = Handle(process);
+    let mut token = null_mut();
+    // SAFETY: the process just opened, and a pointer of ours for the token, owned below.
+    if unsafe { OpenProcessToken(process.0, TOKEN_DUPLICATE, &mut token) } == 0 {
+        return Err(last("OpenProcessToken"));
+    }
+    let token = Handle(token);
+    let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
+    let mut copy = null_mut();
+    // SAFETY: the token just opened, and a pointer of ours for its copy, owned below.
+    if unsafe { DuplicateTokenEx(token.0, access, null(), SecurityImpersonation, TokenPrimary, &mut copy) } == 0 {
+        return Err(last("DuplicateTokenEx"));
+    }
+    Ok(Handle(copy))
 }
 
 #[cfg(test)]
