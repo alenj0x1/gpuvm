@@ -120,7 +120,13 @@ unsafe extern "system" fn control(code: u32, event: u32, data: *mut c_void, _: *
 
 unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
     let name = wide(SERVICE);
-    STATUS.store(RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), std::ptr::null()), Ordering::SeqCst);
+    let status = RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), std::ptr::null());
+    if status.is_null() {
+        // It could never say it runs nor hear a stop.
+        server::log(&last_error("RegisterServiceCtrlHandlerExW"));
+        std::process::exit(1);
+    }
+    STATUS.store(status, Ordering::SeqCst);
     set_state(SERVICE_RUNNING, 0);
     std::thread::spawn(server::serve);
 }
@@ -239,7 +245,9 @@ fn install() -> Result<(), String> {
     };
     let mut description = wide("Runs the virtual machines for the GpuVM app, which opens without administrator rights.");
     let info = SERVICE_DESCRIPTIONW { lpDescription: description.as_mut_ptr() };
-    unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, &info as *const _ as *const c_void) };
+    if unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, &info as *const _ as *const c_void) } == 0 {
+        server::log(&last_error("the service's description: ChangeServiceConfig2W"));
+    }
     let mut actions = [
         SC_ACTION { Type: SC_ACTION_RESTART, Delay: 2000 },
         SC_ACTION { Type: SC_ACTION_RESTART, Delay: 10000 },
@@ -252,7 +260,9 @@ fn install() -> Result<(), String> {
         cActions: actions.len() as u32,
         lpsaActions: actions.as_mut_ptr(),
     };
-    unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, &failure as *const _ as *const c_void) };
+    if unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, &failure as *const _ as *const c_void) } == 0 {
+        server::log(&last_error("the service's restart after a failure: ChangeServiceConfig2W"));
+    }
     // Signed-in users may start and stop it (no UAC from the app), nothing more.
     let sd = SecurityDescriptor::from_sddl("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)")
         .map_err(|e| failed("SetServiceObjectSecurity", &e))?;
