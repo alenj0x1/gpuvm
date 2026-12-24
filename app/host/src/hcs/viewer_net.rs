@@ -174,10 +174,18 @@ pub fn forget(sandbox: &str) -> Result<(), String> {
     let sid = crate::lowbox::package_sid(sandbox)?;
     in_transaction(|e| {
         for f in own_filters(e, &SUBLAYER)?.into_iter().filter(|f| f.package.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&sid))) {
-            let _ = e.delete_filter_by_id(f.id);
+            remove(e, f.id)?;
         }
         Ok(())
     })
+}
+
+/// A filter that can't be removed undoes the whole change: a permit left behind would open a machine's address.
+fn remove(e: &Engine, id: u64) -> Result<(), String> {
+    match e.delete_filter_by_id(id) {
+        Ok(()) => Ok(()),
+        Err(rc) => Err(format!("The viewer's network filters couldn't be set (filter 0x{rc:08x}).")),
+    }
 }
 
 /// The permits (of any sandbox) that open `ip`.
@@ -190,7 +198,7 @@ fn permits_to(filters: &[Found], ip: Ipv4Addr) -> Vec<u64> {
 pub fn revoke_address(ip: Ipv4Addr) -> Result<(), String> {
     in_transaction(|e| {
         for id in permits_to(&own_filters(e, &SUBLAYER)?, ip) {
-            let _ = e.delete_filter_by_id(id);
+            remove(e, id)?;
         }
         Ok(())
     })
@@ -204,13 +212,13 @@ fn replace_all(e: &Engine, sid: &str, target: Ipv4Addr, networks: &[(u32, u32)],
     }
     let name = wide(name);
     for f in own_filters(e, &OLD_SUBLAYER)? {
-        let _ = e.delete_filter_by_id(f.id);
+        remove(e, f.id)?;
     }
     let _ = e.delete_sublayer(&OLD_SUBLAYER);
     let current = own_filters(e, &SUBLAYER)?;
     let existing: Vec<(String, Option<Ipv4Addr>)> = current.iter().filter_map(|f| Some((f.package.clone()?, f.permit_to))).collect();
     for f in &current {
-        let _ = e.delete_filter_by_id(f.id);
+        remove(e, f.id)?;
     }
     let sandboxes = permitted(&existing, sid, target, networks, hosts, live, legacy);
     for rule in plan(&sandboxes, hosts) {

@@ -123,7 +123,7 @@ impl Engine {
     }
 
     /// Calls `each` with every filter of the engine, or with those of one layer that the engine finds for it. The
-    /// pointers in a filter are valid only during its call.
+    /// pointers in a filter are valid only during its call. After an error, `each` may have seen only some of them.
     pub fn each_filter(&self, layer: Option<GUID>, mut each: impl FnMut(&FWPM_FILTER0)) -> Result<(), u32> {
         let template = layer.map(|layer| {
             // SAFETY: a structure of plain numbers and pointers, valid as zeros.
@@ -140,9 +140,7 @@ impl Engine {
             let mut page = Memory(std::ptr::null_mut());
             let mut n = 0u32;
             // SAFETY: an open session and its list, and pointers of ours for the page, which `page` frees, and its count.
-            if unsafe { FwpmFilterEnum0(self.0, list.1, PAGE, &mut page.0, &mut n) } != 0 {
-                return Ok(());
-            }
+            result(unsafe { FwpmFilterEnum0(self.0, list.1, PAGE, &mut page.0, &mut n) })?;
             for i in 0..n as usize {
                 // SAFETY: the page has `n` pointers to filters, all alive until it is dropped.
                 each(unsafe { &**page.0.add(i) });
