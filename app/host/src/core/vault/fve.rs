@@ -33,6 +33,7 @@ pub const FVE_E_NOT_ACTIVATED: u32 = 0x8031_0008;
 pub const ENCRYPTION_XTS_AES_256: u32 = 7;
 pub const PROTECTOR_NUMERICAL_PASSWORD: u32 = 3;
 pub const PROTECTOR_PASSPHRASE: u32 = 8;
+const E_FAIL: u32 = 0x8000_4005;
 const E_POINTER: u32 = 0x8000_4003;
 const CONVERSION_FLAG_USED_SPACE_ONLY: u32 = 1;
 // PrepareVolumeEx: software encryption (never a drive's own hardware encryption) of used space only.
@@ -313,13 +314,18 @@ impl Fve {
                 if id.eq_ignore_ascii_case(device) {
                     let path = item.get("__PATH").as_string().unwrap_or_default();
                     if path.is_empty() {
-                        return fail("list volumes (path)", 0x8000_4005);
+                        return fail("list volumes (path)", E_FAIL);
                     }
                     return Ok(Some(Volume { fve: self, path }));
                 }
             }
         }
     }
+}
+
+/// What a method that succeeded had to say. Without it nothing is known, so nothing is assumed.
+fn answer<T>(method: &str, said: Option<T>) -> Result<T> {
+    said.map_or_else(|| fail(method, E_FAIL), Ok)
 }
 
 impl Volume<'_> {
@@ -352,23 +358,23 @@ impl Volume<'_> {
             match out.get("ReturnValue").as_u32() {
                 Some(0) => Ok(out),
                 Some(code) => fail(method, code),
-                None => fail(method, 0x8000_4005),
+                None => fail(method, E_FAIL),
             }
         }
     }
 
     pub fn locked(&self) -> Result<bool> {
-        Ok(self.call("GetLockStatus", &[])?.get("LockStatus").as_u32() == Some(1))
+        Ok(answer("GetLockStatus", self.call("GetLockStatus", &[])?.get("LockStatus").as_u32())? == 1)
     }
 
     /// (ConversionStatus, EncryptionPercentage): 1 is fully encrypted.
     pub fn conversion(&self) -> Result<(u32, u32)> {
         let out = self.call("GetConversionStatus", &[])?;
-        Ok((out.get("ConversionStatus").as_u32().unwrap_or(u32::MAX), out.get("EncryptionPercentage").as_u32().unwrap_or(0)))
+        Ok((answer("GetConversionStatus", out.get("ConversionStatus").as_u32())?, out.get("EncryptionPercentage").as_u32().unwrap_or(0)))
     }
 
     pub fn encryption_method(&self) -> Result<u32> {
-        Ok(self.call("GetEncryptionMethod", &[])?.get("EncryptionMethod").as_u32().unwrap_or(0))
+        answer("GetEncryptionMethod", self.call("GetEncryptionMethod", &[])?.get("EncryptionMethod").as_u32())
     }
 
     pub fn prepare(&self) -> Result<()> {
@@ -383,11 +389,10 @@ impl Volume<'_> {
     /// A recovery password BitLocker makes itself (48 digits); returns the protector's id and the password.
     pub fn add_recovery_password(&self) -> Result<(String, Zeroizing<String>)> {
         let out = self.call("ProtectKeyWithNumericalPassword", &[("FriendlyName", Var::null()), ("NumericalPassword", Var::null())])?;
-        let id = out.get("VolumeKeyProtectorID").as_string().unwrap_or_default();
+        let id = answer("ProtectKeyWithNumericalPassword", out.get("VolumeKeyProtectorID").as_string())?;
         let got = self.call("GetKeyProtectorNumericalPassword", &[("VolumeKeyProtectorID", Var::text(&id))])?;
-        let v = got.get("NumericalPassword");
-        let password = Zeroizing::new(v.as_string().unwrap_or_default());
-        Ok((id, password))
+        let password = got.get("NumericalPassword").as_string().filter(|p| !p.is_empty()).map(Zeroizing::new);
+        Ok((id, answer("GetKeyProtectorNumericalPassword", password)?))
     }
 
     pub fn encrypt(&self) -> Result<()> {
@@ -443,6 +448,12 @@ mod tests {
         // SAFETY: a null is allowed.
         let none = unsafe { Com::own("Lock", std::ptr::null_mut()) };
         assert_eq!(none.err(), Some(FveError { what: "Lock".into(), code: E_POINTER }));
+    }
+
+    #[test]
+    fn an_answer_that_isnt_there_is_an_error() {
+        assert_eq!(answer("GetLockStatus", Var::u32(0).as_u32()), Ok(0));
+        assert_eq!(answer("GetLockStatus", Var::null().as_u32()), Err(FveError { what: "GetLockStatus".into(), code: E_FAIL }));
     }
 
     #[test]
