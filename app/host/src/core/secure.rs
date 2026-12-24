@@ -9,10 +9,10 @@ use zeroize::Zeroizing;
 use crate::win::{wide, Local};
 
 pub fn protect(text: &str) -> Result<String, String> {
-    let mut bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let protected = dpapi_protect(&bytes, Some(""), &[], CRYPTPROTECT_UI_FORBIDDEN);
-    bytes.iter_mut().for_each(|b| *b = 0);
-    match protected {
+    // Room for all of it from the start: growing would leave copies behind.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(text.len() * 2));
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    match dpapi_protect(&bytes, Some(""), &[], CRYPTPROTECT_UI_FORBIDDEN) {
         Ok(p) => Ok(crate::wire::hex(&p)),
         Err(e) => Err(crate::win::failed("CryptProtectData", &e)),
     }
@@ -26,7 +26,7 @@ pub fn unprotect(hex: &str) -> Result<String, String> {
     let Ok(plain) = dpapi_unprotect(&data, &[]) else {
         return Err("The saved password can't be read.".into());
     };
-    let units: Vec<u16> = plain.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Zeroizing<Vec<u16>> = Zeroizing::new(plain.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect());
     Ok(String::from_utf16_lossy(&units))
 }
 
