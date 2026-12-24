@@ -10,6 +10,9 @@ Changes waiting for the next version sit under **Unreleased** at the top (this s
 
 ### Fixed
 - "The viewer closed as it started", shown when the viewer can't start, was always in English. It is now in Spanish and Chinese too.
+- Updating a template could delete a disk that a machine uses, and that machine's Windows with it, when `template.json` had been put back from a backup. The disk now stays.
+- Deleting a template, or cleaning up after an update that was cut short, is refused while a machine's disk can't be read or, for an update, while a machine is locked: it could be built on it.
+- A new machine whose settings couldn't be saved (a full disk, for one) stayed half made, with its name taken and no way to delete it. Now nothing of it is left.
 
 ### Security
 - The programs in the installer no longer carry the folders of the PC that built them.

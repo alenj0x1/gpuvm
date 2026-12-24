@@ -673,6 +673,8 @@ export const patterns: [RegExp, string][] = [
   [/^(.+) isn't a path on a disk of this PC\.$/, "$1 不是此电脑磁盘上的路径。"],
   [/^(.+) couldn't be opened \(error (\d+)\)\.$/, "无法打开 $1（错误 $2）。"],
   [/^The viewer closed as it started \(code (\w+)\)\.$/, "查看器启动时关闭（代码 $1）。"],
+  [/^Nothing was deleted: the disk of '(.+?)' couldn't be read, and it may be built on this template \((.+)\)\.$/s, "未删除任何内容：无法读取“$1”的磁盘，它可能依赖此模板（$2）。"],
+  [/^What was made of '(.+?)' couldn't be deleted: (.+)$/s, "无法删除已为“$1”创建的内容：$2"],
   // Last: the specific "No existe …" messages above go first.
   [/^The VM '(.+?)' doesn't exist\.$/, "虚拟机“$1”不存在。"],
   [/^(.+) doesn't exist\.$/, "$1 不存在。"],

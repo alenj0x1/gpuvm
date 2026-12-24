@@ -673,6 +673,8 @@ export const patterns: [RegExp, string][] = [
   [/^(.+) isn't a path on a disk of this PC\.$/, "$1 no es una ruta de un disco de este equipo."],
   [/^(.+) couldn't be opened \(error (\d+)\)\.$/, "No se pudo abrir $1 (error $2)."],
   [/^The viewer closed as it started \(code (\w+)\)\.$/, "El visor se cerró al iniciar (código $1)."],
+  [/^Nothing was deleted: the disk of '(.+?)' couldn't be read, and it may be built on this template \((.+)\)\.$/s, "No se borró nada: no se pudo leer el disco de '$1', y puede depender de esta plantilla ($2)."],
+  [/^What was made of '(.+?)' couldn't be deleted: (.+)$/s, "No se pudo borrar lo que se alcanzó a crear de '$1': $2"],
   // Last: the specific "No existe …" messages above go first.
   [/^The VM '(.+?)' doesn't exist\.$/, "No existe la VM '$1'."],
   [/^(.+) doesn't exist\.$/, "No existe $1."],

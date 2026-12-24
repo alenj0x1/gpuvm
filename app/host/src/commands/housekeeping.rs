@@ -44,7 +44,7 @@ pub fn remove_template(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String>
     let n = name(args, "Name")?;
     let root = paths::default_root()?;
     let t = templates::read(&root, &n)?;
-    let users = templates::children_of(&root, &t.layers);
+    let users = templates::children_of(&root, &t.layers)?;
     if !users.is_empty() {
         return Err(format!("The template '{n}' is used by {}; delete those machines first.", users.join(", ")));
     }

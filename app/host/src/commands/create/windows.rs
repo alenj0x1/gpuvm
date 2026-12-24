@@ -97,8 +97,7 @@ pub(super) fn install(root: &Path, r: &Request, args: &Args, ctx: &mut Ctx) -> R
     let gpu = host.filter(|_| gpu_shared);
     let driver = gpu.as_ref().map(|g| driver_files(g, ctx)).transpose()?;
     let new = Install { root, name, config: &config, image: &image, unattend, streaming, gpu, driver };
-    let (dir, agent) = new.make_or_undo(ctx)?;
-    state::save(root, name, &new.state(&dir, agent, &wanted)?)?;
+    new.make_or_undo(&wanted, ctx)?;
     if let Err(e) = register_iso(&image.path, name) {
         ctx.warning(&format!("Couldn't remember the ISO: {e}"));
     }
@@ -121,25 +120,26 @@ impl Install<'_> {
         self.root.join(format!(".staging-{}.vhdx", self.name))
     }
 
-    // The machine's folder and its agent's channel; when a step fails, nothing of the machine is left.
-    fn make_or_undo(&self, ctx: &mut Ctx) -> Result<(PathBuf, Value), String> {
-        self.make(ctx).inspect_err(|_| {
-            ctx.progress("Creation failed; cleaning up what was already made");
-            if self.root.join(self.name).join("hcs-machine.json").exists() {
-                if let Ok(m) = machine::load(self.root, self.name) {
-                    let _ = machine::delete(&m);
-                }
+    // The machine and its saved state; when a step fails, nothing of the machine is left.
+    fn make_or_undo(&self, wanted: &Wanted, ctx: &mut Ctx) -> Result<(), String> {
+        let mut ours = false;
+        let made = self.make(&mut ours, ctx).and_then(|(dir, agent)| state::save(self.root, self.name, &self.state(&dir, agent, wanted)?));
+        made.inspect_err(|_| {
+            // Another creation can have taken the name while this one prepared its disk: that machine isn't this one's to delete.
+            if ours {
+                undo(self.root, self.name, ctx);
             }
             let _ = std::fs::remove_file(self.staging());
         })
     }
 
-    fn make(&self, ctx: &mut Ctx) -> Result<(PathBuf, Value), String> {
+    fn make(&self, ours: &mut bool, ctx: &mut Ctx) -> Result<(PathBuf, Value), String> {
         let staging = self.staging();
         let base = base_disk(self.root, &self.image.file, &self.image.edition, &self.image.language, ctx)?;
         let size_gb = self.config["vm"]["disk"]["sizeGB"].as_f64().unwrap_or(128.0) as u64;
         let mut prepare = |win: &Path, ctx: &mut Ctx| prepare_guest(win, self.config, &self.unattend, self.streaming.as_ref(), self.driver.as_ref(), ctx);
         machine_disk(&staging, size_gb, &base, &mut prepare, ctx)?;
+        *ours = !self.root.join(self.name).exists();
         let dir = machine_from_disk(self.root, self.name, self.config, machine::DiskSource::Own(&staging), self.gpu.is_some())?;
         let agent = install_agent(self.root, self.name, ctx)?;
         Ok((dir, agent))

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use super::*;
-use crate::commands::{agent_setup, create, guestops, inside, lifecycle};
+use crate::commands::{agent_setup, create, guestops, inside, lifecycle, machines};
 
 const LAYER_IDENTITY: &str = include_str!("../../../../../guest/run/layer-identity.ps1");
 
@@ -108,7 +108,10 @@ impl Update<'_> {
         let (n, copy, layer_name) = (&self.t.name, &self.copy.name, &self.layer.file);
         let Layer { path: layer, building, .. } = &self.layer;
         if layer.exists() {
-            if !templates::children_of(self.root, std::slice::from_ref(layer)).is_empty() {
+            if let Some(locked) = machines::locked(self.root).first() {
+                return Err(format!("'{}' is locked and may be built on it: unlock the locked machines first.", locked.name));
+            }
+            if !templates::children_of(self.root, std::slice::from_ref(layer))?.is_empty() {
                 return Err(format!("The template '{n}' has a disk {layer_name} that it doesn't list and a machine uses; GpuVM leaves it alone."));
             }
             set_read_only(layer, false);
@@ -443,6 +446,57 @@ mod layers {
         assert_eq!(js::read(&env.dir.join("updating.json")).unwrap(), mark);
         assert!(env.dir.join("tpl.1.building.vhdx").exists());
         assert!(!env.dir.join("update-failed.json").exists());
+    }
+
+    // A disk that can't be read, or a locked machine, may be built on the disk in the way: it stays until that is known.
+    #[test]
+    fn an_unlisted_disk_stays_while_a_machine_cant_be_read_or_is_locked() {
+        let env = env();
+        let used = env.dir.join("tpl.1.vhdx");
+        std::fs::write(&used, b"a machine's Windows").unwrap();
+        let m = env.machine("m1", &used);
+        fake::fail(fake::Api::OpenDisk, 1, fake::Fault::Fail(5));
+        let (e, _) = env.update();
+        assert!(e.starts_with("Nothing was deleted: the disk of 'm1' couldn't be read"), "{e}");
+        assert!(used.exists());
+
+        let record = m.dir.join("hcs-machine.json");
+        let good = std::fs::read(&record).unwrap();
+        std::fs::write(&record, b"{").unwrap();
+        let (e, _) = env.update();
+        assert!(e.starts_with("Nothing was deleted: the disk of 'm1' couldn't be read"), "{e}");
+        assert!(used.exists());
+        std::fs::write(&record, good).unwrap();
+
+        let vaults = crate::core::vault::outside::dir(&env.root);
+        std::fs::create_dir_all(&vaults).unwrap();
+        std::fs::write(vaults.join("m2.vhdx"), b"vault").unwrap();
+        let (e, _) = env.update();
+        assert_eq!(e, "'m2' is locked and may be built on it: unlock the locked machines first.");
+        assert!(used.exists());
+    }
+
+    #[test]
+    fn a_template_isnt_deleted_while_a_machine_cant_be_read() {
+        let env = env();
+        env.machine("m1", &env.dir.join("other.vhdx"));
+        let layers = [env.dir.join("tpl.vhdx")];
+        assert_eq!(templates::children_of(&env.root, &layers), Ok(Vec::new()));
+        fake::fail(fake::Api::OpenDisk, 1, fake::Fault::Fail(5));
+        assert!(templates::children_of(&env.root, &layers).unwrap_err().contains("'m1'"));
+        let gone = env.machine("m2", &env.dir.join("tpl.vhdx"));
+        assert_eq!(templates::children_of(&env.root, &layers), Ok(vec!["m2".to_string()]));
+        std::fs::remove_file(gone.disk()).unwrap();
+        assert_eq!(templates::children_of(&env.root, &layers), Ok(Vec::new()), "a disk that is gone is on nothing");
+    }
+
+    #[test]
+    fn a_machine_whose_creation_failed_leaves_its_name_free() {
+        let env = env();
+        let m = env.machine("m1", &env.dir.join("tpl.vhdx"));
+        let id = json!(1);
+        create::undo(&env.root, "m1", &mut Ctx::new(&id, &mut Vec::new()));
+        assert!(!m.dir.exists() && env.dir.join("tpl.vhdx").exists());
     }
 
     // template.json put back from a backup no longer lists the newest layer, and a machine made on it is still there.

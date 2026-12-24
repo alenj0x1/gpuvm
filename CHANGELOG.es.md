@@ -10,6 +10,9 @@ Los cambios que esperan la próxima versión van en **Sin publicar**, arriba (es
 
 ### Corregido
 - «El visor se cerró al iniciar», que aparece cuando el visor no puede arrancar, salía siempre en inglés. Ahora también está en español y en chino.
+- Actualizar una plantilla podía borrar un disco que usa una máquina, y con él su Windows, si `template.json` se había recuperado de un respaldo. Ahora ese disco se queda.
+- Borrar una plantilla, o limpiar lo que dejó una actualización interrumpida, se rechaza mientras no se pueda leer el disco de una máquina o, al actualizar, mientras haya una máquina bloqueada: podría depender de él.
+- Una máquina nueva cuyos ajustes no se podían guardar (por un disco lleno, por ejemplo) quedaba a medio crear, con el nombre ocupado y sin forma de borrarla. Ahora no queda nada de ella.
 
 ### Seguridad
 - Los programas del instalador ya no llevan dentro las carpetas de la PC que los compiló.

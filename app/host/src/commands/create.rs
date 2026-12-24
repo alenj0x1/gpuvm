@@ -583,7 +583,7 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
     let web = meta["streaming"].is_object().then(|| (meta["streaming"]["user"].as_str().filter(|u| !u.is_empty()).unwrap_or("gpuvm").to_string(), secure::random_password()));
     let host_gpu = if gpu { sys::host_gpu(config["gpu"]["match"].as_str().unwrap_or_default()) } else { None };
     let driver = host_gpu.filter(|g| needs_driver(&meta["gpu"], g));
-    let agent = (|| {
+    let made = (|| {
         {
             let attached = disk::attach(&dir.join("disk.vhdx"), false)?;
             let vol = attached.windows_volume(Duration::from_secs(15)).ok_or_else(|| format!("The Windows partition wasn't found in {}.", dir.join("disk.vhdx").display()))?;
@@ -601,34 +601,38 @@ fn from_template(root: &Path, name: &str, template: &str, profile_name: &str, ov
                 ctx.progress(&format!("Driver copied: {folders} DriverStore folders and {files} files"));
             }
         }
-        install_agent(root, name, ctx)
-    })();
-    let agent = match agent {
-        Ok(a) => a,
-        Err(e) => {
-            ctx.progress("Creation failed; cleaning up what was already made");
-            if let Ok(m) = machine::load(root, name) {
-                let _ = machine::delete(&m);
+        let agent = install_agent(root, name, ctx)?;
+        let mut saved = copy_state(name, template, &config, &dir, meta, agent, disposable, agent_copy, &super::templates::bundled_stamp());
+        saved["gpuShared"] = json!(gpu);
+        if let Some(g) = &driver {
+            saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
+            if let Ok(files) = crate::core::games::Files::of(&crate::core::games::of(meta)) {
+                files.record(&mut saved);
             }
-            return Err(e);
         }
-    };
-    let mut saved = copy_state(name, template, &config, &dir, meta, agent, disposable, agent_copy, &super::templates::bundled_stamp());
-    saved["gpuShared"] = json!(gpu);
-    if let Some(g) = &driver {
-        saved["gpu"] = json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() });
-        if let Ok(files) = crate::core::games::Files::of(&crate::core::games::of(meta)) {
-            files.record(&mut saved);
+        if let Some((user, password)) = &web {
+            saved["streaming"]["user"] = json!(user);
+            saved["streaming"]["password"] = json!(secure::protect(password)?);
         }
+        state::save(root, name, &saved)
+    })();
+    if let Err(e) = made {
+        undo(root, name, ctx);
+        return Err(e);
     }
-    if let Some((user, password)) = &web {
-        saved["streaming"]["user"] = json!(user);
-        saved["streaming"]["password"] = json!(secure::protect(password)?);
-    }
-    state::save(root, name, &saved)?;
     ctx.progress(&format!("VM '{name}' is ready, based on the template '{template}'."));
     let started = start.then(|| start_new(root, name, disposable, ctx));
     with_start(root, name, started, ctx)
+}
+
+// A machine without its saved state can't be opened or deleted from GpuVM, and it keeps its name taken.
+pub(super) fn undo(root: &Path, name: &str, ctx: &mut Ctx) {
+    ctx.progress("Creation failed; cleaning up what was already made");
+    if let Ok(m) = machine::load(root, name) {
+        if let Err(e) = machine::delete(&m) {
+            ctx.warning(&format!("What was made of '{name}' couldn't be deleted: {e}"));
+        }
+    }
 }
 
 // A copy that shares the GPU needs the PC's driver in its Windows: a template made without the GPU has none, and one

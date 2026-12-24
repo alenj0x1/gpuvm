@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 
 use super::machines;
 use crate::core::{gb, json as js, paths, round, time};
-use crate::hcs::disk;
+use crate::hcs::{disk, machine};
 use crate::worker::{only, Args, Ctx};
 
 pub(super) const WINGET_KEY: &str = r"ProgramData\GpuVM\Agent\winget";
@@ -174,12 +174,20 @@ pub fn read(root: &Path, name: &str) -> Result<Template, String> {
     Ok(Template { name: name.to_string(), dir, meta, layers })
 }
 
-// The machines whose disk sits on one of these layers, with the old Hyper-V folders' disks too.
-pub fn children_of(root: &Path, layers: &[PathBuf]) -> Vec<String> {
-    children(root, layers, &machines::vms(root))
+/// The machines whose disk sits on one of these layers, with the old Hyper-V folders' disks too: for whoever is about to
+/// delete them. An error when none was found but a machine couldn't be read, since it may be on them.
+pub fn children_of(root: &Path, layers: &[PathBuf]) -> Result<Vec<String>, String> {
+    match children(root, layers, &machines::vms(root)) {
+        (users, Some((owner, why))) if users.is_empty() => {
+            Err(format!("Nothing was deleted: the disk of '{owner}' couldn't be read, and it may be built on this template ({why})."))
+        }
+        (users, _) => Ok(users),
+    }
 }
 
-fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> Vec<String> {
+// The machines on these layers, and the first one whose disks couldn't be followed, with the reason.
+fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> (Vec<String>, Option<(String, String)>) {
+    let mut unread: Option<(String, String)> = None;
     let wanted: Vec<String> = layers.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
     let mut disks: Vec<(PathBuf, String)> = vms.iter().flat_map(|v| v.disk_paths().into_iter().map(|d| (d, v.m.name.clone()))).collect();
     if let Ok(entries) = std::fs::read_dir(root) {
@@ -189,6 +197,12 @@ fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> Vec<String
             let owner = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if owner.starts_with('.') {
                 continue;
+            }
+            // A machine whose record can't be read isn't among `vms`.
+            if dir.join("hcs-machine.json").exists() {
+                if let Err(e) = machine::load(root, &owner) {
+                    unread.get_or_insert((owner.clone(), e));
+                }
             }
             let Ok(files) = std::fs::read_dir(dir.join("Virtual Hard Disks")) else { continue };
             for f in files.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vhdx"))) {
@@ -202,7 +216,17 @@ fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> Vec<String
     for (path, owner) in disks {
         let mut current = path;
         for _ in 0..16 {
-            let Ok(Some(parent)) = disk::parent_of(&current) else { break };
+            let parent = match disk::parent_of(&current) {
+                Ok(Some(parent)) => parent,
+                Ok(None) => break,
+                // A disk that is gone is on nothing.
+                Err(e) => {
+                    if !matches!(current.try_exists(), Ok(false)) {
+                        unread.get_or_insert((owner, e));
+                    }
+                    break;
+                }
+            };
             if wanted.contains(&parent.to_string_lossy().to_lowercase()) {
                 if !users.contains(&owner) {
                     users.push(owner.clone());
@@ -212,7 +236,7 @@ fn children(root: &Path, layers: &[PathBuf], vms: &[machines::Vm]) -> Vec<String
             current = parent;
         }
     }
-    users
+    (users, unread)
 }
 
 pub fn list(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
@@ -241,7 +265,7 @@ pub fn list(args: &Args, _: &mut Ctx) -> Result<Vec<Value>, String> {
             "sizeGB": t.meta["sizeGB"],
             "fileGB": round(gb(file_bytes), 1),
             "cleanup": if js::truthy(&guest["cleanup"]) { guest["cleanup"].clone() } else { json!("none") },
-            "usedBy": children(&root, &t.layers, &vms),
+            "usedBy": children(&root, &t.layers, &vms).0,
             "layers": t.layers.len(),
             "updatedAt": t.meta["updatedAt"],
             "stale": stale(&t.meta, &bundled),
