@@ -7,7 +7,7 @@ use std::path::Path;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 
-use crate::win::{self, wide};
+use crate::win;
 
 // As the user writes it, without the \\?\ in front.
 fn real_path(file: &File) -> std::io::Result<String> {
@@ -19,12 +19,7 @@ fn real_path(file: &File) -> std::io::Result<String> {
 fn long_path(full: &str) -> String {
     let p = Path::new(full);
     let (Some(dir), Some(file)) = (p.parent(), p.file_name()) else { return full.to_string() };
-    let mut buf = vec![0u16; 1024];
-    let n = unsafe { GetLongPathNameW(wide(&dir.to_string_lossy()).as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    if n == 0 || n >= buf.len() {
-        return full.to_string();
-    }
-    Path::new(&String::from_utf16_lossy(&buf[..n])).join(file).to_string_lossy().into_owned()
+    Path::new(&win::long_path(&dir.to_string_lossy())).join(file).to_string_lossy().into_owned()
 }
 
 fn error_text(code: u32, path: &str) -> String {
