@@ -17,13 +17,9 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows_sys::Win32::System::Com::CoCreateGuid;
 
-use super::platform::{
-    private_temp, revoke_address, sleep, wfp, windows_powershell, FlushIpNetTable2, FreeMibTable, GetAdaptersAddresses, GetIpForwardTable2, HcnCloseEndpoint,
-    HcnCloseNetwork, HcnCreateEndpoint, HcnCreateNetwork, HcnDeleteEndpoint, HcnDeleteNetwork, HcnEnumerateEndpoints, HcnEnumerateNetworks, HcnOpenEndpoint,
-    HcnOpenNetwork, HcnQueryEndpointProperties, HcnQueryNetworkProperties, Instant,
-};
-
-use crate::win::{text_of, wide, LocalText};
+use super::hcn::{Network, Port};
+use super::platform::{private_temp, revoke_address, sleep, wfp, windows_powershell, FlushIpNetTable2, FreeMibTable, GetAdaptersAddresses, GetIpForwardTable2, Instant};
+use crate::win::text_of;
 
 /// The network's id is fixed so every part of GpuVM finds the same one.
 pub const NETWORK_ID: GUID = GUID::from_u128(0x6e1a3c5f_1d2b_4f0e_9a65_0657b0c0e7a1);
@@ -31,15 +27,6 @@ const NETWORK_NAME: &str = "GpuVM";
 
 /// Private /24 subnets tried in order; the first one no host interface already uses is taken.
 const CANDIDATES: [[u8; 3]; 6] = [[192, 168, 165], [192, 168, 185], [172, 31, 165], [172, 30, 185], [10, 165, 65], [10, 185, 65]];
-
-fn check(hr: i32, record: &LocalText, what: &str) -> Result<(), String> {
-    let detail = record.text();
-    if hr < 0 {
-        let msg = serde_json::from_str::<Value>(&detail).ok().and_then(|v| v["Error"].as_str().or(v["ErrorMessage"].as_str()).map(String::from)).unwrap_or(detail);
-        return Err(format!("{what}: 0x{:08X} {msg}", hr as u32));
-    }
-    Ok(())
-}
 
 pub fn guid_string(g: &GUID) -> String {
     format!("{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
@@ -144,14 +131,7 @@ pub(super) fn networks_of(keep: impl Fn(&str) -> bool) -> Vec<(Ipv4Addr, u8)> {
 }
 
 pub fn network_exists() -> bool {
-    let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnOpenNetwork(&NETWORK_ID, &mut net, record.out()) };
-    if hr >= 0 && !net.is_null() {
-        unsafe { HcnCloseNetwork(net) };
-        return true;
-    }
-    false
+    open_network(&NETWORK_ID).is_some()
 }
 
 /// Makes sure GpuVM's network exists (it survives restarts of the host's network service, not always a reboot).
@@ -160,15 +140,8 @@ pub fn network_exists() -> bool {
 pub fn ensure_network() -> Result<(), String> {
     if !network_exists() {
         let subnet = pick_subnet(&host_networks()).ok_or("every subnet GpuVM can use is already taken on this PC")?;
-        let doc = wide(&network_document(subnet).to_string());
-        let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-        let mut record = LocalText::default();
-        let hr = unsafe { HcnCreateNetwork(&NETWORK_ID, doc.as_ptr(), &mut net, record.out()) };
-        if !net.is_null() {
-            unsafe { HcnCloseNetwork(net) };
-        }
         // Two machines starting at once can both try: the one that loses finds the network made by the other.
-        match check(hr, &record, "create GpuVM's network") {
+        match Network::create(&NETWORK_ID, &network_document(subnet), "create GpuVM's network") {
             Err(_) if network_exists() => {}
             other => other?,
         }
@@ -213,9 +186,7 @@ fn secure_shared_network() -> Result<(), String> {
 pub fn delete_network() -> Result<(), String> {
     let _lock = wfp::HostLock::take()?;
     let adapter = gateway().ok().and_then(|g| shared_adapter(&g).ok());
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnDeleteNetwork(&NETWORK_ID, record.out()) };
-    check(hr, &record, "delete GpuVM's network")?;
+    Network::delete(&NETWORK_ID, "delete GpuVM's network")?;
     if let Some((luid, _)) = adapter {
         let _ = wfp::release_interface(luid);
     }
@@ -223,22 +194,13 @@ pub fn delete_network() -> Result<(), String> {
     Ok(())
 }
 
-fn open_network(id: &GUID) -> Option<*mut core::ffi::c_void> {
-    let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnOpenNetwork(id, &mut net, record.out()) };
-    (hr >= 0 && !net.is_null()).then_some(net)
+fn open_network(id: &GUID) -> Option<Network> {
+    Network::open(id, "open the network").ok()
 }
 
 fn network_properties(id: &GUID, what: &str) -> Result<Value, String> {
     let net = open_network(id).ok_or_else(|| format!("{what} doesn't exist"))?;
-    let query = wide(r#"{"SchemaVersion":{"Major":2,"Minor":0}}"#);
-    let mut props = LocalText::default();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnQueryNetworkProperties(net, query.as_ptr(), props.out(), record.out()) };
-    unsafe { HcnCloseNetwork(net) };
-    let text = props.text();
-    check(hr, &record, &format!("read {what}"))?;
+    let text = net.properties(&format!("read {what}"))?;
     serde_json::from_str(&text).map_err(|e| format!("network properties: {e}"))
 }
 
@@ -318,15 +280,7 @@ impl Slot {
 }
 
 fn network_ids() -> Vec<GUID> {
-    let query = wide("{}");
-    let mut list = LocalText::default();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnEnumerateNetworks(query.as_ptr(), list.out(), record.out()) };
-    let text = list.text();
-    if hr < 0 {
-        return Vec::new();
-    }
-    serde_json::from_str::<Vec<String>>(&text).unwrap_or_default().iter().filter_map(|i| parse_guid(i)).collect()
+    Network::ids().unwrap_or_default().iter().filter_map(|i| parse_guid(i)).collect()
 }
 
 fn slots() -> Vec<Slot> {
@@ -347,15 +301,7 @@ fn slots() -> Vec<Slot> {
 }
 
 fn endpoint_ids() -> Option<Vec<GUID>> {
-    let query = wide("{}");
-    let mut list = LocalText::default();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnEnumerateEndpoints(query.as_ptr(), list.out(), record.out()) };
-    let text = list.text();
-    if hr < 0 {
-        return None;
-    }
-    serde_json::from_str::<Vec<String>>(&text).ok().map(|ids| ids.iter().filter_map(|i| parse_guid(i)).collect())
+    Port::ids().map(|ids| ids.iter().filter_map(|i| parse_guid(i)).collect())
 }
 
 /// The ports on network `id`. None when that can't be told for sure (HCN can't list its ports, or a port that is
@@ -410,18 +356,9 @@ fn port_on(s: &Slot, mac: &str, subnet: [u8; 3]) -> Result<Endpoint, String> {
         "MacAddress": mac,
         "IpConfigurations": [{ "IpAddress": host_part(subnet, 2), "PrefixLength": 24 }]
     });
-    let doc = wide(&settings.to_string());
     let net = open_network(&s.id).ok_or("the isolated network doesn't exist")?;
-    let mut ep: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnCreateEndpoint(net, &id, doc.as_ptr(), &mut ep, record.out()) };
-    unsafe {
-        if !ep.is_null() {
-            HcnCloseEndpoint(ep);
-        }
-        HcnCloseNetwork(net);
-    }
-    check(hr, &record, "create the machine's isolated network port")?;
+    net.add_port(&id, &settings, "create the machine's isolated network port")?;
+    drop(net);
     if endpoints_on(&s.id).map(|on| on.iter().map(guid_string).collect::<Vec<_>>()) != Some(vec![guid_string(&id)]) {
         let _ = delete_endpoint(&guid_string(&id));
         return Err("the isolated network has another port".into());
@@ -433,14 +370,7 @@ fn port_on(s: &Slot, mac: &str, subnet: [u8; 3]) -> Result<Endpoint, String> {
 fn new_slot(n: u16, preferred: Option<[u8; 3]>, host: &[(Ipv4Addr, u8)], taken: &[[u8; 3]]) -> Result<(Slot, [u8; 3]), String> {
     let subnet = slot_subnet(preferred, host, taken).ok_or("every subnet GpuVM can use for isolated machines is already taken on this PC")?;
     let s = Slot { n, id: slot_id(n), subnet: Some(subnet) };
-    let doc = wide(&internal_network_document(&slot_name(n), subnet).to_string());
-    let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnCreateNetwork(&s.id, doc.as_ptr(), &mut net, record.out()) };
-    if !net.is_null() {
-        unsafe { HcnCloseNetwork(net) };
-    }
-    check(hr, &record, "create an isolated network")?;
+    Network::create(&s.id, &internal_network_document(&slot_name(n), subnet), "create an isolated network")?;
     let host_ip = host_part(subnet, 1);
     let alias = s.adapter();
     let deadline = Instant::now() + std::time::Duration::from_secs(15);
@@ -690,17 +620,15 @@ pub fn delete_isolated_network(name: &str) -> Result<(), String> {
 /// Removes the isolated network `id`, whose host adapter is `alias`, and the host's filters on it.
 fn delete_isolated_by_id(id: &GUID, alias: &str) -> Result<(), String> {
     let _lock = wfp::HostLock::take()?;
-    if open_network(id).map(|n| unsafe { HcnCloseNetwork(n) }).is_none() {
+    if open_network(id).is_none() {
         return Ok(());
     }
     let props = network_properties(id, "the machine's isolated network").unwrap_or_default();
     // The adapter found by name is released only when it holds this network's own host address.
     let host_ip = props["Ipams"][0]["Subnets"][0]["IpAddressPrefix"].as_str().and_then(subnet_of_prefix).map(|s| host_part(s, 1));
     let adapter = wfp::interface_by_alias(alias).ok().filter(|(luid, _)| host_ip.as_deref().is_some_and(|ip| wfp::interfaces_with(ip) == [*luid]));
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnDeleteNetwork(id, record.out()) };
     // The filters go only once the network is gone: if it can't be deleted (a machine still on it), they stay.
-    check(hr, &record, "delete the machine's isolated network")?;
+    Network::delete(id, "delete the machine's isolated network")?;
     if let Some((luid, _)) = adapter {
         let _ = wfp::release_interface(luid);
     }
@@ -765,17 +693,8 @@ pub fn host_adapter(name: &str) -> String {
 
 /// Every network GpuVM made (its ICS network and the isolated machines' ones), by id.
 fn gpuvm_networks() -> Vec<GUID> {
-    let query = wide("{}");
-    let mut list = LocalText::default();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnEnumerateNetworks(query.as_ptr(), list.out(), record.out()) };
-    let text = list.text();
-    if hr < 0 {
-        return Vec::new();
-    }
-    let ids: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
-    ids.iter()
-        .filter_map(|i| parse_guid(i))
+    network_ids()
+        .into_iter()
         .filter(|g| guid_string(g) == guid_string(&NETWORK_ID) || network_properties(g, "network").is_ok_and(|v| {
             v["Name"].as_str().is_some_and(|n| (n.starts_with(&format!("{NETWORK_NAME}-")) || n.starts_with(&format!("{NETWORK_NAME}."))) && v["Type"].as_str() == Some("Internal"))
         }))
@@ -811,56 +730,18 @@ pub fn gateway() -> Result<String, String> {
 pub fn create_endpoint(mac: &str) -> Result<Endpoint, String> {
     let id = new_guid();
     let settings = json!({ "SchemaVersion": { "Major": 2, "Minor": 0 }, "HostComputeNetwork": guid_string(&NETWORK_ID), "MacAddress": mac });
-    let doc = wide(&settings.to_string());
-    let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnOpenNetwork(&NETWORK_ID, &mut net, record.out()) };
-    check(hr, &record, "open GpuVM's network")?;
-    let mut ep: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnCreateEndpoint(net, &id, doc.as_ptr(), &mut ep, record.out()) };
-    unsafe {
-        if !ep.is_null() {
-            HcnCloseEndpoint(ep);
-        }
-        HcnCloseNetwork(net);
-    }
-    check(hr, &record, "create the machine's network port")?;
+    Network::open(&NETWORK_ID, "open GpuVM's network")?.add_port(&id, &settings, "create the machine's network port")?;
     Ok(Endpoint { id: guid_string(&id), mac: mac.to_string() })
 }
 
 pub fn endpoint_properties(id: &str) -> Result<Value, String> {
     let g = parse_guid(id).ok_or_else(|| format!("not an endpoint id: {id}"))?;
-    let mut ep: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnOpenEndpoint(&g, &mut ep, record.out()) };
-    check(hr, &record, "open the endpoint")?;
-    let query = wide(r#"{"SchemaVersion":{"Major":2,"Minor":0}}"#);
-    let mut props = LocalText::default();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnQueryEndpointProperties(ep, query.as_ptr(), props.out(), record.out()) };
-    unsafe { HcnCloseEndpoint(ep) };
-    let text = props.text();
-    check(hr, &record, "read the endpoint")?;
+    let text = Port::open(&g, "open the endpoint")?.properties("read the endpoint")?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 fn endpoint_network(id: &GUID) -> Option<String> {
-    let mut ep: *mut core::ffi::c_void = std::ptr::null_mut();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnOpenEndpoint(id, &mut ep, record.out()) };
-    if hr < 0 || ep.is_null() {
-        return None;
-    }
-    let query = wide(r#"{"SchemaVersion":{"Major":2,"Minor":0}}"#);
-    let mut props = LocalText::default();
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnQueryEndpointProperties(ep, query.as_ptr(), props.out(), record.out()) };
-    unsafe { HcnCloseEndpoint(ep) };
-    let text = props.text();
-    if hr < 0 {
-        return None;
-    }
+    let text = Port::open(id, "open the endpoint").and_then(|p| p.properties("read the endpoint")).ok()?;
     serde_json::from_str::<Value>(&text).ok()?["HostComputeNetwork"].as_str().map(|s| s.to_ascii_lowercase())
 }
 
@@ -872,9 +753,7 @@ pub fn delete_endpoint(id: &str) -> Result<(), String> {
         Some(net) if !gpuvm_networks().iter().any(|g| guid_string(g) == net) => return Err(format!("endpoint {id} is not on GpuVM's network")),
         Some(_) => {}
     }
-    let mut record = LocalText::default();
-    let hr = unsafe { HcnDeleteEndpoint(&g, record.out()) };
-    check(hr, &record, "delete the machine's network port")
+    Port::delete(&g, "delete the machine's network port")
 }
 
 pub fn parse_guid(s: &str) -> Option<GUID> {
@@ -1093,7 +972,7 @@ mod live {
     fn create_isolated_network(name: &str, preferred: Option<[u8; 3]>) -> Result<[u8; 3], String> {
         let _lock = crate::hcs::wfp::HostLock::take()?;
         let id = isolated_network_id(name);
-        if open_network(&id).map(|n| unsafe { HcnCloseNetwork(n) }).is_some() {
+        if open_network(&id).is_some() {
             delete_isolated_network(name)?;
         }
         let host = host_networks();
@@ -1101,14 +980,7 @@ mod live {
             .filter(|p| pick_from(std::iter::once(*p), &host).is_some())
             .or_else(|| pick_from(isolated_candidates(), &host))
             .ok_or("every subnet GpuVM can use for isolated machines is already taken on this PC")?;
-        let doc = wide(&isolated_network_document(name, subnet).to_string());
-        let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-        let mut record = LocalText::default();
-        let hr = unsafe { HcnCreateNetwork(&id, doc.as_ptr(), &mut net, record.out()) };
-        if !net.is_null() {
-            unsafe { HcnCloseNetwork(net) };
-        }
-        check(hr, &record, "create the machine's isolated network")?;
+        Network::create(&id, &isolated_network_document(name, subnet), "create the machine's isolated network")?;
         // The filters go on this network's own adapter, found by name. The lock is held until it has its address, so
         // the next start sees the subnet taken; the address must be on no other adapter.
         let host_ip = host_part(subnet, 1);
@@ -1147,18 +1019,8 @@ mod live {
             "MacAddress": mac,
             "IpConfigurations": [{ "IpAddress": host_part(subnet, 2), "PrefixLength": 24 }]
         });
-        let doc = wide(&settings.to_string());
         let net = open_network(&isolated_network_id(name)).ok_or("the machine's isolated network doesn't exist")?;
-        let mut ep: *mut core::ffi::c_void = std::ptr::null_mut();
-        let mut record = LocalText::default();
-        let hr = unsafe { HcnCreateEndpoint(net, &id, doc.as_ptr(), &mut ep, record.out()) };
-        unsafe {
-            if !ep.is_null() {
-                HcnCloseEndpoint(ep);
-            }
-            HcnCloseNetwork(net);
-        }
-        check(hr, &record, "create the machine's isolated network port")?;
+        net.add_port(&id, &settings, "create the machine's isolated network port")?;
         Ok(Endpoint { id: guid_string(&id), mac: mac.to_string() })
     }
 
@@ -1192,20 +1054,11 @@ mod live {
     }
 
     fn create_raw(id: &GUID, doc: &Value) -> Result<(), String> {
-        let doc = wide(&doc.to_string());
-        let mut net: *mut core::ffi::c_void = std::ptr::null_mut();
-        let mut record = LocalText::default();
-        let hr = unsafe { HcnCreateNetwork(id, doc.as_ptr(), &mut net, record.out()) };
-        if !net.is_null() {
-            unsafe { HcnCloseNetwork(net) };
-        }
-        check(hr, &record, "create")
+        Network::create(id, doc, "create")
     }
 
     fn delete_raw(id: &GUID) -> Result<(), String> {
-        let mut record = LocalText::default();
-        let hr = unsafe { HcnDeleteNetwork(id, record.out()) };
-        check(hr, &record, "delete")
+        Network::delete(id, "delete")
     }
 
     /// Lab 088: creates and deletes a network `LAB088_ROUNDS` times, `LAB088_GAP` s apart, and marks each step
