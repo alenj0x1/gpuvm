@@ -60,11 +60,11 @@ pub fn startup() {
     unsafe { WSAStartup(0x0202, &mut data) };
 }
 
-/// A new stream socket of any family. TcpStream only sends, receives, sets timeouts and closes, which is the same
-/// for all of them.
+/// A new stream socket of any family, which no child process inherits (one that did would keep the connection open
+/// after it is closed here). TcpStream only sends, receives, sets timeouts and closes, which is the same for all.
 pub fn stream_socket(family: u16, protocol: i32) -> Result<TcpStream, i32> {
-    // SAFETY: plain values.
-    let s = unsafe { socket(family as i32, SOCK_STREAM, protocol) };
+    // SAFETY: plain values and no protocol description.
+    let s = unsafe { WSASocketW(family as i32, SOCK_STREAM, protocol, std::ptr::null(), 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT) };
     if s == INVALID_SOCKET {
         return Err(wsa_error());
     }
@@ -105,7 +105,7 @@ impl Sock {
         Ok(s)
     }
 
-    // The peer's VmId is filled in by the hypervisor, never by the guest.
+    // The peer's VmId is filled in by the hypervisor, never by the guest. Like the listener, no child inherits it.
     pub fn accept(&self) -> Result<(Sock, u128), i32> {
         let mut peer: SockaddrHv = zeroed();
         let mut len = ADDR_LEN;
@@ -206,6 +206,22 @@ mod tests {
         assert_eq!(&got, b"pong", "it still receives");
         drop(far);
         assert_eq!((&near).read(&mut got).unwrap_or(0), 0);
+    }
+
+    fn inherited(s: &impl AsRawSocket) -> bool {
+        use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+        let mut flags = 0;
+        // SAFETY: an open socket, which is a handle of the kernel, and a number of ours.
+        assert!(unsafe { GetHandleInformation(s.as_raw_socket() as _, &mut flags) } != 0);
+        flags & HANDLE_FLAG_INHERIT != 0
+    }
+
+    #[test]
+    fn no_child_process_inherits_a_socket() {
+        startup();
+        assert!(!inherited(&stream_socket(AF_INET, IPPROTO_TCP).unwrap()));
+        let Some((listener, near, far)) = pair() else { return };
+        assert!([&listener, &near, &far].iter().all(|s| !inherited(&s.0)));
     }
 
     #[test]
