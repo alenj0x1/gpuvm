@@ -969,6 +969,25 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_isnt_sent_its_own_files_and_a_cancelled_transfer_writes_nothing_more() {
+        let id = json!(1);
+        let mut out = Vec::new();
+        let mut ctx = Ctx::new(&id, &mut out);
+        assert_eq!(send("vm1", &["C:\\x".into()], Some("VM1"), "Received", "0123abcd", &mut ctx).unwrap_err(), "Choose another machine to send to.");
+
+        let d = scratch("cancel");
+        let marker = d.join("x.cancel");
+        std::fs::write(&marker, "cancel").unwrap();
+        let mut pipe = Pipe { vm: "no-such-machine", archive: "a.tar".into(), offset: 0, buffer: Vec::new(), sent: 0, total: 1, marker, next: None };
+        // Kept until a whole piece is ready; the cancel is seen before that piece goes.
+        pipe.write(b"abc", &mut ctx).unwrap();
+        assert_eq!(pipe.flush(&mut ctx).unwrap_err(), CANCELLED);
+        assert_eq!((pipe.offset, pipe.sent), (0, 0));
+        assert!(out.is_empty(), "no progress after the cancel");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn this_pc_paths_are_checked() {
         assert!(sendable(r"relative\x").unwrap_err().contains("isn't a file or folder"));
         assert!(sendable(r"C:\a\..\b").unwrap_err().contains("isn't a file or folder"));

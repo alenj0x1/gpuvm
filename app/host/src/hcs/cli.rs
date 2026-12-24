@@ -330,6 +330,72 @@ mod tests {
     #[test]
     fn unknown_or_short_commands_print_usage() {
         assert!(run(&[]).unwrap_err().starts_with("usage"));
-        assert!(run(&["start".into()]).unwrap_err().starts_with("usage"));
+        for short in [&["start"][..], &["start", "root"], &["list"], &["what"], &["vhd-info"], &["vhd-new", "x.vhdx"], &["vhd-new", "x.vhdx", "--what"], &["vhd-convert", "x.vhdx"]] {
+            let args: Vec<String> = short.iter().map(|a| a.to_string()).collect();
+            assert_eq!(run(&args).unwrap_err(), USAGE, "{short:?}");
+        }
+    }
+}
+
+#[cfg(all(test, feature = "fake-platform"))]
+mod machine_commands {
+    use super::super::lifecycle_tests::{env, Env};
+    use super::*;
+
+    fn hcs(line: &[&str]) -> Result<Value, String> {
+        run(&line.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    /// `hcs <action> <root> <name> <more>...`
+    fn on(env: &Env, action: &str, name: &str, more: &[&str]) -> Result<Value, String> {
+        hcs(&[&[action, env.root.to_str().unwrap(), name], more].concat())
+    }
+
+    #[test]
+    fn a_machine_is_started_paused_changed_and_deleted() {
+        let env = env();
+        let m = env.machine("m1", true);
+        assert_eq!(on(&env, "state", "m1", &[]).unwrap(), json!({ "name": "m1", "state": "Off" }));
+        assert_eq!(on(&env, "props", "m1", &[]).unwrap_err(), "m1 is off");
+        let started = on(&env, "start", "m1", &[]).unwrap();
+        assert_eq!((&started["started"], &started["isolated"]), (&json!(true), &json!(true)));
+        assert_eq!(on(&env, "pause", "m1", &[]).unwrap(), json!({ "paused": true }));
+        let listed = hcs(&["list", env.root.to_str().unwrap()]).unwrap();
+        assert_eq!((&listed["machines"][0]["name"], &listed["machines"][0]["running"], &listed["machines"][0]["paused"]), (&json!("m1"), &json!(true), &json!(true)));
+        assert_eq!(on(&env, "resume", "m1", &[]).unwrap(), json!({ "paused": false }));
+        assert_eq!(on(&env, "state", "m1", &[]).unwrap()["state"], "Running");
+
+        // Refused before the options are read, and before any file is.
+        assert_eq!(on(&env, "set", "m1", &["--what"]).unwrap_err(), "m1 is running; its settings change with it off");
+        assert_eq!(on(&env, "repair-off", "m1", &[]).unwrap_err(), "m1 is running; its boot configuration changes with it off");
+        assert_eq!(on(&env, "write", "m1", &[]).unwrap_err(), "m1 is running; offline writes need it off");
+
+        assert_eq!(on(&env, "off", "m1", &[]).unwrap(), json!({ "off": true }));
+        let set = on(&env, "set", "m1", &["--memory-mb", "2048", "--cpus", "1", "--gpu", "none", "--isolated", "false"]).unwrap();
+        assert_eq!(set, env.load("m1").to_json());
+        let now = env.load("m1");
+        assert_eq!((now.memory_mb, now.cpus, now.gpu.as_deref(), now.isolated), (2048, 1, Some(NO_GPU), false));
+        assert_eq!(on(&env, "delete", "m1", &[]).unwrap(), json!({ "deleted": true }));
+        assert!(!m.dir.exists());
+        assert_eq!(hcs(&["list", env.root.to_str().unwrap()]).unwrap(), json!({ "machines": [] }));
+    }
+
+    #[test]
+    fn wrong_options_change_nothing() {
+        let env = env();
+        let m = env.machine("m1", true);
+        for more in [&["--memory-mb", "2048", "--what"][..], &["--cpus"]] {
+            assert_eq!(on(&env, "set", "m1", more).unwrap_err(), USAGE);
+        }
+        assert_eq!(on(&env, "set", "m1", &["--memory-mb", "lots"]).unwrap_err(), "memory must be MB");
+        assert_eq!(on(&env, "set", "m1", &["--isolated", "maybe"]).unwrap_err(), "--isolated is true or false, not maybe");
+        assert_eq!(env.load("m1").to_json(), m.to_json());
+
+        assert_eq!(on(&env, "create", "m2", &["layer.vhdx", "much", "2"]).unwrap_err(), "memoryMB must be a number");
+        assert_eq!(on(&env, "create", "m2", &["layer.vhdx", "2048", "some"]).unwrap_err(), "cpus must be a number");
+        assert_eq!(on(&env, "create", "m2", &["layer.vhdx", "2048", "2", "--what"]).unwrap_err(), USAGE);
+        assert!(!env.root.join("m2").exists());
+        assert_eq!(on(&env, "what", "m1", &[]).unwrap_err(), USAGE);
+        assert_eq!(on(&env, "rename", "m1", &[]).unwrap_err(), USAGE);
     }
 }

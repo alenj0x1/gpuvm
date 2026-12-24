@@ -726,3 +726,101 @@ mod agent_templates {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[cfg(all(test, feature = "fake-platform"))]
+mod layers {
+    use super::*;
+    use crate::hcs::fake_platform as fake;
+
+    struct Env {
+        root: std::path::PathBuf,
+        dir: std::path::PathBuf,
+        _fake: fake::Fake,
+    }
+
+    // A template with one layer. Its Windows account isn't known, so an update stops before it makes a copy.
+    fn env() -> Env {
+        let fake = fake::install();
+        let root = fake.dir.join("machines");
+        let dir = root.join(".templates").join("tpl");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tpl.vhdx"), b"layer").unwrap();
+        state::write(&dir.join("template.json"), &json!({ "streaming": { "provider": "sunshine" }, "layers": ["tpl.vhdx"] })).unwrap();
+        Env { root, dir, _fake: fake }
+    }
+
+    impl Env {
+        fn machine(&self, name: &str, parent: &Path) -> machine::Machine {
+            let dir = self.root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("disk.vhdx"), b"disk").unwrap();
+            fake::set_disk_parent(&dir.join("disk.vhdx"), parent);
+            let m = machine::Machine { name: name.into(), dir, memory_mb: 4096, cpus: 2, mac: "00-15-5D-01-02-03".into(), gpu: None, services: Vec::new(), isolated: true,
+                ip: None, endpoint: None, vm_id: None, system: Some(machine::new_system_id()), disks: Vec::new(), repair_off: false };
+            m.save().unwrap();
+            m
+        }
+
+        fn update(&self) -> (String, String) {
+            let t = templates::read(&self.root, "tpl").unwrap();
+            let id = json!(1);
+            let mut out = Vec::new();
+            let e = add_layer(&self.root, &t, &Map::new(), &mut Ctx::new(&id, &mut out)).unwrap_err();
+            (e, String::from_utf8_lossy(&out).into_owned())
+        }
+
+        fn failure(&self) -> String {
+            failure(&self.dir).expect("the failure is recorded").1
+        }
+    }
+
+    #[test]
+    fn an_update_that_fails_leaves_the_template_as_it_was_and_says_why() {
+        let env = env();
+        // What an update that was cut short left: its disk half made, and one in place but never listed.
+        std::fs::write(env.dir.join("tpl.1.vhdx"), b"unlisted").unwrap();
+        set_read_only(&env.dir.join("tpl.1.vhdx"), true);
+        std::fs::write(env.dir.join("tpl.1.building.vhdx"), b"half").unwrap();
+        state::write(&env.dir.join("updating.json"), &json!({ "pid": std::process::id(), "startedAt": "2020-01-01T00:00:00Z", "copy": "tpl-update" })).unwrap();
+        let before = std::fs::read(env.dir.join("template.json")).unwrap();
+        let (e, said) = env.update();
+        assert_eq!(e, "GpuVM doesn't know the Windows account of the template 'tpl', so it can't update it.");
+        assert_eq!(env.failure(), e);
+        assert_eq!(said, "", "nothing was started");
+        assert_eq!(std::fs::read(env.dir.join("template.json")).unwrap(), before);
+        let mut left: Vec<String> = std::fs::read_dir(&env.dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["template.json", "tpl.vhdx", "update-failed.json"]);
+    }
+
+    #[test]
+    fn a_machine_with_the_copys_name_that_isnt_an_update_is_left_alone() {
+        let env = env();
+        let mut meta = js::read(&env.dir.join("template.json")).unwrap();
+        meta["guest"] = json!({ "user": "someone" });
+        state::write(&env.dir.join("template.json"), &meta).unwrap();
+        let m = env.machine("tpl-update", &env.dir.join("tpl.vhdx"));
+        for saved in [None, Some(json!({ "name": "tpl-update" })), Some(json!({ "templateUpdate": { "template": "other", "run": "x" } }))] {
+            if let Some(saved) = saved {
+                state::save(&env.root, "tpl-update", &saved).unwrap();
+            }
+            let (e, _) = env.update();
+            assert_eq!(e, "A machine called 'tpl-update' exists and isn't an update of 'tpl'; rename it so the template can be updated.");
+            assert_eq!(env.failure(), e);
+            assert!(m.disk().exists() && machine::load(&env.root, "tpl-update").is_ok());
+            assert!(!env.dir.join("updating.json").exists());
+        }
+    }
+
+    #[test]
+    fn a_second_update_of_a_template_touches_nothing_of_the_first() {
+        let env = env();
+        let mark = json!({ "pid": std::process::id(), "startedAt": time::utc_iso(std::time::SystemTime::now()), "copy": "tpl-update", "run": "first" });
+        state::write(&env.dir.join("updating.json"), &mark).unwrap();
+        std::fs::write(env.dir.join("tpl.1.building.vhdx"), b"the first's").unwrap();
+        assert_eq!(env.update().0, "The template 'tpl' is already being updated.");
+        assert_eq!(js::read(&env.dir.join("updating.json")).unwrap(), mark);
+        assert!(env.dir.join("tpl.1.building.vhdx").exists());
+        assert!(!env.dir.join("update-failed.json").exists());
+    }
+}

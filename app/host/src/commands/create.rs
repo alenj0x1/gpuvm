@@ -976,6 +976,28 @@ mod tests {
         let _ = std::process::Command::new(paths::system_exe("cmd.exe")).args(["/c", "rmdir", "/s", "/q"]).arg(&base).output();
     }
 
+    // Everything here is refused before the machines' folder is looked at.
+    #[test]
+    fn what_a_new_machine_asks_for_is_checked_in_order() {
+        let refused = |args: Value| {
+            let Value::Object(args) = args else { unreachable!() };
+            let id = Value::Null;
+            let mut out = Vec::new();
+            let e = create(&args, &mut Ctx::new(&id, &mut out)).unwrap_err();
+            assert!(out.is_empty(), "{e}");
+            e
+        };
+        assert_eq!(refused(json!({ "Name": "a b", "Other": 1 })), "Argument not allowed: Other");
+        assert!(refused(json!({ "Name": "a b", "Template": "c d" })).contains("parameter 'Name'"));
+        assert!(refused(json!({ "Name": "a", "Template": "c d", "Use": "x" })).contains("parameter 'Template'"));
+        assert!(refused(json!({ "Name": "a", "Use": "x", "AgentUser": "x" })).contains("parameter 'Use'"));
+        assert!(refused(json!({ "Name": "a", "AgentUser": "x", "Gpu": 1 })).contains("parameter 'AgentUser'"));
+        assert!(refused(json!({ "Name": "a", "Gpu": 1, "ForAgent": true })).contains("parameter 'Gpu'"));
+        assert_eq!(refused(json!({ "Name": "a", "ForAgent": true, "Disposable": true })), "An agent session only makes copies of a template made for agents.");
+        assert_eq!(refused(json!({ "Disposable": true })), "A disposable machine is made from a template (-Template).");
+        assert_eq!(refused(json!({ "Template": "t" })), "Choose a name for the machine (-Name).");
+    }
+
     #[test]
     fn a_copy_keeps_the_templates_memory_and_processors_unless_the_override_names_them() {
         let meta = json!({ "config": { "vm": { "memoryGB": 6, "cpu": { "count": 4 } }, "guest": { "user": "t" } }, "sizeGB": 64.0 });
