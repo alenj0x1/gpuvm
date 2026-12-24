@@ -2,21 +2,18 @@
 
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 
-use crate::win::wide_path;
+use crate::win::{failed, last_code, sid_text, wide_path, Local, SecurityDescriptor};
 
 const ACCESS_ALLOWED_ACE_TYPE: u32 = 0;
 
 pub fn copy_allow_entries(from: &Path, to: &Path) -> Result<(), String> {
+    let source = SecurityDescriptor::of_file(from, DACL_SECURITY_INFORMATION).map_err(|r| format!("{}: security read failed ({r})", from.display()))?;
+    let src_acl = source.dacl();
     unsafe {
-        let (mut src_acl, mut src_sd) = (std::ptr::null_mut(), std::ptr::null_mut());
-        let r = GetNamedSecurityInfoW(wide_path(from).as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut src_acl, std::ptr::null_mut(), &mut src_sd);
-        if r != ERROR_SUCCESS {
-            return Err(format!("{}: security read failed ({r})", from.display()));
-        }
         let mut entries: Vec<EXPLICIT_ACCESS_W> = Vec::new();
         if !src_acl.is_null() {
             for i in 0..(*src_acl).AceCount as u32 {
@@ -43,30 +40,17 @@ pub fn copy_allow_entries(from: &Path, to: &Path) -> Result<(), String> {
                 });
             }
         }
-        let result = (|| {
-            if entries.is_empty() {
-                return Ok(());
-            }
-            let (mut dst_acl, mut dst_sd) = (std::ptr::null_mut(), std::ptr::null_mut());
-            let target = wide_path(to);
-            let r = GetNamedSecurityInfoW(target.as_ptr(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), &mut dst_acl, std::ptr::null_mut(), &mut dst_sd);
-            if r != ERROR_SUCCESS {
-                return Err(format!("{}: security read failed ({r})", to.display()));
-            }
-            let mut merged = std::ptr::null_mut();
-            let r = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dst_acl, &mut merged);
-            let out = if r != ERROR_SUCCESS {
-                Err(format!("{}: entries not merged ({r})", to.display()))
-            } else {
-                let r = SetNamedSecurityInfoW(target.as_ptr() as *mut u16, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), merged, std::ptr::null());
-                LocalFree(merged as _);
-                if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{}: security write failed ({r})", to.display())) }
-            };
-            LocalFree(dst_sd);
-            out
-        })();
-        LocalFree(src_sd);
-        result
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let target = SecurityDescriptor::of_file(to, DACL_SECURITY_INFORMATION).map_err(|r| format!("{}: security read failed ({r})", to.display()))?;
+        let mut merged = Local::default();
+        let r = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), target.dacl(), merged.out());
+        if r != ERROR_SUCCESS {
+            return Err(format!("{}: entries not merged ({r})", to.display()));
+        }
+        let r = SetNamedSecurityInfoW(wide_path(to).as_ptr() as *mut u16, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, std::ptr::null_mut(), std::ptr::null_mut(), merged.as_ptr(), std::ptr::null());
+        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{}: security write failed ({r})", to.display())) }
     }
 }
 
@@ -75,28 +59,19 @@ const ADMIN_SIDS: &[&str] = &["S-1-5-32-544", "S-1-5-18"];
 const WRITE_RIGHTS: u32 = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x1000_0000 | 0x4000_0000;
 const ROOT_SDDL: &str = "O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)";
 
-fn sid_text(sid: PSID) -> String {
-    let mut s = std::ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(sid, &mut s) } == 0 {
-        return String::new();
-    }
-    let len = (0..).take_while(|&i| unsafe { *s.add(i) } != 0).count();
-    let out = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s, len) });
-    unsafe { LocalFree(s as _) };
-    out
+fn admins_own(sd: &SecurityDescriptor) -> bool {
+    sd.owner_sid().is_some_and(|sid| ADMIN_SIDS.contains(&sid.as_str()))
 }
 
 // Owned by Administrators or SYSTEM, protected, and nobody else may write.
 fn root_acl_ok(path: &Path) -> bool {
+    let Ok(sd) = SecurityDescriptor::of_file(path, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION) else { return false };
+    let dacl = sd.dacl();
     unsafe {
-        let (mut owner, mut dacl, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        if GetNamedSecurityInfoW(wide_path(path).as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), &mut dacl, std::ptr::null_mut(), &mut sd) != ERROR_SUCCESS {
-            return false;
-        }
         let mut control = 0u16;
         let mut revision = 0u32;
-        GetSecurityDescriptorControl(sd, &mut control, &mut revision);
-        let mut ok = ADMIN_SIDS.contains(&sid_text(owner).as_str()) && control & SE_DACL_PROTECTED != 0 && !dacl.is_null();
+        GetSecurityDescriptorControl(sd.as_ptr(), &mut control, &mut revision);
+        let mut ok = admins_own(&sd) && control & SE_DACL_PROTECTED != 0 && !dacl.is_null();
         if ok {
             for i in 0..(*dacl).AceCount as u32 {
                 let mut ace = std::ptr::null_mut();
@@ -108,13 +83,12 @@ fn root_acl_ok(path: &Path) -> bool {
                     continue;
                 }
                 let allowed = &*(ace as *const ACCESS_ALLOWED_ACE);
-                let sid = sid_text(std::ptr::addr_of!(allowed.SidStart) as PSID);
+                let sid = sid_text(std::ptr::addr_of!(allowed.SidStart) as PSID).unwrap_or_default();
                 if !ADMIN_SIDS.contains(&sid.as_str()) && allowed.Mask & WRITE_RIGHTS != 0 {
                     ok = false;
                 }
             }
         }
-        LocalFree(sd);
         ok
     }
 }
@@ -128,21 +102,8 @@ pub fn protect_shared(path: &Path) -> Result<(), String> {
     }).map_err(|e| format!("{}: {e}", path.display()))? {
         return Err(format!("{} is a link; GpuVM doesn't use it.", path.display()));
     }
-    unsafe {
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(crate::win::wide(ROOT_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
-            return Err(format!("Couldn't set the permissions of {}.", path.display()));
-        }
-        let (mut dacl, mut present, mut defaulted) = (std::ptr::null_mut(), 0, 0);
-        GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted);
-        let r = SetNamedSecurityInfoW(wide_path(path).as_ptr() as *mut u16, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null());
-        LocalFree(sd);
-        if r != ERROR_SUCCESS {
-            return Err(format!("Couldn't set the permissions of {}.", path.display()));
-        }
-    }
-    Ok(())
+    let done = SecurityDescriptor::from_sddl(ROOT_SDDL).is_ok_and(|sd| sd.apply_to(path, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION).is_ok());
+    if done { Ok(()) } else { Err(format!("Couldn't set the permissions of {}.", path.display())) }
 }
 
 fn is_link(meta: &std::fs::Metadata) -> bool {
@@ -154,20 +115,13 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 // something already has the name.
 fn create_protected(path: &Path) -> Result<bool, String> {
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-    unsafe {
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(crate::win::wide(ROOT_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
-            return Err(crate::win::last_error("SDDL"));
-        }
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-        let ok = CreateDirectoryW(wide_path(path).as_ptr(), &sa);
-        let code = windows_sys::Win32::Foundation::GetLastError();
-        LocalFree(sd);
-        match (ok, code) {
-            (0, 183) => Ok(false),
-            (0, _) => Err(format!("{}: Windows error {code}", path.display())),
-            _ => Ok(true),
-        }
+    let sd = SecurityDescriptor::from_sddl(ROOT_SDDL).map_err(|e| failed("SDDL", &e))?;
+    if unsafe { CreateDirectoryW(wide_path(path).as_ptr(), sd.attributes().as_ptr()) } != 0 {
+        return Ok(true);
+    }
+    match last_code() {
+        183 => Ok(false),
+        code => Err(format!("{}: Windows error {code}", path.display())),
     }
 }
 
@@ -235,15 +189,7 @@ fn privileges() {
 }
 
 fn owned_by_admins(path: &Path) -> bool {
-    unsafe {
-        let (mut owner, mut sd) = (std::ptr::null_mut(), std::ptr::null_mut());
-        if GetNamedSecurityInfoW(wide_path(path).as_ptr(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) != ERROR_SUCCESS {
-            return false;
-        }
-        let ok = ADMIN_SIDS.contains(&sid_text(owner).as_str());
-        LocalFree(sd);
-        ok
-    }
+    SecurityDescriptor::of_file(path, OWNER_SECURITY_INFORMATION).is_ok_and(|sd| admins_own(&sd))
 }
 
 // Links are removed and entries someone else owns are moved to a folder beside the root; the mount folder holds
@@ -280,21 +226,12 @@ fn sweep(root: &Path, dir: &Path, aside: &mut Option<std::path::PathBuf>) -> Res
     Ok(())
 }
 
+const OWNER_AND_ACCESS: OBJECT_SECURITY_INFORMATION = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+
 // Owner Administrators and the protected Administrators + SYSTEM permissions, on this folder only.
 fn take_back(path: &Path) -> Result<(), String> {
-    unsafe {
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(crate::win::wide(ROOT_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
-            return Err(crate::win::last_error("SDDL"));
-        }
-        let (mut owner, mut dacl, mut d1, mut d2, mut present) = (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0);
-        GetSecurityDescriptorOwner(sd, &mut owner, &mut d1);
-        GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut d2);
-        let r = SetNamedSecurityInfoW(wide_path(path).as_ptr() as *mut u16, SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, owner, std::ptr::null_mut(), dacl, std::ptr::null());
-        LocalFree(sd);
-        if r == ERROR_SUCCESS { Ok(()) } else { Err(format!("{}: Windows error {r}", path.display())) }
-    }
+    let sd = SecurityDescriptor::from_sddl(ROOT_SDDL).map_err(|e| failed("SDDL", &e))?;
+    sd.apply_to(path, OWNER_AND_ACCESS).map_err(|r| format!("{}: Windows error {r}", path.display()))
 }
 
 // Whether a data folder can be trusted as it is: what a worker checks before it reads or writes there.
@@ -316,20 +253,9 @@ pub fn init_root(path: &Path) -> Result<(), String> {
     if root_acl_ok(path) {
         return Ok(());
     }
-    unsafe {
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(crate::win::wide(ROOT_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
-            return Err(format!("Couldn't restrict the permissions of {shown}."));
-        }
-        let (mut owner, mut dacl, mut d1, mut d2, mut present) = (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0);
-        GetSecurityDescriptorOwner(sd, &mut owner, &mut d1);
-        GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut d2);
-        let r = SetNamedSecurityInfoW(wide_path(path).as_ptr() as *mut u16, SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, owner, std::ptr::null_mut(), dacl, std::ptr::null());
-        LocalFree(sd);
-        if r != ERROR_SUCCESS {
-            return Err(format!("Couldn't take back ownership of {shown} for Administrators."));
-        }
+    let sd = SecurityDescriptor::from_sddl(ROOT_SDDL).map_err(|_| format!("Couldn't restrict the permissions of {shown}."))?;
+    if sd.apply_to(path, OWNER_AND_ACCESS).is_err() {
+        return Err(format!("Couldn't take back ownership of {shown} for Administrators."));
     }
     if !root_acl_ok(path) {
         return Err(format!("Couldn't restrict the permissions of {shown}."));
@@ -375,29 +301,15 @@ mod tests {
 
     fn set_sddl(path: &Path, sddl: &str) {
         let _ = crate::win::enable_privilege("SeRestorePrivilege");
-        unsafe {
-            let mut sd = std::ptr::null_mut();
-            assert!(ConvertStringSecurityDescriptorToSecurityDescriptorW(crate::win::wide(sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) != 0);
-            let (mut owner, mut dacl, mut d1, mut d2, mut present) = (std::ptr::null_mut(), std::ptr::null_mut(), 0, 0, 0);
-            GetSecurityDescriptorOwner(sd, &mut owner, &mut d1);
-            GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut d2);
-            let r = SetNamedSecurityInfoW(wide_path(path).as_ptr() as *mut u16, SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION, owner, std::ptr::null_mut(), dacl, std::ptr::null());
-            LocalFree(sd);
-            assert_eq!(r, ERROR_SUCCESS, "{}", path.display());
-        }
+        let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
+        assert_eq!(SecurityDescriptor::from_sddl(sddl).unwrap().apply_to(path, info), Ok(()), "{}", path.display());
     }
 
     // Only the owner: files a test makes take the shell's default owner (the user's own account from some shells).
     fn set_owner(path: &Path, sid: &str) {
         let _ = crate::win::enable_privilege("SeRestorePrivilege");
-        unsafe {
-            let mut psid = std::ptr::null_mut();
-            assert!(ConvertStringSidToSidW(crate::win::wide(sid).as_ptr(), &mut psid) != 0);
-            let r = SetNamedSecurityInfoW(wide_path(path).as_ptr() as *mut u16, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, psid, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
-            LocalFree(psid);
-            assert_eq!(r, ERROR_SUCCESS, "{}", path.display());
-        }
+        let sd = SecurityDescriptor::from_sddl(&format!("O:{sid}")).unwrap();
+        assert_eq!(sd.apply_to(path, OWNER_SECURITY_INFORMATION), Ok(()), "{}", path.display());
     }
 
     fn junction(link: &Path, target: &Path) -> bool {

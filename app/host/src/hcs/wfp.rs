@@ -13,7 +13,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Networking::WinSock::AF_INET;
 
-use crate::win::wide;
+use crate::win::{failed, last_error, wide, SecurityDescriptor};
 
 /// GpuVM's sublayer: the highest weight a sublayer can have, and hard blocks (the action right cleared), so a permit
 /// another provider adds (a VPN client, for example) does not override them; the viewer's sublayer (viewer_net.rs)
@@ -43,22 +43,16 @@ const LOCK_ACCESS: u32 = 0x0010_0001;
 
 impl HostLock {
     pub fn take() -> Result<HostLock, String> {
-        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
         use windows_sys::Win32::System::Threading::{CreateMutexExW, WaitForSingleObject};
         let name = wide(r"Global\GpuVMIsolatedNetworks");
         // Made by the service (SYSTEM) or an administrator's worker, whichever comes first: SYSTEM's default DACL gave
         // the worker only read access, and asking for every right failed. Both get full access, and only the rights
         // waiting and releasing need are asked for.
-        let mut sd = std::ptr::null_mut();
-        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(LOCK_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-            return Err(crate::win::last_error("the isolated networks' lock"));
+        let sd = SecurityDescriptor::from_sddl(LOCK_SDDL).map_err(|e| failed("the isolated networks' lock", &e))?;
+        let h = unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) };
+        if h.is_null() {
+            return Err(last_error("couldn't create the isolated networks' lock"));
         }
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-        let h = unsafe { CreateMutexExW(&sa, name.as_ptr(), 0, LOCK_ACCESS) };
-        let made = if h.is_null() { Err(crate::win::last_error("couldn't create the isolated networks' lock")) } else { Ok(()) };
-        unsafe { windows_sys::Win32::Foundation::LocalFree(sd) };
-        made?;
         // WAIT_OBJECT_0 or WAIT_ABANDONED (a holder that died): either way this process holds it now.
         match unsafe { WaitForSingleObject(h, 120_000) } {
             0 | 0x80 => Ok(HostLock(h)),
@@ -949,14 +943,10 @@ mod tests {
     #[test]
     #[ignore]
     fn lab_lock_opens_under_a_system_dacl() {
-        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
         use windows_sys::Win32::System::Threading::{CreateMutexExW, CreateMutexW, ReleaseMutex, WaitForSingleObject};
         let name = wide(&format!(r"Global\GpuVMLab088Lock{}", std::process::id()));
-        let mut sd = std::ptr::null_mut();
-        assert_ne!(unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide("D:P(A;;GA;;;SY)(A;;GRGX;;;BA)").as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) }, 0);
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-        let first = unsafe { CreateMutexExW(&sa, name.as_ptr(), 0, LOCK_ACCESS) };
+        let sd = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GRGX;;;BA)").unwrap();
+        let first = unsafe { CreateMutexExW(sd.attributes().as_ptr(), name.as_ptr(), 0, LOCK_ACCESS) };
         assert!(!first.is_null(), "{}", crate::win::last_error("create"));
         let old = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         println!("old way: {}", if old.is_null() { crate::win::last_error("open") } else { "opened".into() });
@@ -968,7 +958,6 @@ mod tests {
         unsafe {
             windows_sys::Win32::Foundation::CloseHandle(new);
             windows_sys::Win32::Foundation::CloseHandle(first);
-            windows_sys::Win32::Foundation::LocalFree(sd);
         }
     }
 

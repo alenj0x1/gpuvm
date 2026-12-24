@@ -7,14 +7,12 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Authorization::*;
-use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Pipes::*;
 
 use crate::agent;
 use crate::server::log;
-use crate::win::{last_error, wide, Handle};
+use crate::win::{failed, last_code, last_error, wide, Handle, SecurityDescriptor};
 
 pub const PIPE: &str = r"\\.\pipe\gpuvm-agent";
 const MAX_LINE: u64 = 24 << 20;
@@ -51,20 +49,20 @@ fn handle(pipe: HANDLE) {
 }
 
 pub fn serve() {
-    let sddl = "D:P(A;;GA;;;SY)(A;;GA;;;BA)";
-    let mut sd = std::ptr::null_mut();
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-        log(&last_error("agent pipe SDDL"));
-        return;
-    }
-    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+    let sd = match SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)") {
+        Ok(sd) => sd,
+        Err(e) => {
+            log(&failed("agent pipe SDDL", &e));
+            return;
+        }
+    };
     let name = wide(PIPE);
     let mut first = true;
     loop {
         let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
         let pipe = unsafe {
             CreateNamedPipeW(name.as_ptr(), open, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &sa)
+                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, sd.attributes().as_ptr())
         };
         if pipe == INVALID_HANDLE_VALUE {
             log(&last_error("CreateNamedPipeW gpuvm-agent"));
@@ -72,7 +70,7 @@ pub fn serve() {
             continue;
         }
         first = false;
-        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || last_code() == ERROR_PIPE_CONNECTED;
         let pipe = Handle(pipe);
         if !connected {
             continue;

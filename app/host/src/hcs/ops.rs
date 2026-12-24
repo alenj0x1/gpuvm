@@ -2,9 +2,9 @@ use std::fmt;
 use std::path::Path;
 
 use serde_json::Value;
-use windows_sys::core::{GUID, PWSTR};
+use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
-use windows_sys::Win32::Foundation::{LocalFree, HCS_E_OPERATION_TIMEOUT, HCS_E_SYSTEM_NOT_FOUND};
+use windows_sys::Win32::Foundation::{HCS_E_OPERATION_TIMEOUT, HCS_E_SYSTEM_NOT_FOUND};
 use windows_sys::Win32::System::HostComputeSystem::{HCS_OPERATION, HCS_SYSTEM};
 
 use super::platform::{
@@ -13,7 +13,7 @@ use super::platform::{
     HcsResumeComputeSystem, HcsRevokeVmAccess, HcsShutDownComputeSystem, HcsStartComputeSystem, HcsTerminateComputeSystem, HcsWaitForOperationResult,
 };
 
-use crate::win::{wide, wide_path};
+use crate::win::{wide, wide_path, LocalText};
 
 #[derive(Debug)]
 pub struct HcsError {
@@ -37,18 +37,6 @@ fn check(hr: i32, what: &str) -> Result<()> {
     if hr < 0 { Err(HcsError { hr, detail: what.into() }) } else { Ok(()) }
 }
 
-fn take(p: PWSTR) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    unsafe {
-        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
-        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
-        LocalFree(p.cast());
-        s
-    }
-}
-
 // HCS reports failures as a JSON document; only its message is worth keeping.
 fn error_message(doc: &str) -> String {
     match serde_json::from_str::<Value>(doc) {
@@ -68,9 +56,9 @@ impl Operation {
     fn run(what: &str, call: impl FnOnce(HCS_OPERATION) -> i32, timeout_ms: u32) -> Result<String> {
         let op = Self::new()?;
         let hr = call(op.0);
-        let mut doc: PWSTR = std::ptr::null_mut();
-        let waited = if hr >= 0 { unsafe { HcsWaitForOperationResult(op.0, timeout_ms, &mut doc) } } else { hr };
-        let text = take(doc);
+        let mut doc = LocalText::default();
+        let waited = if hr >= 0 { unsafe { HcsWaitForOperationResult(op.0, timeout_ms, doc.out()) } } else { hr };
+        let text = doc.text();
         if waited < 0 {
             let detail = if waited == HCS_E_OPERATION_TIMEOUT {
                 format!("{what}: no answer in {} s", timeout_ms / 1000)

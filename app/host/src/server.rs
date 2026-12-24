@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Environment::*;
@@ -806,12 +805,10 @@ pub fn serve() {
     crate::password_watch::start();
     // SYSTEM and Administrators: full access. Users signed in at this PC: read and write only. Network: denied.
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{CLIENT_ACCESS:08x};;;IU)(D;;GA;;;NU)");
-    let mut sd = std::ptr::null_mut();
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(&sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-        log(&last_error("SDDL"));
-        std::process::exit(1);
-    }
-    let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+    let sd = SecurityDescriptor::from_sddl(&sddl).unwrap_or_else(|e| {
+        log(&failed("SDDL", &e));
+        std::process::exit(1)
+    });
     let name = wide(PIPE);
     let mut first = true;
     loop {
@@ -819,7 +816,7 @@ pub fn serve() {
         let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
         let pipe = unsafe {
             CreateNamedPipeW(name.as_ptr(), open, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &sa)
+                PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, sd.attributes().as_ptr())
         };
         if pipe == INVALID_HANDLE_VALUE {
             log(&last_error("CreateNamedPipeW"));
@@ -830,7 +827,7 @@ pub fn serve() {
             continue;
         }
         first = false;
-        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || last_code() == ERROR_PIPE_CONNECTED;
         let pipe = Handle(pipe);
         if !connected {
             continue;

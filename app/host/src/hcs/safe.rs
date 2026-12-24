@@ -7,20 +7,13 @@ use std::path::{Component, Path};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::*;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use crate::win::wide;
+use crate::win::{wide, Handle, SecurityDescriptor};
 
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
-
-struct Handle(HANDLE);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
-    }
-}
 
 fn attributes(h: HANDLE) -> Result<u32, String> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
@@ -62,10 +55,10 @@ enum Open {
 }
 
 fn open_child(parent: &Handle, name: &str, how: Open, secure: bool) -> Result<Handle, String> {
-    open_child_sd(parent, name, how, secure, std::ptr::null())
+    open_child_sd(parent, name, how, secure, None)
 }
 
-fn open_child_sd(parent: &Handle, name: &str, how: Open, secure: bool, sd: *const core::ffi::c_void) -> Result<Handle, String> {
+fn open_child_sd(parent: &Handle, name: &str, how: Open, secure: bool, sd: Option<&SecurityDescriptor>) -> Result<Handle, String> {
     let w: Vec<u16> = name.encode_utf16().collect();
     open_child_w(parent, &w, how, secure, sd)
 }
@@ -79,7 +72,7 @@ fn plain_name(w: &[u16]) -> bool {
 
 /// Opens `name` (UTF-16, as a directory listing gives it) under `parent` without following a reparse point. Only
 /// one exception: a reparse point opened to be deleted (`raw_delete`) is the link itself, never its target.
-fn nt_open(parent: &Handle, w: &[u16], access: u32, share: u32, disposition: u32, options: u32, sd: *const core::ffi::c_void) -> Result<Handle, String> {
+fn nt_open(parent: &Handle, w: &[u16], access: u32, share: u32, disposition: u32, options: u32, sd: Option<&SecurityDescriptor>) -> Result<Handle, String> {
     nt_create(parent, w, Req { access, share, disposition, options: options | FILE_OPEN_REPARSE_POINT, attrs: FILE_ATTRIBUTE_NORMAL }, sd)
 }
 
@@ -93,7 +86,7 @@ struct Req {
 }
 
 /// NtCreateFile of one plain name relative to `parent`; follows a reparse point unless `req.options` says not to.
-fn nt_create(parent: &Handle, w: &[u16], req: Req, sd: *const core::ffi::c_void) -> Result<Handle, String> {
+fn nt_create(parent: &Handle, w: &[u16], req: Req, sd: Option<&SecurityDescriptor>) -> Result<Handle, String> {
     if !plain_name(w) {
         return Err(format!("not a plain name: {:?}", String::from_utf16_lossy(w)));
     }
@@ -103,7 +96,7 @@ fn nt_create(parent: &Handle, w: &[u16], req: Req, sd: *const core::ffi::c_void)
         RootDirectory: parent.0,
         ObjectName: &us,
         Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: sd,
+        SecurityDescriptor: sd.map_or(std::ptr::null(), |sd| sd.as_ptr().cast_const()),
         SecurityQualityOfService: std::ptr::null(),
     };
     let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
@@ -118,7 +111,7 @@ fn nt_create(parent: &Handle, w: &[u16], req: Req, sd: *const core::ffi::c_void)
     Ok(Handle(h))
 }
 
-fn open_child_w(parent: &Handle, w: &[u16], how: Open, secure: bool, sd: *const core::ffi::c_void) -> Result<Handle, String> {
+fn open_child_w(parent: &Handle, w: &[u16], how: Open, secure: bool, sd: Option<&SecurityDescriptor>) -> Result<Handle, String> {
     let name = String::from_utf16_lossy(w);
     let list = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     let (mut access, disposition, kind) = match how {
@@ -180,25 +173,13 @@ fn open_root(root: &Path) -> Result<Handle, String> {
 
 /// Sets an owner and a protected DACL from SDDL on an open handle.
 fn apply_sddl(h: &Handle, sddl: &str, what: &str) -> Result<(), String> {
-    use windows_sys::Win32::Security::Authorization::*;
-    use windows_sys::Win32::Security::*;
-    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-        return Err(format!("SDDL {sddl}: {}", std::io::Error::last_os_error()));
-    }
-    let (mut owner, mut dacl) = (std::ptr::null_mut(), std::ptr::null_mut());
-    let (mut defaulted, mut present) = (0, 0);
-    let code = unsafe {
-        GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted);
-        GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted);
-        SetSecurityInfo(h.0, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            owner, std::ptr::null_mut(), dacl, std::ptr::null())
-    };
-    unsafe { LocalFree(sd) };
-    if code != 0 {
-        return Err(format!("protect {what}: {} (Windows error {code})", std::io::Error::from_raw_os_error(code as i32)));
-    }
-    Ok(())
+    parse_sddl(sddl)?
+        .apply_to_open(h, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION)
+        .map_err(|code| format!("protect {what}: {} (Windows error {code})", std::io::Error::from_raw_os_error(code as i32)))
+}
+
+fn parse_sddl(sddl: &str) -> Result<SecurityDescriptor, String> {
+    SecurityDescriptor::from_sddl(sddl).map_err(|e| format!("SDDL {sddl}: {e}"))
 }
 
 /// Writes `bytes` to `relative` under `root` (a volume or folder of a disk a guest controls), creating folders as
@@ -215,23 +196,23 @@ pub fn write_file_protected(root: &Path, relative: &Path, bytes: &[u8], sddl: Op
     let (last, folders) = parts.split_last().unwrap();
     // What this creates in the guest's Windows is owned by its Administrators, its access inherited from the parent:
     // the host's own account means nothing in there (the agent's installer refuses folders owned by anyone else).
-    let owned = Sddl::parse("O:BA")?;
+    let owned = parse_sddl("O:BA")?;
     for (i, f) in folders.iter().enumerate() {
         let holder = sddl.is_some() && i + 1 == folders.len();
-        cur = open_child_sd(&cur, f, Open::Folder, holder, owned.0)?;
+        cur = open_child_sd(&cur, f, Open::Folder, holder, Some(&owned))?;
         if holder {
             apply_sddl(&cur, sddl.unwrap(), f)?;
         }
     }
     let Some(s) = sddl else {
-        let file = open_child_sd(&cur, last, Open::WriteFile, false, owned.0)?;
+        let file = open_child_sd(&cur, last, Open::WriteFile, false, Some(&owned))?;
         return write_all(&file, bytes, last);
     };
     // A protected file is born with its final ACL under a fresh name, then renamed over the target by handle: no one
     // can have opened it beforehand, as they could a file prepared at the target's name.
-    let sd = Sddl::parse(s)?;
+    let sd = parse_sddl(s)?;
     let temp = format!(".gpuvm-{}.tmp", crate::win::random_hex());
-    let file = open_child_sd(&cur, &temp, Open::NewFile, false, sd.0)?;
+    let file = open_child_sd(&cur, &temp, Open::NewFile, false, Some(&sd))?;
     let written = write_all(&file, bytes, last).and_then(|_| rename_by_handle(&file, &cur, last));
     if written.is_err() {
         let _ = delete_by_handle(&file);
@@ -254,23 +235,13 @@ fn existing_folder(root: &Path, relative: &Path) -> Result<(Handle, String), Str
 /// Gives an existing folder under `root` (a guest's volume) the guest's Administrators as owner, its access left as it
 /// is; nothing when it isn't there. For folders an earlier GpuVM created owned by the host's account.
 pub fn own_folder(root: &Path, relative: &Path) -> Result<(), String> {
-    use windows_sys::Win32::Security::Authorization::*;
     let (parent, name) = existing_folder(root, relative)?;
     let folder = match open_child(&parent, &name, Open::Hold, true) {
         Ok(f) => f,
         Err(e) if e.contains("0xC0000034") => return Ok(()),
         Err(e) => return Err(e),
     };
-    let sd = Sddl::parse("O:BA")?;
-    let (mut owner, mut defaulted) = (std::ptr::null_mut(), 0);
-    let code = unsafe {
-        windows_sys::Win32::Security::GetSecurityDescriptorOwner(sd.0, &mut owner, &mut defaulted);
-        SetSecurityInfo(folder.0, SE_FILE_OBJECT, windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION, owner, std::ptr::null_mut(), std::ptr::null(), std::ptr::null())
-    };
-    if code != 0 {
-        return Err(format!("owner of {name}: Windows error {code}"));
-    }
-    Ok(())
+    parse_sddl("O:BA")?.apply_to_open(&folder, OWNER_SECURITY_INFORMATION).map_err(|code| format!("owner of {name}: Windows error {code}"))
 }
 
 /// Reads a file under `root` (a guest's volume) without following links; None when it doesn't exist. At most `limit`
@@ -512,9 +483,9 @@ fn file_id(h: &Handle) -> Result<(u32, u32, u32), String> {
 fn open_source(parent: &Handle, name: &[u16], attrs: u32, folder: bool) -> Result<Option<Handle>, String> {
     let how = if folder { Open::List } else { Open::ReadFile };
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-        return open_child_w(parent, name, how, false, std::ptr::null()).map(Some);
+        return open_child_w(parent, name, how, false, None).map(Some);
     }
-    let held = nt_open(parent, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, std::ptr::null())?;
+    let held = nt_open(parent, name, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, None)?;
     if is_link_tag(reparse_tag(&held)?) {
         return Ok(None);
     }
@@ -523,7 +494,7 @@ fn open_source(parent: &Handle, name: &[u16], attrs: u32, folder: bool) -> Resul
     } else {
         Req { access: FILE_GENERIC_READ | SYNCHRONIZE, share: FILE_SHARE_READ, disposition: FILE_OPEN, options: FILE_NON_DIRECTORY_FILE, attrs: 0 }
     };
-    let h = nt_create(parent, name, req, std::ptr::null())?;
+    let h = nt_create(parent, name, req, None)?;
     if file_id(&h)? != file_id(&held)? {
         return Err(format!("{} changed while it was being copied", String::from_utf16_lossy(name)));
     }
@@ -545,10 +516,10 @@ fn set_attributes(h: &Handle, attrs: u32) -> Result<(), String> {
 /// Opens `name` under `parent` (a guest's side, never through a link) to write it whole, created with the source's
 /// attributes. Windows won't overwrite a read-only, hidden or system file (desktop.ini) otherwise, so an existing one
 /// is stripped of those first, by handle.
-fn open_target(parent: &Handle, name: &[u16], source_attrs: u32, sd: *const core::ffi::c_void) -> Result<Handle, String> {
+fn open_target(parent: &Handle, name: &[u16], source_attrs: u32, sd: Option<&SecurityDescriptor>) -> Result<Handle, String> {
     let shown = String::from_utf16_lossy(name);
     let access = FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE;
-    match nt_open(parent, name, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, FILE_NON_DIRECTORY_FILE, std::ptr::null()) {
+    match nt_open(parent, name, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, FILE_NON_DIRECTORY_FILE, None) {
         Ok(h) => {
             let attrs = attributes(h.0)?;
             if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
@@ -580,16 +551,16 @@ fn open_target(parent: &Handle, name: &[u16], source_attrs: u32, sd: *const core
 }
 
 fn copy_folder(from: &Handle, to: &Handle, copied: &mut Copied, progress: &mut dyn FnMut(u64)) -> Result<(), String> {
-    let owned = Sddl::parse("O:BA")?;
+    let owned = parse_sddl("O:BA")?;
     for (name, attrs) in entries(from)? {
         let shown = String::from_utf16_lossy(&name);
         let folder = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
         let Some(src) = open_source(from, &name, attrs, folder)? else { continue };
         if folder {
-            let dst = open_child_w(to, &name, Open::Folder, false, owned.0)?;
+            let dst = open_child_w(to, &name, Open::Folder, false, Some(&owned))?;
             copy_folder(&src, &dst, copied, progress)?;
         } else {
-            let dst = open_target(to, &name, attributes(src.0)?, owned.0)?;
+            let dst = open_target(to, &name, attributes(src.0)?, Some(&owned))?;
             copy_data(&src, &dst, &shown, copied, progress)?;
         }
     }
@@ -626,7 +597,7 @@ pub fn list(root: &Path, relative: &Path) -> Result<Option<Vec<(String, Entry)>>
 pub fn delete_link(root: &Path, relative: &Path) -> Result<(), String> {
     let (folder, name) = existing_folder(root, relative)?;
     let w: Vec<u16> = name.encode_utf16().collect();
-    let h = nt_open(&folder, &w, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, FILE_OPEN, 0, std::ptr::null())?;
+    let h = nt_open(&folder, &w, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, FILE_OPEN, 0, None)?;
     if !is_link(h.0)? {
         return Err(format!("{name} is not a link"));
     }
@@ -653,11 +624,11 @@ fn open_dir_read(path: &Path) -> Result<Handle, String> {
 /// Creates (or opens) the folders of `relative` under `root`, never through a link, and returns the last one.
 fn make_folders(root: &Path, relative: &Path, sddl: Option<&str>) -> Result<Handle, String> {
     let parts = plain_parts(relative)?;
-    let owned = Sddl::parse("O:BA")?;
+    let owned = parse_sddl("O:BA")?;
     let mut cur = open_root(root)?;
     for (i, f) in parts.iter().enumerate() {
         let last = sddl.is_some() && i + 1 == parts.len();
-        cur = open_child_sd(&cur, f, Open::Folder, last, owned.0)?;
+        cur = open_child_sd(&cur, f, Open::Folder, last, Some(&owned))?;
         if last {
             apply_sddl(&cur, sddl.unwrap(), f)?;
         }
@@ -701,9 +672,9 @@ pub fn copy_file(source: &Path, root: &Path, relative: &Path) -> Result<u64, Str
         1 => open_root(root)?,
         _ => make_folders(root, &parts[..parts.len() - 1].iter().collect::<std::path::PathBuf>(), None)?,
     };
-    let owned = Sddl::parse("O:BA")?;
+    let owned = parse_sddl("O:BA")?;
     let last = parts.last().unwrap();
-    let dst = open_target(&folder, &last.encode_utf16().collect::<Vec<_>>(), source_attrs, owned.0)?;
+    let dst = open_target(&folder, &last.encode_utf16().collect::<Vec<_>>(), source_attrs, Some(&owned))?;
     let mut copied = Copied::default();
     copy_data(&src, &dst, last, &mut copied, &mut |_| {})?;
     Ok(copied.bytes)
@@ -714,14 +685,14 @@ fn remove_contents(dir: &Handle) -> Result<(), String> {
         let shown = String::from_utf16_lossy(&name);
         if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             // The link itself goes, never what it points at.
-            let link = nt_open(dir, &name, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, FILE_OPEN, 0, std::ptr::null())?;
+            let link = nt_open(dir, &name, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, 0, FILE_OPEN, 0, None)?;
             delete_by_handle(&link).map_err(|e| format!("delete {shown}: {e}"))?;
         } else if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            let sub = open_child_w(dir, &name, Open::RemoveFolder, false, std::ptr::null())?;
+            let sub = open_child_w(dir, &name, Open::RemoveFolder, false, None)?;
             remove_contents(&sub)?;
             delete_by_handle(&sub).map_err(|e| format!("delete {shown}: {e}"))?;
         } else {
-            let f = open_child_w(dir, &name, Open::DeleteFile, false, std::ptr::null())?;
+            let f = open_child_w(dir, &name, Open::DeleteFile, false, None)?;
             delete_by_handle(&f).map_err(|e| format!("delete {shown}: {e}"))?;
         }
     }
@@ -767,25 +738,6 @@ fn open_root_read(root: &Path) -> Result<Handle, String> {
         return Err(format!("{} is a link", root.display()));
     }
     Ok(h)
-}
-
-struct Sddl(*mut core::ffi::c_void);
-
-impl Sddl {
-    fn parse(s: &str) -> Result<Self, String> {
-        use windows_sys::Win32::Security::Authorization::*;
-        let mut sd = std::ptr::null_mut();
-        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(s).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-            return Err(format!("SDDL {s}: {}", std::io::Error::last_os_error()));
-        }
-        Ok(Sddl(sd))
-    }
-}
-
-impl Drop for Sddl {
-    fn drop(&mut self) {
-        unsafe { LocalFree(self.0) };
-    }
 }
 
 fn write_all(file: &Handle, bytes: &[u8], what: &str) -> Result<(), String> {
@@ -935,10 +887,10 @@ mod tests {
         assert!(junction(&vol.join("J"), &outside));
         let dir = open_root(&vol).unwrap();
         for how in [Open::DeleteFile, Open::ReadFile, Open::WriteFile, Open::Existing] {
-            assert!(open_child_w(&dir, &w(r"J\victim.txt"), how, false, std::ptr::null()).is_err());
-            assert!(open_child_w(&dir, &w("J/victim.txt"), how, false, std::ptr::null()).is_err());
+            assert!(open_child_w(&dir, &w(r"J\victim.txt"), how, false, None).is_err());
+            assert!(open_child_w(&dir, &w("J/victim.txt"), how, false, None).is_err());
         }
-        assert!(nt_open(&dir, &w(r"J\victim.txt"), DELETE | SYNCHRONIZE, 0, FILE_OPEN, 0, std::ptr::null()).is_err());
+        assert!(nt_open(&dir, &w(r"J\victim.txt"), DELETE | SYNCHRONIZE, 0, FILE_OPEN, 0, None).is_err());
         drop(dir);
         remove_tree(&root, Path::new("vol")).unwrap();
         assert_eq!(fs::read(outside.join("victim.txt")).unwrap(), b"host");

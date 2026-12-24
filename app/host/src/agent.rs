@@ -21,7 +21,7 @@ use crate::creation::By;
 use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::hv::{self, Sock};
 use crate::server::log;
-use crate::win::wide;
+use crate::win::{failed, wide, LocalText, SecurityDescriptor};
 use crate::wire::{self, Frame, Opener, Sealer};
 
 pub const SERVICE_ID: u128 = 0x94aca5ef_a5b6_45a9_8c15_c7724a63f3da;
@@ -127,7 +127,6 @@ pub fn id_of(name: &str) -> Option<String> {
 
 // Written as SYSTEM with its final SYSTEM-only ACL, then renamed over the old one: never readable by anyone else.
 fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
-    use windows_sys::Win32::Security::Authorization::*;
     use windows_sys::Win32::Storage::FileSystem::*;
     if secret.len() != 32 {
         return Err("the secret must be 32 bytes".into());
@@ -144,20 +143,14 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
     }
     let protected = unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec();
     unsafe { LocalFree(output.pbData.cast()) };
-    let mut sd = std::ptr::null_mut();
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide("O:SYD:P(A;;FA;;;SY)").as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-        return Err(crate::win::last_error("SDDL"));
-    }
-    let sa = windows_sys::Win32::Security::SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+    let sd = SecurityDescriptor::from_sddl("O:SYD:P(A;;FA;;;SY)").map_err(|e| failed("SDDL", &e))?;
     let temp = dir.join("secret.new");
     let _ = std::fs::remove_file(&temp);
     let h = unsafe {
-        CreateFileW(crate::win::wide_path(&temp).as_ptr(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())
+        CreateFileW(crate::win::wide_path(&temp).as_ptr(), GENERIC_WRITE, 0, sd.attributes().as_ptr(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, std::ptr::null_mut())
     };
-    let error = (h == INVALID_HANDLE_VALUE).then(|| crate::win::last_error("CreateFileW secret"));
-    unsafe { LocalFree(sd) };
-    if let Some(e) = error {
-        return Err(e);
+    if h == INVALID_HANDLE_VALUE {
+        return Err(crate::win::last_error("CreateFileW secret"));
     }
     let mut file = unsafe { <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(h) };
     let written = file.write_all(&protected).and_then(|_| file.sync_all());
@@ -175,29 +168,16 @@ fn store_secret(vm_id: &str, secret: &[u8]) -> Result<(), String> {
 /// Registers an agent the host itself installed (HCS machines get theirs written into their disk): the folder
 /// `agents\<vmid>` with a protected SYSTEM + Administrators ACL, the DPAPI-protected secret and `agent.json`.
 pub fn register_installed(vm_id: &str, name: &str, folder: &Path, secret: &[u8]) -> Result<(), String> {
-    use windows_sys::Win32::Security::Authorization::*;
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION};
     if crate::hcs::net::parse_guid(vm_id).is_none() {
         return Err(format!("not a machine id: {vm_id}"));
     }
     let vm_id = vm_id.to_ascii_lowercase();
     for dir in [agents_dir(), agents_dir().join(&vm_id)] {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut sd = std::ptr::null_mut();
-        if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(wide("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)").as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0 {
-            return Err(crate::win::last_error("SDDL"));
-        }
-        let (mut present, mut defaulted) = (0, 0);
-        let mut dacl = std::ptr::null_mut();
-        unsafe { windows_sys::Win32::Security::GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
-        let code = unsafe {
-            SetNamedSecurityInfoW(crate::win::wide_path(&dir).as_ptr() as *mut u16, SE_FILE_OBJECT,
-                windows_sys::Win32::Security::DACL_SECURITY_INFORMATION | windows_sys::Win32::Security::PROTECTED_DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(), std::ptr::null_mut(), dacl, std::ptr::null())
-        };
-        unsafe { LocalFree(sd) };
-        if code != 0 {
-            return Err(format!("protect {}: Windows error {code}", dir.display()));
-        }
+        SecurityDescriptor::from_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)").map_err(|e| failed("SDDL", &e))?
+            .apply_to(&dir, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION)
+            .map_err(|code| format!("protect {}: Windows error {code}", dir.display()))?;
     }
     // The secret file is born owned by SYSTEM: an administrator running the CLI needs the restore privilege for that.
     let _ = crate::win::enable_privilege("SeRestorePrivilege");
@@ -1036,20 +1016,12 @@ fn running_vms() -> Option<Vec<String>> {
         if op.is_null() {
             None
         } else {
-            let mut doc: windows_sys::core::PWSTR = std::ptr::null_mut();
+            let mut doc = LocalText::default();
             let hr = HcsEnumerateComputeSystems(std::ptr::null(), op);
-            let hr = if hr >= 0 { HcsWaitForOperationResult(op, 5000, &mut doc) } else { hr };
+            let hr = if hr >= 0 { HcsWaitForOperationResult(op, 5000, doc.out()) } else { hr };
             HcsCloseOperation(op);
-            let text = if doc.is_null() {
-                String::new()
-            } else {
-                let len = (0..).take_while(|&i| *doc.add(i) != 0).count();
-                let s = String::from_utf16_lossy(std::slice::from_raw_parts(doc, len));
-                LocalFree(doc.cast());
-                s
-            };
             (hr >= 0).then(|| {
-                serde_json::from_str::<Value>(&text).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
+                serde_json::from_str::<Value>(&doc.text()).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default().iter()
                     .filter_map(|s| s["Id"].as_str().map(str::to_lowercase)).collect()
             })
         }

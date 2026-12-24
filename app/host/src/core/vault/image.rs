@@ -5,11 +5,10 @@ use std::path::Path;
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::Storage::Vhd::*;
 
-use crate::win::{wide, wide_path, Handle};
+use crate::win::{failed, wide, wide_path, Handle, SecurityDescriptor};
 
 /// SYSTEM, Administrators and `NT VIRTUAL MACHINE\Virtual Machines` (S-1-5-83-0): without the last one HCS can't use
 /// files on the volume (labs/083). Standard users can't open the disk device at all.
@@ -71,15 +70,11 @@ pub fn attach(path: &Path) -> Result<u32, String> {
             Err(c) => return Err(format!("open the vault {}: {} (Windows error {c})", path.display(), std::io::Error::from_raw_os_error(c as i32))),
         }
     };
+    let sd = SecurityDescriptor::from_sddl(DEVICE_SDDL).map_err(|e| failed("the vault's device descriptor", &e))?;
     unsafe {
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(DEVICE_SDDL).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) == 0 {
-            return Err(crate::win::last_error("the vault's device descriptor"));
-        }
         let mut params: ATTACH_VIRTUAL_DISK_PARAMETERS = std::mem::zeroed();
         params.Version = ATTACH_VIRTUAL_DISK_VERSION_1;
-        let code = AttachVirtualDisk(disk.0, sd, ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, &params, std::ptr::null());
-        LocalFree(sd);
+        let code = AttachVirtualDisk(disk.0, sd.as_ptr(), ATTACH_VIRTUAL_DISK_FLAG_NO_DRIVE_LETTER | ATTACH_VIRTUAL_DISK_FLAG_PERMANENT_LIFETIME, 0, &params, std::ptr::null());
         win32(code, "attach the vault")?;
     }
     match physical_number(&disk) {

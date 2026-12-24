@@ -5,12 +5,10 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject, MUTEX_MODIFY_STATE};
 
-use crate::win::wide;
+use crate::win::{wide, SecurityDescriptor};
 
 const MUTEX: &str = r"Global\GpuVM.GpuPower";
 pub const WAIT: Duration = Duration::from_secs(300);
@@ -48,11 +46,8 @@ fn mutex(name: &str) -> Option<HANDLE> {
         if !h.is_null() {
             return Some(h);
         }
-        let mut sd = std::ptr::null_mut();
-        if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)").as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) != 0 {
-            let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
-            let h = CreateMutexW(&sa, 0, name.as_ptr());
-            windows_sys::Win32::Foundation::LocalFree(sd);
+        if let Ok(sd) = SecurityDescriptor::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)") {
+            let h = CreateMutexW(sd.attributes().as_ptr(), 0, name.as_ptr());
             if !h.is_null() {
                 return Some(h);
             }

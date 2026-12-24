@@ -31,11 +31,10 @@ use std::time::Duration;
 
 use windows_sys::core::PWSTR;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
 use windows_sys::Win32::System::Services::*;
 
-use win::{last_error, wide};
+use win::{failed, last_error, wide, SecurityDescriptor};
 
 const SERVICE: &str = "GpuVM";
 
@@ -258,14 +257,11 @@ fn install() -> Result<(), String> {
     };
     unsafe { ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_FAILURE_ACTIONS, &failure as *const _ as *const c_void) };
     // Signed-in users may start and stop it (no UAC from the app), nothing more.
-    let sddl = wide("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)");
-    let mut sd = std::ptr::null_mut();
-    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) } == 0
-        || unsafe { SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, sd) } == 0
-    {
+    let sd = SecurityDescriptor::from_sddl("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWRPWPLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)")
+        .map_err(|e| failed("SetServiceObjectSecurity", &e))?;
+    if unsafe { SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, sd.as_ptr()) } == 0 {
         return Err(last_error("SetServiceObjectSecurity"));
     }
-    unsafe { LocalFree(sd) };
     agent::register_service_id()?;
     Ok(())
 }

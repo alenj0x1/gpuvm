@@ -1,11 +1,17 @@
+use std::io;
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::RemoteDesktop::*;
 use windows_sys::Win32::System::Threading::*;
+
+mod memory;
+mod security;
+
+pub use memory::{text_of, Local, LocalText};
+pub use security::{sid_text, SecurityDescriptor};
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -16,9 +22,18 @@ pub fn wide_path(p: &Path) -> Vec<u16> {
     p.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+/// The code of this thread's last Windows error. Dropping a handle or any other call in between can change it.
+pub fn last_code() -> u32 {
+    io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32
+}
+
 pub fn last_error(what: &str) -> String {
-    // SAFETY: no arguments; reads this thread's last error.
-    format!("{what} failed (error {})", unsafe { GetLastError() })
+    failed(what, &io::Error::last_os_error())
+}
+
+/// `last_error`, for an error read before something else could change it.
+pub fn failed(what: &str, e: &io::Error) -> String {
+    format!("{what} failed (error {})", e.raw_os_error().unwrap_or(0) as u32)
 }
 
 /// A kernel handle, closed when dropped.
@@ -81,20 +96,13 @@ pub fn split_arguments(text: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut n = 0;
-    // SAFETY: a NUL-terminated text; the array it returns is freed below.
-    let argv = unsafe { CommandLineToArgvW(wide(text).as_ptr(), &mut n) };
-    if argv.is_null() {
+    // SAFETY: a NUL-terminated text; the array it returns is one block for the caller to free.
+    let argv = unsafe { Local::new(CommandLineToArgvW(wide(text).as_ptr(), &mut n)) };
+    if argv.as_ptr().is_null() {
         return Vec::new();
     }
-    // SAFETY: the array has `n` NUL-terminated texts, alive until it is freed after this.
-    let out = (0..n as usize).map(|i| unsafe {
-        let p = *argv.add(i);
-        let len = (0..).take_while(|&j| *p.add(j) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
-    }).collect();
-    // SAFETY: allocated by CommandLineToArgvW and no longer used.
-    unsafe { windows_sys::Win32::Foundation::LocalFree(argv.cast()) };
-    out
+    // SAFETY: the array has `n` NUL-terminated texts, alive until it is dropped.
+    (0..n as usize).map(|i| unsafe { text_of(*argv.as_ptr().add(i)) }).collect()
 }
 
 pub fn process_token(process: HANDLE) -> Result<Handle, String> {
@@ -149,26 +157,10 @@ fn linked_token(token: HANDLE) -> Result<Handle, String> {
     Ok(Handle(unsafe { token_info(token, TokenLinkedToken)?.read::<TOKEN_LINKED_TOKEN>().LinkedToken }))
 }
 
-fn sid_text(sid: PSID) -> Result<String, String> {
-    let mut text: *mut u16 = std::ptr::null_mut();
-    // SAFETY: callers pass a SID inside a token's information, still alive; the text is freed below.
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
-        return Err(last_error("ConvertSidToStringSidW"));
-    }
-    // SAFETY: Windows gave a NUL-terminated text.
-    let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
-    // SAFETY: the same text, up to its NUL.
-    let out = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
-    // SAFETY: allocated by ConvertSidToStringSidW and no longer used.
-    unsafe { LocalFree(text.cast()) };
-    Ok(out)
-}
-
 pub fn token_sid(token: HANDLE) -> Result<String, String> {
     let info = token_info(token, TokenUser)?;
-    // SAFETY: TokenUser answers a TOKEN_USER.
-    let user = unsafe { info.read::<TOKEN_USER>() };
-    sid_text(user.User.Sid)
+    // SAFETY: TokenUser answers a TOKEN_USER, whose SID is in the same buffer, still alive.
+    unsafe { sid_text(info.read::<TOKEN_USER>().User.Sid) }.map_err(|e| failed("ConvertSidToStringSidW", &e))
 }
 
 fn token_groups(token: HANDLE) -> Result<Vec<(String, u32)>, String> {
@@ -178,7 +170,8 @@ fn token_groups(token: HANDLE) -> Result<Vec<(String, u32)>, String> {
     let groups = info.0.as_ptr().cast::<TOKEN_GROUPS>();
     // SAFETY: the structure declares one group and is followed, in the same buffer, by as many as it counts.
     let list = unsafe { std::slice::from_raw_parts((&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(), count) };
-    list.iter().map(|g| sid_text(g.Sid).map(|s| (s, g.Attributes as u32))).collect()
+    // SAFETY: each group's SID is in the same buffer, still alive.
+    list.iter().map(|g| unsafe { sid_text(g.Sid) }.map(|s| (s, g.Attributes)).map_err(|e| failed("ConvertSidToStringSidW", &e))).collect()
 }
 
 const ADMINISTRATORS: &str = "S-1-5-32-544";
@@ -257,7 +250,7 @@ pub fn enable_privilege(name: &str) -> Result<(), String> {
         }
         let tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
         AdjustTokenPrivileges(token.0, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
-        if GetLastError() != 0 {
+        if last_code() != ERROR_SUCCESS {
             return Err(format!("{name} is not held by this process"));
         }
         Ok(())
@@ -326,8 +319,7 @@ pub fn check_access(path: &str, kind: PathAccess) -> Result<(), String> {
             OPEN_EXISTING, flags, std::ptr::null_mut())
     };
     if h == INVALID_HANDLE_VALUE {
-        // SAFETY: no arguments; the error of the call above.
-        return Err(match unsafe { GetLastError() } {
+        return Err(match last_code() {
             ERROR_ACCESS_DENIED => format!("Your user has no access to {path}."),
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => format!("{path} doesn't exist."),
             code => format!("{path} couldn't be opened (error {code})."),
@@ -365,6 +357,23 @@ pub fn same_place(real: &str, long: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_is_told_with_its_code_even_after_another_call() {
+        assert_eq!(failed("Opening", &io::Error::from_raw_os_error(5)), "Opening failed (error 5)");
+        // SAFETY: plain values.
+        unsafe { SetLastError(ERROR_PIPE_CONNECTED) };
+        assert_eq!((last_code(), last_error("x")), (535, "x failed (error 535)".into()));
+        // SAFETY: plain values.
+        unsafe { SetLastError(0) };
+        assert_eq!(last_error("x"), "x failed (error 0)");
+    }
+
+    #[test]
+    fn a_command_line_is_split_as_programs_read_it() {
+        assert_eq!(split_arguments(r#""C:\a b\x.exe" one "two words" "" "#), [r"C:\a b\x.exe", "one", "two words", ""]);
+        assert!(split_arguments("  ").is_empty());
+    }
 
     const ENABLED: u32 = SE_GROUP_ENABLED | 0x2 | 0x1;
     const DENY_ONLY: u32 = SE_GROUP_USE_FOR_DENY_ONLY;

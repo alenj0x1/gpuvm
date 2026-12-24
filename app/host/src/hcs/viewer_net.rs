@@ -17,14 +17,14 @@
 use std::net::Ipv4Addr;
 
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{LocalFree, HANDLE};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 
 use super::wfp::{is_gpuvm_adapter, SUNSHINE_TCP, SUNSHINE_UDP};
-use crate::win::wide;
+use crate::win::{sid_text, wide, Local};
 
 const SUBLAYER: GUID = GUID::from_u128(0x6e1a3c5f_1d2b_4f0e_9a65_0657b0c0f1e1);
 /// Earlier versions' sublayer (not persistent, weight 0xF000): its filters and itself go at the next `ensure`.
@@ -296,8 +296,8 @@ fn replace_all(e: &Engine, sid: &str, target: Ipv4Addr, networks: &[(u32, u32)],
 // Every filter is a hard decision (the action right cleared): Windows' own AppContainer rules can't widen a block,
 // and a permit holds whatever profile Windows gave GpuVM's adapters.
 fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
-    let mut sid = std::ptr::null_mut();
-    if unsafe { ConvertStringSidToSidW(wide(&rule.package).as_ptr(), &mut sid) } == 0 {
+    let mut sid = Local::default();
+    if unsafe { ConvertStringSidToSidW(wide(&rule.package).as_ptr(), sid.out()) } == 0 {
         return Err("Couldn't read the viewer's sandbox.".into());
     }
     let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::with_capacity(rule.conds.len() + 1);
@@ -305,7 +305,7 @@ fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
     package.fieldKey = FWPM_CONDITION_ALE_PACKAGE_ID;
     package.matchType = FWP_MATCH_EQUAL;
     package.conditionValue.r#type = FWP_SID;
-    package.conditionValue.Anonymous.sid = sid.cast();
+    package.conditionValue.Anonymous.sid = sid.as_ptr().cast();
     conditions.push(package);
     for cond in &rule.conds {
         let mut c: FWPM_FILTER_CONDITION0 = unsafe { std::mem::zeroed() };
@@ -347,7 +347,6 @@ fn add(e: &Engine, name: &[u16], rule: &Rule) -> Result<(), String> {
     f.action.r#type = if rule.permit { FWP_ACTION_PERMIT } else { FWP_ACTION_BLOCK };
     let mut id = 0u64;
     let rc = unsafe { FwpmFilterAdd0(e.0, &f, std::ptr::null_mut(), &mut id) };
-    unsafe { LocalFree(sid) };
     if rc != 0 {
         return Err(format!("The viewer's network filters couldn't be set (filter 0x{rc:08x})."));
     }
@@ -361,30 +360,13 @@ struct Found {
     permit_to: Option<Ipv4Addr>,
 }
 
-fn sid_text(sid: *const core::ffi::c_void) -> Option<String> {
-    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-    if sid.is_null() {
-        return None;
-    }
-    let mut text: *mut u16 = std::ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(sid as _, &mut text) } == 0 {
-        return None;
-    }
-    let s = unsafe {
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
-    };
-    unsafe { LocalFree(text.cast()) };
-    Some(s)
-}
-
 fn found(f: &FWPM_FILTER0) -> Found {
     let conds = if f.filterCondition.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(f.filterCondition, f.numFilterConditions as usize) } };
     let mut package = None;
     let mut remote = None;
     for c in conds {
         if guid_u128(&c.fieldKey) == guid_u128(&FWPM_CONDITION_ALE_PACKAGE_ID) && c.conditionValue.r#type == FWP_SID {
-            package = sid_text(unsafe { c.conditionValue.Anonymous.sid } as *const _);
+            package = unsafe { sid_text(c.conditionValue.Anonymous.sid.cast()) }.ok();
         } else if guid_u128(&c.fieldKey) == guid_u128(&FWPM_CONDITION_IP_REMOTE_ADDRESS) && c.conditionValue.r#type == FWP_UINT32 {
             remote = Some(Ipv4Addr::from(unsafe { c.conditionValue.Anonymous.uint32 }));
         }
