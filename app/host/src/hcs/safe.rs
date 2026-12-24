@@ -159,7 +159,7 @@ fn plain_parts(relative: &Path) -> Result<Vec<String>, String> {
 
 /// Opens an existing file or folder by its path on this PC.
 fn open_path(path: &Path, access: u32, share: u32, flags: u32) -> Result<Handle, String> {
-    create_file(&*path.to_string_lossy(), access, share, OPEN_EXISTING, flags).map_err(|e| format!("open {}: {e}", path.display()))
+    create_file(path, access, share, OPEN_EXISTING, flags).map_err(|e| format!("open {}: {e}", path.display()))
 }
 
 fn open_root(root: &Path) -> Result<Handle, String> {
@@ -810,6 +810,23 @@ mod tests {
             bytes.extend(rec);
         }
         bytes.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
+    }
+
+    #[test]
+    fn a_path_opens_its_own_file_even_when_its_name_is_not_text() {
+        use std::os::windows::ffi::OsStringExt;
+        let dir = std::env::temp_dir().join(format!("gpuvm-safe-path-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Half of a surrogate pair: a valid name for Windows, which as text becomes the other file's.
+        let odd = dir.join(std::ffi::OsString::from_wide(&[0x61, 0xD800]));
+        let other = dir.join(odd.file_name().unwrap().to_string_lossy().as_ref());
+        fs::write(&odd, b"its own").unwrap();
+        fs::write(&other, b"another").unwrap();
+        let mut text = String::new();
+        let opened = open_path(&odd, FILE_GENERIC_READ, FILE_SHARE_READ, 0).map(|h| File::from(h).read_to_string(&mut text));
+        fs::remove_dir_all(&dir).unwrap();
+        opened.unwrap().unwrap();
+        assert_eq!(text, "its own");
     }
 
     #[test]
