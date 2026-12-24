@@ -385,6 +385,10 @@ unsafe fn paths_of(data: *mut c_void) -> Vec<String> {
 
 // OLE drop targets need a single-threaded apartment that runs its messages.
 fn ensure_catcher(app: &AppHandle) -> isize {
+    // One at a time: a viewer's notice and the watcher can both come here for the first drag, and a second window would
+    // stay over the picture, with nobody to hide it.
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     let current = CATCHER.load(Ordering::Relaxed);
     if current != 0 {
         return current;
