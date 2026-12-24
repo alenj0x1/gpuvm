@@ -5,6 +5,8 @@
 
 use std::ffi::c_void;
 
+use zeroize::Zeroizing;
+
 use windows_sys::core::{BSTR, GUID, HRESULT};
 use windows_sys::Win32::Foundation::{SysAllocStringLen, SysFreeString, SysStringLen};
 use windows_sys::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_PKT_PRIVACY, RPC_C_IMP_LEVEL_IMPERSONATE, SAFEARRAY};
@@ -96,10 +98,11 @@ struct Bstr(BSTR);
 
 impl Bstr {
     fn new(s: &str) -> Bstr {
-        let w: Vec<u16> = s.encode_utf16().collect();
-        let b = Bstr(unsafe { SysAllocStringLen(w.as_ptr(), w.len() as u32) });
-        wipe_u16(w);
-        b
+        // With room from the start: a Vec that grows leaves what it held in memory that is never wiped.
+        let mut w = Zeroizing::new(Vec::<u16>::with_capacity(s.len()));
+        w.extend(s.encode_utf16());
+        // SAFETY: as many units as are read, which are copied.
+        Bstr(unsafe { SysAllocStringLen(w.as_ptr(), w.len() as u32) })
     }
 }
 
@@ -107,12 +110,6 @@ impl Drop for Bstr {
     fn drop(&mut self) {
         wipe_bstr(self.0);
         unsafe { SysFreeString(self.0) };
-    }
-}
-
-fn wipe_u16(mut w: Vec<u16>) {
-    for c in w.iter_mut() {
-        unsafe { std::ptr::write_volatile(c, 0) };
     }
 }
 
@@ -131,7 +128,12 @@ fn bstr_text(b: BSTR) -> String {
         return String::new();
     }
     let len = unsafe { SysStringLen(b) } as usize;
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(b, len) })
+    // SAFETY: a BSTR holds as many units as its length says.
+    let units = unsafe { std::slice::from_raw_parts(b, len) };
+    // Room for the longest it can be, as in Bstr::new: it can be a recovery key.
+    let mut text = String::with_capacity(len * 3);
+    text.extend(char::decode_utf16(units.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    text
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -369,12 +371,12 @@ impl Volume<'_> {
     }
 
     /// A recovery password BitLocker makes itself (48 digits); returns the protector's id and the password.
-    pub fn add_recovery_password(&self) -> Result<(String, zeroize::Zeroizing<String>)> {
+    pub fn add_recovery_password(&self) -> Result<(String, Zeroizing<String>)> {
         let out = self.call("ProtectKeyWithNumericalPassword", &[("FriendlyName", Var::null()), ("NumericalPassword", Var::null())])?;
         let id = out.get("VolumeKeyProtectorID").as_string().unwrap_or_default();
         let got = self.call("GetKeyProtectorNumericalPassword", &[("VolumeKeyProtectorID", Var::text(&id))])?;
         let v = got.get("NumericalPassword");
-        let password = zeroize::Zeroizing::new(v.as_string().unwrap_or_default());
+        let password = Zeroizing::new(v.as_string().unwrap_or_default());
         Ok((id, password))
     }
 
@@ -414,6 +416,16 @@ mod tests {
         assert_eq!(Var::u32(0x8031_0027).as_u32(), Some(0x8031_0027));
         assert_eq!(Var::text("Gv1-ab").as_string().as_deref(), Some("Gv1-ab"));
         assert_eq!(Var::null().as_string(), None);
+    }
+
+    #[test]
+    fn a_text_is_copied_whole_without_growing_on_the_way() {
+        for said in ["", "123456-654321", "contraseña 日本 🔒"] {
+            let b = Bstr::new(said);
+            let text = bstr_text(b.0);
+            assert_eq!(text, said);
+            assert!(text.capacity() >= said.encode_utf16().count() * 3, "it never moved to a larger place");
+        }
     }
 
     #[test]
