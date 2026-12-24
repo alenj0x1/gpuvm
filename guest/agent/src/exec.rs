@@ -1,6 +1,6 @@
 use crate::capture::CallResult;
 use crate::util::wide;
-use crate::win::{each_window, inheritable_pipe, open_process, ChildStdio, Owned};
+use crate::win::{each_window, inheritable_pipe, open_process, run_in_job, ChildStdio, Owned};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
@@ -155,11 +155,7 @@ pub fn exec_run(p: &Value, id: u64) -> CallResult {
     // SAFETY: the two handles of the process just created, for this caller to close.
     let (proc_, thread) = unsafe { (Owned::own(pi.hProcess), Owned::own(pi.hThread)) };
     let before = top_windows();
-    // SAFETY: plain values: the job, the process and its thread, all open.
-    unsafe {
-        let _ = AssignProcessToJobObject(job.raw(), proc_.raw());
-        ResumeThread(thread.raw());
-    }
+    run_in_job(&proc_, &thread, &job).map_err(|e| ("internal", format!("can't start '{file}': {e}")))?;
     front_new_window(&job, before);
     drop((in_r, out_w, err_w));
     // stdin from its own thread: a child that doesn't read must not block us
