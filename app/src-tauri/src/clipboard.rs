@@ -173,7 +173,7 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     let height = u32_at(8)? as i32;
     let bpp = u16::from_le_bytes([*dib.get(14)?, *dib.get(15)?]);
     let compression = u32_at(16)?;
-    if width <= 0 || height == 0 || width > 16384 || height.abs() > 16384 || !(bpp == 24 || bpp == 32) || !(compression == 0 || compression == 3) {
+    if width <= 0 || height == 0 || width > 16384 || height.unsigned_abs() > 16384 || !(bpp == 24 || bpp == 32) || !(compression == 0 || compression == 3) {
         return None;
     }
     // BI_BITFIELDS with the old header: three masks follow it.
@@ -420,5 +420,30 @@ pub fn copy_secret(mut text: String) -> Result<(), String> {
             Ok(())
         }
         None => Err("Couldn't copy it to the clipboard.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dib(width: i32, height: i32, pixels: &[u8]) -> Vec<u8> {
+        let mut dib = Vec::new();
+        for n in [40, width, height] {
+            dib.extend(n.to_le_bytes());
+        }
+        dib.extend(1u16.to_le_bytes());
+        dib.extend(24u16.to_le_bytes());
+        dib.extend([0; 24]);
+        dib.extend(pixels);
+        dib
+    }
+
+    #[test]
+    fn a_picture_with_an_impossible_height_is_refused() {
+        assert_eq!(dib_to_png(&dib(1, 1, &[1, 2, 3, 0])).map(|png| png_size(&png)), Some((1, 1)));
+        for height in [i32::MIN, i32::MAX, -16385, 0] {
+            assert!(dib_to_png(&dib(1, height, &[1, 2, 3, 0])).is_none(), "{height}");
+        }
     }
 }
