@@ -59,6 +59,8 @@ pub enum Api {
     RefreshHairpin,
     RevokeViewerAddress,
     HardenAdapter,
+    ReadAdapters,
+    ReadRoutes,
     FlushNeighbours,
     OpenDisk,
 }
@@ -968,6 +970,10 @@ pub mod ffi {
     }
 
     pub unsafe fn GetAdaptersAddresses(family: u32, _flags: GET_ADAPTERS_ADDRESSES_FLAGS, _reserved: *const c_void, adapteraddresses: *mut IP_ADAPTER_ADDRESSES_LH, sizepointer: *mut u32) -> u32 {
+        let rc = sync_call(Api::ReadAdapters, "", |_| 0);
+        if rc != 0 {
+            return rc as u32;
+        }
         let adapters: Vec<_> = with(|s| s.adapters()).into_iter().filter(|a| a.3.is_some()).collect();
         if family != AF_INET as u32 || adapters.is_empty() {
             return 232;
@@ -1008,6 +1014,10 @@ pub mod ffi {
     pub unsafe fn GetIpForwardTable2(family: ADDRESS_FAMILY, table: *mut *mut MIB_IPFORWARD_TABLE2) -> WIN32_ERROR {
         if family != AF_INET {
             return ERROR_NOT_SUPPORTED;
+        }
+        let rc = sync_call(Api::ReadRoutes, "", |_| 0);
+        if rc != 0 {
+            return rc as u32;
         }
         with(|s| {
             let mut rows: Vec<(Ipv4Addr, u8, u32, u64)> = Vec::new();

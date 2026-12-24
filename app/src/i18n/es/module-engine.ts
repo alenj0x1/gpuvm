@@ -69,6 +69,7 @@ export const patterns: [RegExp, string][] = [
   [/^(.+?) is not only on (.+?)$/s, "$1 no está solo en $2"],
   [/^GpuVM's network has no host filters: (.+?)$/s, "La red de GpuVM no tiene filtros en el equipo: $1"],
   [/^another host network now overlaps (.+?)\.0\/24$/s, "otra red del equipo ahora se superpone con $1.0/24"],
+  [/^the host's routes couldn't be read \((.+?)\)$/s, "no se pudieron leer las rutas del equipo ($1)"],
   [/^forget (.+?)'s neighbours failed \((.+?)\)$/s, "no se pudieron olvidar los vecinos de $1 ($2)"],
   [/^(.+?) is on more than one host adapter$/s, "$1 está en más de un adaptador del equipo"],
   [/^network properties: (.+?)$/s, "propiedades de red: $1"],

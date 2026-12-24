@@ -768,6 +768,35 @@ fn a_host_network_keeps_new_slots_off_its_subnet() {
 }
 
 #[test]
+fn no_subnet_is_chosen_while_the_hosts_networks_cannot_be_read() {
+    for (api, isolated, what) in [(Api::ReadRoutes, true, "routes"), (Api::ReadAdapters, true, "addresses"), (Api::ReadAdapters, false, "addresses")] {
+        let env = env();
+        fake::add_host_adapter("Ethernet", Ipv4Addr::new(172, 29, 0, 20), 24);
+        let mut m = env.machine("a", isolated);
+        fake::fail(api, 1, Fault::Fail(8));
+        let e = machine::start(&mut m).err().expect("it doesn't start on a guess");
+        assert!(e.contains(&format!("the host's {what} couldn't be read (8)")), "{e}");
+        assert_eq!(fake::networks().len(), 0, "{what}");
+        drop(start(&mut env.load("a")));
+        invariants(&env.root);
+    }
+}
+
+#[test]
+fn free_slots_stay_while_the_hosts_routes_cannot_be_read() {
+    let env = env();
+    let mut a = env.machine("a", true);
+    drop(start(&mut a));
+    machine::power_off(&mut env.load("a")).unwrap();
+    fake::add_route(Ipv4Addr::new(172, 29, 0, 0), 16);
+    fake::fail(Api::ReadRoutes, 1, Fault::Fail(8));
+    net::tidy_slots();
+    assert_eq!(slots().len(), 1);
+    net::tidy_slots();
+    assert_eq!(slots().len(), 0, "read again, the overlapped slot goes");
+}
+
+#[test]
 fn a_port_that_could_not_be_deleted_is_deleted_by_the_next_isolated_start() {
     let env = env();
     let mut a = env.machine("a", true);

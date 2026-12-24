@@ -12,7 +12,7 @@ use std::net::Ipv4Addr;
 
 use serde_json::{json, Value};
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2};
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 
@@ -81,17 +81,19 @@ fn pick_from(mut candidates: impl Iterator<Item = [u8; 3]>, host: &[(Ipv4Addr, u
     })
 }
 
-fn host_networks() -> Vec<(Ipv4Addr, u8)> {
-    adapter_networks(None)
+/// Every IPv4 address of the host with its prefix. A subnet for machines is never chosen without them.
+fn host_networks() -> Result<Vec<(Ipv4Addr, u8)>, String> {
+    networks_of(|_| true).map_err(|rc| format!("the host's addresses couldn't be read ({rc})"))
 }
 
-/// The host's IPv4 addresses (with their prefix), on every adapter or on the one with this name ("vEthernet (GpuVM)").
+/// The host's IPv4 addresses (with their prefix), on every adapter or on the one with this name ("vEthernet (GpuVM)");
+/// none when they can't be read.
 pub fn adapter_networks(alias: Option<&str>) -> Vec<(Ipv4Addr, u8)> {
-    networks_of(|name| alias.is_none_or(|want| name.eq_ignore_ascii_case(want)))
+    networks_of(|name| alias.is_none_or(|want| name.eq_ignore_ascii_case(want))).unwrap_or_default()
 }
 
-/// The host's IPv4 addresses, with their prefix, on the adapters whose name passes `keep`.
-pub(super) fn networks_of(keep: impl Fn(&str) -> bool) -> Vec<(Ipv4Addr, u8)> {
+/// The host's IPv4 addresses, with their prefix, on the adapters whose name passes `keep`, or Windows' error.
+pub(super) fn networks_of(keep: impl Fn(&str) -> bool) -> Result<Vec<(Ipv4Addr, u8)>, u32> {
     let mut out = Vec::new();
     let mut size = 16 * 1024u32;
     for _ in 0..3 {
@@ -99,11 +101,11 @@ pub(super) fn networks_of(keep: impl Fn(&str) -> bool) -> Vec<(Ipv4Addr, u8)> {
         let first = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
         // SAFETY: a buffer of ours of at least `size` bytes, aligned for the structure.
         let code = unsafe { GetAdaptersAddresses(AF_INET as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, std::ptr::null(), first, &mut size) };
-        if code == ERROR_BUFFER_OVERFLOW {
-            continue;
-        }
-        if code != ERROR_SUCCESS {
-            return out;
+        match code {
+            ERROR_SUCCESS => {}
+            ERROR_BUFFER_OVERFLOW => continue,
+            ERROR_NO_DATA => return Ok(out),
+            code => return Err(code),
         }
         let mut next = first.cast_const();
         // SAFETY: the call filled the buffer with a list that ends in null; what it points to is inside `buf`, alive here.
@@ -124,9 +126,9 @@ pub(super) fn networks_of(keep: impl Fn(&str) -> bool) -> Vec<(Ipv4Addr, u8)> {
                 }
             }
         }
-        return out;
+        return Ok(out);
     }
-    out
+    Err(ERROR_BUFFER_OVERFLOW)
 }
 
 pub fn network_exists() -> bool {
@@ -138,7 +140,7 @@ pub fn network_exists() -> bool {
 /// time a machine starts on it and the adapter doesn't have them yet (after a reboot it can be a new adapter).
 pub fn ensure_network() -> Result<(), String> {
     if !network_exists() {
-        let subnet = pick_subnet(&host_networks()).ok_or("every subnet GpuVM can use is already taken on this PC")?;
+        let subnet = pick_subnet(&host_networks()?).ok_or("every subnet GpuVM can use is already taken on this PC")?;
         // Two machines starting at once can both try: the one that loses finds the network made by the other.
         match Network::create(&NETWORK_ID, &network_document(subnet), "create GpuVM's network") {
             Err(_) if network_exists() => {}
@@ -406,11 +408,12 @@ const MAX_FREE_SLOTS: usize = 4;
 
 /// The host's IPv4 routes narrower than default-like ones (on-link networks, host routes, a split-tunnel VPN's
 /// networks): destination, prefix length and interface index.
-fn routes() -> Vec<(Ipv4Addr, u8, u32)> {
+fn routes() -> Result<Vec<(Ipv4Addr, u8, u32)>, String> {
     let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
     // SAFETY: a pointer of ours for the table it allocates, freed below.
-    if unsafe { GetIpForwardTable2(AF_INET, &mut table) } != ERROR_SUCCESS {
-        return Vec::new();
+    let rc = unsafe { GetIpForwardTable2(AF_INET, &mut table) };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("the host's routes couldn't be read ({rc})"));
     }
     // SAFETY: a filled table holds as many rows as it counts, one after another, alive until it is freed below.
     let rows: &[MIB_IPFORWARD_ROW2] = unsafe { std::slice::from_raw_parts((&raw const (*table).Table).cast(), (*table).NumEntries as usize) };
@@ -421,7 +424,7 @@ fn routes() -> Vec<(Ipv4Addr, u8, u32)> {
         .collect();
     // SAFETY: allocated by the call above and freed once; `out` holds copies.
     unsafe { FreeMibTable(table.cast()) };
-    out
+    Ok(out)
 }
 
 /// Ranges the host reaches through any interface but `except` (a slot's own adapter).
@@ -505,7 +508,11 @@ pub fn tidy_slots() {
     if all.is_empty() {
         return;
     }
-    let table = routes();
+    // Without them no slot can be told apart from one to remove: they all stay.
+    let table = match routes() {
+        Ok(table) => table,
+        Err(e) => return crate::server::log(&format!("network: the free slots weren't checked: {e}")),
+    };
     let mut free = Vec::new();
     let mut machine_running = false;
     for s in &all {
@@ -537,7 +544,7 @@ fn take_order(slots: &mut [Slot], preferred: Option<[u8; 3]>) {
 pub fn take_isolated_port(mac: &str, preferred: Option<[u8; 3]>) -> Result<(Endpoint, [u8; 3]), String> {
     let lock = wfp::HostLock::take()?;
     retry_leftover_ports();
-    let table = routes();
+    let table = routes()?;
     let mut all = slots();
     take_order(&mut all, preferred);
     for s in &all {
@@ -561,7 +568,7 @@ pub fn take_isolated_port(mac: &str, preferred: Option<[u8; 3]>) -> Result<(Endp
     let left = slots();
     let n = (0..MAX_SLOTS).find(|n| !left.iter().any(|s| s.n == *n)).ok_or("every isolated network slot is in use")?;
     let taken: Vec<[u8; 3]> = left.iter().filter_map(|s| s.subnet).collect();
-    let mut used = host_networks();
+    let mut used = host_networks()?;
     used.extend(in_use_except(&table, None));
     let (s, subnet) = new_slot(n, preferred, &used, &taken)?;
     let ep = forget_viewers_of(subnet).and_then(|_| port_on(&s, mac, subnet)).inspect_err(|_| {
@@ -983,7 +990,7 @@ mod live {
         if open_network(&id).is_some() {
             delete_isolated_network(name)?;
         }
-        let host = host_networks();
+        let host = host_networks()?;
         let subnet = preferred
             .filter(|p| pick_from(std::iter::once(*p), &host).is_some())
             .or_else(|| pick_from(isolated_candidates(), &host))
@@ -1098,7 +1105,7 @@ mod live {
                 }
                 "bare" | "private" => {
                     let id = GUID::from_u128(0x088d_0000_0000_4000_8000_0000_0000_0000 | round as u128);
-                    let subnet = pick_from(isolated_candidates(), &host_networks()).unwrap();
+                    let subnet = pick_from(isolated_candidates(), &host_networks().unwrap()).unwrap();
                     let label = format!("Lab088-{round}");
                     let mut doc = isolated_network_document(name, subnet);
                     doc["Name"] = json!(label);

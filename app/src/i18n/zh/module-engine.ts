@@ -69,6 +69,7 @@ export const patterns: [RegExp, string][] = [
   [/^(.+?) is not only on (.+?)$/s, "$1 并非只位于 $2 上"],
   [/^GpuVM's network has no host filters: (.+?)$/s, "GpuVM 的网络没有主机筛选器：$1"],
   [/^another host network now overlaps (.+?)\.0\/24$/s, "另一个主机网络现在与 $1.0/24 重叠"],
+  [/^the host's routes couldn't be read \((.+?)\)$/s, "无法读取此电脑的路由（$1）"],
   [/^forget (.+?)'s neighbours failed \((.+?)\)$/s, "清除 $1 的邻居失败（$2）"],
   [/^(.+?) is on more than one host adapter$/s, "$1 位于多个主机适配器上"],
   [/^network properties: (.+?)$/s, "网络属性：$1"],

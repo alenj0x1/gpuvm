@@ -47,10 +47,11 @@ fn network_of(ip: Ipv4Addr, prefix: u8) -> Option<(u32, u32)> {
     Some((u32::from(ip) & mask, mask))
 }
 
-/// GpuVM's machine networks on this host (network address and mask, host order).
+/// GpuVM's machine networks on this host (network address and mask, host order); none, which permits nothing, when
+/// they can't be read.
 fn machine_networks() -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    for n in super::net::networks_of(is_gpuvm_adapter).into_iter().filter_map(|(ip, prefix)| network_of(ip, prefix)) {
+    for n in super::net::networks_of(is_gpuvm_adapter).unwrap_or_default().into_iter().filter_map(|(ip, prefix)| network_of(ip, prefix)) {
         if !out.contains(&n) {
             out.push(n);
         }
@@ -58,12 +59,13 @@ fn machine_networks() -> Vec<(u32, u32)> {
     out
 }
 
-/// Every IPv4 address the host holds, on any adapter.
-fn host_addresses() -> Vec<Ipv4Addr> {
-    let mut v: Vec<Ipv4Addr> = tables::addresses().unwrap_or_default().into_iter().map(|a| a.ip).collect();
+/// Every IPv4 address the host holds, on any adapter. Without them nothing says which addresses to block.
+fn host_addresses() -> Result<Vec<Ipv4Addr>, String> {
+    let all = tables::addresses().map_err(|rc| format!("The viewer's network filters couldn't be set: the host's addresses couldn't be read ({rc})"))?;
+    let mut v: Vec<Ipv4Addr> = all.into_iter().map(|a| a.ip).collect();
     v.sort();
     v.dedup();
-    v
+    Ok(v)
 }
 
 fn guest_on(networks: &[(u32, u32)], hosts: &[Ipv4Addr], ip: Ipv4Addr) -> bool {
@@ -161,7 +163,7 @@ pub fn ensure(sandbox: &str, machine: &str, live: Option<&[String]>) -> Result<(
     let sid = crate::lowbox::package_sid(sandbox)?;
     let legacy = crate::lowbox::legacy_package_sid();
     let networks = machine_networks();
-    let hosts = host_addresses();
+    let hosts = host_addresses()?;
     let permits = in_transaction(|e| replace_all(e, &sid, target, &networks, &hosts, live, legacy.as_deref()))?;
     if !permits.contains(&target) {
         crate::server::log(&format!("viewer: {target} is not a machine's address on GpuVM's networks; the viewer can't reach it"));
@@ -486,7 +488,7 @@ mod tests {
         ensure(&sandbox, "10.250.85.2", None).unwrap();
         ensure(&sandbox, "10.250.85.2", None).unwrap();
         let mine = ours();
-        assert!(mine.len() >= plan(&[(sid.clone(), Vec::new())], &host_addresses()).len(), "{}", mine.len());
+        assert!(mine.len() >= plan(&[(sid.clone(), Vec::new())], &host_addresses().unwrap()).len(), "{}", mine.len());
         forget(&sandbox).unwrap();
         assert!(ours().is_empty());
     }
