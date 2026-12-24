@@ -18,6 +18,8 @@ use crate::core::{acl, dism, download, gb, gpu_share, json as js, lowprio, paths
 use crate::hcs::{disk, machine, safe};
 use crate::worker::{only, pattern_error, Args, Ctx};
 
+mod windows;
+
 const BASE_FORMAT: u32 = 1;
 const BASE_DISK_GB: u64 = 32;
 
@@ -767,181 +769,107 @@ pub fn copy_name(template: &str) -> String {
     format!("{}-desechable", template.chars().take(29).collect::<String>())
 }
 
+/// What New-GpuVM is asked for, before this PC is looked at.
+struct Request {
+    name: String,
+    template: Option<String>,
+    /// An agent machine, and the Windows account its agent signs in as.
+    agent_user: Option<String>,
+    for_agent: bool,
+    disposable: bool,
+    start: bool,
+    gpu: GpuAsk,
+    over: Option<Value>,
+}
+
+fn text<'a>(args: &'a Args, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+impl Request {
+    fn read(args: &Args) -> Result<Request, String> {
+        let name = text(args, "Name").unwrap_or_default().to_string();
+        if !name.is_empty() && !paths::valid_name(&name) {
+            return Err(pattern_error("Name", &name, r"^[\w-]{1,40}$"));
+        }
+        let template = text(args, "Template").map(str::to_string);
+        if let Some(t) = &template {
+            if !paths::valid_name(t) {
+                return Err(pattern_error("Template", t, r"^[\w-]{1,40}$"));
+            }
+        }
+        let use_ = text(args, "Use").map(|u| in_set("Use", u, &["agent"])).transpose()?;
+        let agent_user = in_set("AgentUser", text(args, "AgentUser").unwrap_or("agent"), &["agent", "own"])?;
+        let agent_user = use_.map(|_| agent_user);
+        let for_agent = flag(args, "ForAgent");
+        let gpu = GpuAsk {
+            asked: match args.get("Gpu") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(_) => return Err("Cannot process argument transformation on parameter 'Gpu'.".into()),
+            },
+            for_agents: for_agent || agent_user.is_some(),
+        };
+        if for_agent && template.is_none() {
+            return Err("An agent session only makes copies of a template made for agents.".into());
+        }
+        let mut over = args.get("Override").filter(|o| o.is_object()).cloned();
+        if agent_user.is_some() {
+            let with_memory = default_memory(over.as_ref(), AGENT_MEMORY_GB);
+            // Its first-time setup must not turn the Hyper-V display off (the agent needs a display before any viewer).
+            over = Some(js::merge(&with_memory, &json!({ "streaming": { "disableHyperVVideo": false } })));
+        }
+        Ok(Request { name, template, agent_user, for_agent, disposable: flag(args, "Disposable"), start: flag(args, "Start"), gpu, over })
+    }
+
+    // A disposable machine is a template's copy, gets a name when it has none and is always turned on.
+    fn settle(&mut self, root: &Path) -> Result<(), String> {
+        if self.disposable {
+            let Some(t) = &self.template else { return Err("A disposable machine is made from a template (-Template).".into()) };
+            if self.name.is_empty() {
+                self.name = super::transfer::free_name(root, &copy_name(t))?;
+            }
+            self.start = true;
+        }
+        let name = &self.name;
+        if name.is_empty() {
+            return Err("Choose a name for the machine (-Name).".into());
+        }
+        if machine::load(root, name).is_ok() {
+            return Err(format!("There's already a VM called '{name}'."));
+        }
+        Ok(())
+    }
+}
+
 pub fn create(args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
     only(args, &["Name", "IsoPath", "Profile", "Override", "Edition", "Credential", "Template", "Start", "Disposable", "Use", "AgentUser", "ForAgent", "Gpu", "Confirm", "WhatIf"])?;
-    let whatif = flag(args, "WhatIf");
-    let mut name = args.get("Name").and_then(Value::as_str).unwrap_or_default().to_string();
-    if !name.is_empty() && !paths::valid_name(&name) {
-        return Err(pattern_error("Name", &name, r"^[\w-]{1,40}$"));
-    }
-    let template = args.get("Template").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-    if let Some(t) = &template {
-        if !paths::valid_name(t) {
-            return Err(pattern_error("Template", t, r"^[\w-]{1,40}$"));
-        }
-    }
-    let use_ = match args.get("Use").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        Some(u) => Some(in_set("Use", u, &["agent"])?),
-        None => None,
-    };
-    let agent_user = match args.get("AgentUser").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        Some(u) => in_set("AgentUser", u, &["agent", "own"])?,
-        None => "agent".to_string(),
-    };
-    let for_agent = flag(args, "ForAgent");
-    let disposable = flag(args, "Disposable");
-    let gpu_ask = GpuAsk {
-        asked: match args.get("Gpu") {
-            None | Some(Value::Null) => None,
-            Some(Value::Bool(b)) => Some(*b),
-            Some(_) => return Err("Cannot process argument transformation on parameter 'Gpu'.".into()),
-        },
-        for_agents: for_agent || use_.is_some(),
-    };
-    let mut start = flag(args, "Start");
-    if for_agent && template.is_none() {
-        return Err("An agent session only makes copies of a template made for agents.".into());
-    }
-    let mut over = args.get("Override").filter(|o| o.is_object()).cloned();
-    if use_.is_some() {
-        let with_memory = default_memory(over.as_ref(), AGENT_MEMORY_GB);
-        // Its first-time setup must not turn the Hyper-V display off (the agent needs a display before any viewer).
-        over = Some(js::merge(&with_memory, &json!({ "streaming": { "disableHyperVVideo": false } })));
-    }
+    let mut r = Request::read(args)?;
     let root = paths::default_root()?;
-    if disposable {
-        let Some(t) = &template else { return Err("A disposable machine is made from a template (-Template).".into()) };
-        if name.is_empty() {
-            name = super::transfer::free_name(&root, &copy_name(t))?;
-        }
-        start = true;
+    r.settle(&root)?;
+    match r.template.clone() {
+        Some(t) => copy(&root, &t, r, args, ctx),
+        None => windows::install(&root, &r, args, ctx),
     }
-    if name.is_empty() {
-        return Err("Choose a name for the machine (-Name).".into());
+}
+
+fn copy(root: &Path, template: &str, r: Request, args: &Args, ctx: &mut Ctx) -> Result<Vec<Value>, String> {
+    if ["IsoPath", "Edition", "Credential"].iter().any(|k| args.get(*k).is_some_and(js::truthy)) {
+        return Err("With -Template, Windows, its edition and its password come from the template; remove -IsoPath, -Edition and -Credential.".into());
     }
-    let name = name.as_str();
-    if machine::load(&root, name).is_ok() {
-        return Err(format!("There's already a VM called '{name}'."));
-    }
-    let profile_name = args.get("Profile").and_then(Value::as_str).unwrap_or("balanced");
-    if let Some(t) = &template {
-        if ["IsoPath", "Edition", "Credential"].iter().any(|k| args.get(*k).is_some_and(js::truthy)) {
-            return Err("With -Template, Windows, its edition and its password come from the template; remove -IsoPath, -Edition and -Credential.".into());
-        }
-        if whatif {
-            return Ok(Vec::new());
-        }
-        let made = from_template(&root, name, t, profile_name, over.as_ref(), start, disposable, args.contains_key("Profile"), for_agent, gpu_ask, ctx)?;
-        let Some(_) = use_ else { return Ok(made) };
-        init_agent_use(&root, name, &agent_user, ctx)?;
-        let started = made.first().filter(|m| m.get("started").is_some()).map(|m| json!({ "started": m["started"], "startError": m["startError"], "neededGB": m["neededGB"], "freeGB": m["freeGB"] }));
-        return with_start(&root, name, started, ctx);
-    }
-    let over = over.as_ref();
-    super::hostcheck::assert_passes(profile_name, over)?;
-    let config = profile::resolve(profile_name, over)?;
-    let iso = args.get("IsoPath").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).or_else(|| config["iso"].as_str().filter(|s| !s.is_empty()).map(str::to_string));
-    let Some(iso) = iso else { return Err("Choose the Windows image (ISO).".into()) };
-    let edition = args.get("Edition").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| config["guest"]["edition"].as_str().unwrap_or_default().to_string());
-    // The module asked for one in a console; the service has none to ask in.
-    let Some(cred) = args.get("Credential").filter(|c| c["user"].is_string() && c["password"].is_string()) else { return Err("The VM needs a user name.".into()) };
-    let gpu_shared = gpu_ask.decide(false, false)?;
-    let gpu_match = config["gpu"]["match"].as_str().unwrap_or_default().to_string();
-    let host = sys::host_gpu(&gpu_match);
-    let iso_full = paths::full(&iso);
-    if !Path::new(&iso_full).exists() {
-        return Err(format!("Cannot find path '{iso}' because it does not exist."));
-    }
-    let attached_iso = volume::attach_iso(Path::new(&iso_full))?;
-    let iso_mount = FolderMount::new(&attached_iso.volume)?;
-    let image_file = ["install.wim", "install.esd"].iter().map(|f| iso_mount.path.join("sources").join(f)).find(|p| p.is_file());
-    let Some(image_file) = image_file else { return Err(format!("The ISO doesn't contain sources\\install.wim or install.esd: {iso_full}")) };
-    let image_file = image_file.to_string_lossy().into_owned();
-    let images = dism::images(&image_file)?;
-    let wanted = edition.to_lowercase();
-    let image = images.iter().find(|i| i.name.to_lowercase() == wanted).or_else(|| images.iter().find(|i| i.name.to_lowercase().ends_with(&format!(" {wanted}"))));
-    let Some(image) = image.cloned() else {
-        return Err(format!("There's no '{edition}' edition in the image. Available: {}", images.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", ")));
-    };
-    let language = image.language();
-    ctx.progress(&format!("Edition: {} ({language})", image.name));
-    let user = cred["user"].as_str().unwrap_or_default();
-    let password = cred["password"].as_str().unwrap_or_default();
-    let xml = unattend(&computer_name(name), user, password, &language, js::truthy(&config["guest"]["autoLogon"]))?;
-    if whatif {
+    if flag(args, "WhatIf") {
         return Ok(Vec::new());
     }
-    let streaming = streaming_payload(&config, ctx)?;
+    let name = r.name.as_str();
+    let made = from_template(root, name, template, profile_name(args), r.over.as_ref(), r.start, r.disposable, args.contains_key("Profile"), r.for_agent, r.gpu, ctx)?;
+    let Some(user) = &r.agent_user else { return Ok(made) };
+    init_agent_use(root, name, user, ctx)?;
+    let started = made.first().filter(|m| m.get("started").is_some()).map(|m| json!({ "started": m["started"], "startError": m["startError"], "neededGB": m["neededGB"], "freeGB": m["freeGB"] }));
+    with_start(root, name, started, ctx)
+}
 
-    // The HCS backend's New.
-    if root.join(name).exists() {
-        return Err(format!("The folder {} already exists from an earlier attempt. Choose another name or delete it.", root.join(name).display()));
-    }
-    acl::init_root(&root)?;
-    let gpu = match host {
-        Some(g) if gpu_shared => Some(g),
-        None if gpu_shared => return Err(format!("The GPU '{gpu_match}' wasn't found on the host.")),
-        _ => None,
-    };
-    let set = match &gpu {
-        Some(g) => {
-            ctx.progress(&format!("Reading the files of driver {} for {}", g.driver_version, g.name));
-            Some(driver::file_set(&g.pnp_id, &g.driver_version)?)
-        }
-        None => None,
-    };
-    let staging = root.join(format!(".staging-{name}.vhdx"));
-    let made = (|| {
-        let base = base_disk(&root, &image_file, &image, &language, ctx)?;
-        let size_gb = config["vm"]["disk"]["sizeGB"].as_f64().unwrap_or(128.0) as u64;
-        machine_disk(&staging, size_gb, &base, &mut |win, ctx| prepare_guest(win, &config, &xml, streaming.as_ref(), set.as_ref(), ctx), ctx)?;
-        let dir = machine_from_disk(&root, name, &config, machine::DiskSource::Own(&staging), gpu_shared)?;
-        let agent = install_agent(&root, name, ctx)?;
-        Ok::<(PathBuf, Value), String>((dir, agent))
-    })();
-    let (dir, agent) = match made {
-        Ok(v) => v,
-        Err(e) => {
-            ctx.progress("Creation failed; cleaning up what was already made");
-            if root.join(name).join("hcs-machine.json").exists() {
-                if let Ok(m) = machine::load(&root, name) {
-                    let _ = machine::delete(&m);
-                }
-            }
-            let _ = std::fs::remove_file(&staging);
-            return Err(e);
-        }
-    };
-    let pending: Vec<Value> = config["guest"]["apps"].as_array().cloned().unwrap_or_default();
-    let saved = json!({
-        "name": name,
-        "backend": "hcs",
-        "profile": config["name"],
-        "config": config,
-        "vmDir": dir,
-        "vhdPath": dir.join("disk.vhdx"),
-        "gpu": gpu.as_ref().map(|g| json!({ "name": g.name, "pnpDeviceId": g.pnp_id, "driverVersion": g.driver_version, "syncedAt": now() })),
-        "gpuShared": gpu_shared,
-        "agentChannel": agent,
-        "createdAt": now(),
-        "toolVersion": super::transfer::TOOL_VERSION,
-        "edition": image.name,
-        "streaming": streaming.as_ref().map(|s| s.state.clone()).unwrap_or(Value::Null),
-        "guest": super::guest_password::record(&root, user, password)?,
-        "pendingApps": pending,
-    });
-    state::save(&root, name, &saved)?;
-    if let Err(e) = register_iso(&iso_full, name) {
-        ctx.warning(&format!("Couldn't remember the ISO: {e}"));
-    }
-    drop(iso_mount);
-    drop(attached_iso);
-    ctx.progress(&format!("VM '{name}' is ready. The first time, Windows finishes setting itself up (a few minutes)."));
-    let started = start.then(|| start_new(&root, name, false, ctx));
-    if use_.is_some() {
-        init_agent_use(&root, name, &agent_user, ctx)?;
-    }
-    with_start(&root, name, started, ctx)
+fn profile_name(args: &Args) -> &str {
+    args.get("Profile").and_then(Value::as_str).unwrap_or("balanced")
 }
 
 #[cfg(test)]
