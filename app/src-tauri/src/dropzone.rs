@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{HWND, POINTL};
+use windows_sys::Win32::Foundation::{HWND, POINTL, RPC_E_CALL_COMPLETE};
 use windows_sys::Win32::System::Com::{FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows_sys::Win32::System::Ole::{OleInitialize, RegisterDragDrop, ReleaseStgMedium, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
 
@@ -292,9 +292,15 @@ unsafe fn source_trusted() -> bool {
     use windows_sys::Win32::Security::{GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
     use windows_sys::Win32::System::Com::{CoImpersonateClient, CoRevertToSelf};
     use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-    // RPC_E_CALL_COMPLETE / no call context: not a call from another process.
-    if CoImpersonateClient() != 0 {
-        return true;
+    match CoImpersonateClient() {
+        0 => {}
+        // No call to answer: the drag comes from this app itself.
+        RPC_E_CALL_COMPLETE => return true,
+        // A source can choose not to be identified (its calls, not ours): then it isn't trusted.
+        error => {
+            crate::diag::log_error("drop", &format!("couldn't tell which program the files come from: {error:#010x}"));
+            return false;
+        }
     }
     let mut level = 0u32;
     let mut token = std::ptr::null_mut();
@@ -519,4 +525,18 @@ pub fn transfer_list() -> Vec<Value> {
 #[tauri::command]
 pub fn viewer_drop_hide(app: AppHandle) {
     hide(&app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_from_the_app_itself_is_trusted() {
+        // SAFETY: it only asks who made the call this thread is answering: none.
+        assert!(std::thread::spawn(|| unsafe {
+            OleInitialize(std::ptr::null_mut());
+            source_trusted()
+        }).join().unwrap());
+    }
 }
