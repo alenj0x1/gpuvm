@@ -21,7 +21,7 @@ use crate::creation::By;
 use crate::core::plain::{hidden as hidden_char, plain as clean};
 use crate::hv::{self, Sock};
 use crate::server::log;
-use crate::win::{failed, open_process_for, wide, Handle, LocalText, SecurityDescriptor};
+use crate::win::{failed, open_process_for, wide, AsClient, Handle, LocalText, SecurityDescriptor};
 use crate::wire::{self, Frame, Opener, Sealer};
 
 pub const SERVICE_ID: u128 = 0x94aca5ef_a5b6_45a9_8c15_c7724a63f3da;
@@ -1407,18 +1407,8 @@ fn measure_as_client(pipe: HANDLE, paths: &[String]) -> Result<(u64, u64), Strin
     if pipe.is_null() {
         return measure(paths);
     }
-    use windows_sys::Win32::Security::RevertToSelf;
-    use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
-    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-        return Err(crate::win::last_error("ImpersonateNamedPipeClient"));
-    }
-    let result = measure(paths);
-    if unsafe { RevertToSelf() } == 0 {
-        // Never keep running as someone else.
-        log("agent: RevertToSelf failed; the service stops");
-        std::process::exit(1);
-    }
-    result
+    let _as = AsClient::new(pipe)?;
+    measure(paths)
 }
 
 fn size_text(bytes: u64) -> String {

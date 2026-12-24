@@ -5,51 +5,22 @@ use serde_json::Value;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-use windows_sys::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::FOLDERID_Downloads;
 
 use crate::agent::{self, CmdError, Ctx, OfferJob};
 use crate::server::log;
-use crate::win::{check_access, code_of, create_file, delete_on_close, failed, file_info, last_code, last_error, wide, Handle, PathAccess};
-
-// Runs as the pipe's client until dropped. If going back fails the service stops rather than keep their identity.
-struct AsClient;
-
-impl AsClient {
-    fn new(pipe: HANDLE) -> Result<AsClient, String> {
-        if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-            return Err(last_error("ImpersonateNamedPipeClient"));
-        }
-        Ok(AsClient)
-    }
-}
-
-impl Drop for AsClient {
-    fn drop(&mut self) {
-        if unsafe { RevertToSelf() } == 0 {
-            log("RevertToSelf failed; the service stops");
-            std::process::exit(1);
-        }
-    }
-}
+use crate::win::{check_access, code_of, create_file, delete_on_close, failed, file_info, known_folder, last_code, last_error, wide, AsClient, Handle, PathAccess};
 
 fn downloads_of_client() -> Result<String, String> {
     let mut token = std::ptr::null_mut();
     if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY | TOKEN_IMPERSONATE, 1, &mut token) } == 0 {
         return Err(last_error("OpenThreadToken"));
     }
-    let token = Handle(token);
-    let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, 0, token.0, &mut path) };
-    if hr < 0 || path.is_null() {
-        return Err(format!("Your Downloads folder couldn't be found ({hr:#x})."));
+    match known_folder(&FOLDERID_Downloads, Some(&Handle(token))) {
+        Ok(path) => Ok(path),
+        Err(hr) => Err(format!("Your Downloads folder couldn't be found ({hr:#x}).")),
     }
-    let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
-    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(path, len) });
-    unsafe { CoTaskMemFree(path.cast()) };
-    Ok(text)
 }
 
 fn make_dir(path: &str) -> Result<(), String> {

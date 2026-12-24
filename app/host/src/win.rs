@@ -9,10 +9,12 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::RemoteDesktop::*;
 use windows_sys::Win32::System::Threading::*;
 
+mod client;
 mod files;
 mod memory;
 mod security;
 
+pub use client::{known_folder, AsClient};
 pub use files::{create_file, delete_on_close, file_info, final_path, volume_names};
 pub use memory::{text_of, Local, LocalText};
 pub use security::{sid_text, SecurityDescriptor};

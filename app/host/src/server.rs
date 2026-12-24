@@ -213,16 +213,8 @@ fn check_paths_as_client(pipe: HANDLE, request: &Value) -> Result<(), String> {
         if !is_plain_local_path(&path) {
             return Err(format!("{path} isn't a path on a disk of this PC."));
         }
-        if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-            return Err(last_error("ImpersonateNamedPipeClient"));
-        }
-        let result = check_access(&path, kind);
-        if unsafe { RevertToSelf() } == 0 {
-            // Never keep running as someone else: stop the service rather than continue impersonating.
-            log("RevertToSelf failed; the service stops");
-            std::process::exit(1);
-        }
-        result?;
+        let _as = AsClient::new(pipe)?;
+        check_access(&path, kind)?;
     }
     Ok(())
 }

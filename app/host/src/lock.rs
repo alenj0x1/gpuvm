@@ -1031,17 +1031,8 @@ fn capture_name(name: &str) -> Option<(String, &'static str)> {
 }
 
 fn as_client<T>(pipe: HANDLE, f: impl FnOnce() -> T) -> Result<T, Fail> {
-    use windows_sys::Win32::Security::RevertToSelf;
-    use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
-    if unsafe { ImpersonateNamedPipeClient(pipe) } == 0 {
-        return Err(fail("failed", crate::win::last_error("ImpersonateNamedPipeClient")));
-    }
-    let out = f();
-    if unsafe { RevertToSelf() } == 0 {
-        crate::server::log("RevertToSelf failed; the service stops");
-        std::process::exit(1);
-    }
-    Ok(out)
+    let _as = crate::win::AsClient::new(pipe).map_err(|e| fail("failed", e))?;
+    Ok(f())
 }
 
 fn open_file(path: &Path, write: bool) -> Result<std::fs::File, String> {
