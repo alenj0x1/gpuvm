@@ -14,12 +14,13 @@ pub const MAX_HELLO: usize = 1024;
 const MAC_SUFFIX: usize = 40;
 
 fn hash(algorithm: BCRYPT_ALG_HANDLE, key: Option<&[u8]>, data: &[u8]) -> [u8; 32] {
+    let len = |bytes: &[u8]| u32::try_from(bytes.len()).expect("less than 4 GiB to hash");
     let mut out = [0u8; 32];
     // Windows refuses a key for plain SHA-256, even an empty one.
-    let (key, key_len) = key.map_or((std::ptr::null(), 0), |k| (k.as_ptr(), k.len() as u32));
+    let (key, key_len) = key.map_or((std::ptr::null(), 0), |k| (k.as_ptr(), len(k)));
     // SAFETY: one of Windows' constant handles, two inputs with their lengths (or no key) and room for the 32 bytes of
     // a SHA-256.
-    let status = unsafe { BCryptHash(algorithm, key, key_len, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), out.len() as u32) };
+    let status = unsafe { BCryptHash(algorithm, key, key_len, data.as_ptr(), len(data), out.as_mut_ptr(), out.len() as u32) };
     // Never continue with an all-zero MAC: that would accept anything.
     assert!(status == 0, "BCryptHash failed: {status:#x}");
     out

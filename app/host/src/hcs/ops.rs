@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::Value;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
-use windows_sys::Win32::Foundation::{HCS_E_OPERATION_TIMEOUT, HCS_E_SYSTEM_NOT_FOUND};
+use windows_sys::Win32::Foundation::{E_HANDLE, HCS_E_OPERATION_TIMEOUT, HCS_E_SYSTEM_NOT_FOUND};
 use windows_sys::Win32::System::HostComputeSystem::{HCS_OPERATION, HCS_SYSTEM};
 
 use super::platform::{
@@ -119,6 +119,9 @@ impl System {
         let mut handle: HCS_SYSTEM = std::ptr::null_mut();
         // SAFETY: a NUL-terminated text and a pointer of ours for the handle, which `System` closes.
         check(unsafe { HcsOpenComputeSystem(id.as_ptr(), GENERIC_ALL, &mut handle) }, "HcsOpenComputeSystem")?;
+        if handle.is_null() {
+            return Err(HcsError { hr: E_HANDLE, detail: "HcsOpenComputeSystem".into() });
+        }
         Ok(Self(handle))
     }
 
