@@ -7,6 +7,7 @@ use std::path::Path;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::Display::*;
 use windows_sys::Win32::Devices::Properties::*;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetActiveProcessorCount;
@@ -115,23 +116,40 @@ fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+// Windows' active displays and their modes. A monitor turned on between asking for the sizes and for the list leaves no
+// room for it, so it is asked again.
+fn display_config() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+    for _ in 0..5 {
+        let (mut n_paths, mut n_modes) = (0u32, 0u32);
+        // SAFETY: two numbers of ours to fill.
+        if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes) } != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); n_paths as usize];
+        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); n_modes as usize];
+        // SAFETY: two arrays with room for as many as the numbers say; it says back how many it wrote.
+        match unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, paths.as_mut_ptr(), &mut n_modes, modes.as_mut_ptr(), std::ptr::null_mut()) } {
+            ERROR_SUCCESS => {
+                paths.truncate(n_paths as usize);
+                modes.truncate(n_modes as usize);
+                return Some((paths, modes));
+            }
+            ERROR_INSUFFICIENT_BUFFER => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 // The active monitors (a mirrored one counts once), left to right, in physical pixels.
 pub fn monitors() -> Vec<Monitor> {
     let mut list = Vec::new();
     unsafe {
-        let (mut n_paths, mut n_modes) = (0u32, 0u32);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes) != 0 {
-            return list;
-        }
-        let mut paths: Vec<DISPLAYCONFIG_PATH_INFO> = vec![zeroed(); n_paths as usize];
-        let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = vec![zeroed(); n_modes as usize];
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, paths.as_mut_ptr(), &mut n_modes, modes.as_mut_ptr(), std::ptr::null_mut()) != 0 {
-            return list;
-        }
+        let Some((paths, modes)) = display_config() else { return list };
         let mut seen = std::collections::HashSet::new();
-        for p in &paths[..n_paths as usize] {
+        for p in &paths {
             let m = p.sourceInfo.Anonymous.modeInfoIdx as usize;
-            if m >= n_modes as usize || modes[m].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+            if m >= modes.len() || modes[m].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
                 continue;
             }
             let mut source: DISPLAYCONFIG_SOURCE_DEVICE_NAME = zeroed();
