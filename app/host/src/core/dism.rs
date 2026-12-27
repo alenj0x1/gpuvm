@@ -48,6 +48,7 @@ struct WimCustomized {
 pub struct Image {
     pub index: u32,
     pub name: String,
+    pub edition_id: String,
     pub size: u64,
     pub architecture: u32,
     pub version: String,
@@ -157,6 +158,7 @@ unsafe fn image(i: &DismImageInfo) -> Image {
     Image {
         index: i.index,
         name: text(i.name),
+        edition_id: text(i.edition_id),
         size: i.size,
         architecture: i.architecture,
         version: format!("{}.{}.{}.{}", { i.major }, { i.minor }, { i.build }, { i.sp_build }),
