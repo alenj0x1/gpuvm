@@ -52,10 +52,44 @@ impl WindowsImage {
     }
 }
 
-// The edition with that name, or the first whose name ends in it ("Pro" is "Windows 11 Pro").
+// The edition with that name, the first whose name ends in it ("Pro" is "Windows 11 Pro"), or the image with the
+// edition ID the name stands for: Windows localizes the image name ("Windows 11 专业版"), not the edition ID.
 fn find_edition<'a>(images: &'a [dism::Image], edition: &str) -> Option<&'a dism::Image> {
+    let edition = edition.trim();
     let wanted = edition.to_lowercase();
-    images.iter().find(|i| i.name.to_lowercase() == wanted).or_else(|| images.iter().find(|i| i.name.to_lowercase().ends_with(&format!(" {wanted}"))))
+    let by_name = images.iter().find(|i| i.name.to_lowercase() == wanted).or_else(|| images.iter().find(|i| i.name.to_lowercase().ends_with(&format!(" {wanted}"))));
+    if by_name.is_some() {
+        return by_name;
+    }
+    let family = wanted.strip_prefix("windows 11 ").or_else(|| wanted.strip_prefix("windows 10 ")).unwrap_or(&wanted);
+    let edition_id = edition_id(family);
+    images.iter().find(|i| {
+        !i.edition_id.is_empty() && (i.edition_id.eq_ignore_ascii_case(edition) || edition_id.is_some_and(|id| i.edition_id.eq_ignore_ascii_case(id)))
+    })
+}
+
+// The edition IDs (DismImageInfo.EditionId, as DISM has always reported them) for the names used in profiles and
+// the console. The same IDs are behind every language's display name.
+fn edition_id(edition: &str) -> Option<&'static str> {
+    Some(match edition {
+        "home" => "Core",
+        "home n" => "CoreN",
+        "home single language" => "CoreSingleLanguage",
+        "home china" | "home country specific" => "CoreCountrySpecific",
+        "pro" => "Professional",
+        "pro n" => "ProfessionalN",
+        "education" => "Education",
+        "education n" => "EducationN",
+        "pro education" => "ProfessionalEducation",
+        "pro education n" => "ProfessionalEducationN",
+        "pro for workstations" => "ProfessionalWorkstation",
+        "pro for workstations n" => "ProfessionalWorkstationN",
+        "enterprise" => "Enterprise",
+        "enterprise n" => "EnterpriseN",
+        "enterprise ltsc" => "EnterpriseS",
+        "enterprise ltsc n" => "EnterpriseSN",
+        _ => return None,
+    })
 }
 
 /// What goes into the machine being made. It shares the GPU when it has one here.
@@ -172,15 +206,45 @@ mod tests {
 
     #[test]
     fn an_edition_is_found_by_its_name_or_its_last_word() {
-        let image = |index, name: &str| dism::Image {
-            index, name: name.into(), size: 0, architecture: 9, version: String::new(), created: String::new(), modified: String::new(), languages: Vec::new(), default_language: 0,
+        let image = |index: u32, name: &str, edition_id: &str| dism::Image {
+            index, name: name.into(), edition_id: edition_id.into(), size: 0, architecture: 9, version: String::new(), created: String::new(), modified: String::new(), languages: Vec::new(), default_language: 0,
         };
-        let images = [image(1, "Windows 11 Home"), image(2, "Windows 11 Pro"), image(3, "Pro"), image(4, "Windows 11 Pro N")];
+        let images = [
+            image(1, "Windows 11 Home", "Core"),
+            image(2, "Windows 11 Pro", "Professional"),
+            image(3, "Pro", "Professional"),
+            image(4, "Windows 11 Pro N", "ProfessionalN"),
+        ];
         let found = |edition: &str| find_edition(&images, edition).map(|i| i.index);
         assert_eq!(found("windows 11 pro"), Some(2));
         assert_eq!(found("PRO"), Some(3), "the whole name goes first");
         assert_eq!(found("Home"), Some(1));
         assert_eq!(found("Education"), None);
+    }
+
+    #[test]
+    fn a_localized_name_is_found_by_its_edition_id() {
+        let image = |index: u32, name: &str, edition_id: &str| dism::Image {
+            index, name: name.into(), edition_id: edition_id.into(), size: 0, architecture: 9, version: String::new(), created: String::new(), modified: String::new(), languages: Vec::new(), default_language: 0,
+        };
+        let images = [
+            image(1, "Windows 11 家庭版", "Core"),
+            image(2, "Windows 11 家庭单语言版", "CoreSingleLanguage"),
+            image(3, "Windows 11 教育版", "Education"),
+            image(4, "Windows 11 专业版", "Professional"),
+            image(5, "Windows 11 专业教育版", "ProfessionalEducation"),
+            image(6, "Windows 11 专业工作站版", "ProfessionalWorkstation"),
+        ];
+        let found = |edition: &str| find_edition(&images, edition).map(|i| i.index);
+        assert_eq!(found("Pro"), Some(4));
+        assert_eq!(found("Windows 11 Pro"), Some(4));
+        assert_eq!(found("Professional"), Some(4));
+        assert_eq!(found("Home"), Some(1));
+        assert_eq!(found("Home Single Language"), Some(2));
+        assert_eq!(found("Education"), Some(3));
+        assert_eq!(found("Pro Education"), Some(5));
+        assert_eq!(found("Pro for Workstations"), Some(6));
+        assert_eq!(found("Windows 11 专业版"), Some(4), "a localized name still works as written");
     }
 
     #[test]
